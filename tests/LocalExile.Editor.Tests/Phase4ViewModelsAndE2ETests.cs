@@ -1,3 +1,5 @@
+using System.Net;
+using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -833,6 +835,123 @@ public sealed class Phase4ViewModelsAndE2ETests : IDisposable
         liveVm.ClientUrlText = string.Empty;
         await liveVm.ConnectAsync();
         Assert.Equal("Not Configured", liveVm.ClientStatus);
+
+        // >MaxEventLogEntries (500) SSE frames across two tails must cap SseEventLog at 500 (FIFO eviction)
+        int batch = 0;
+        const int perBatch = 300;
+        using var sseServer = new CustomLoopbackHttpServer(async (stream, _) =>
+        {
+            int start = Interlocked.Increment(ref batch) == 1 ? 1 : perBatch + 1;
+            var sb = new StringBuilder();
+            for (int i = start; i < start + perBatch; i++)
+            {
+                sb.Append("id: ").Append(i).Append("\nevent: tick\ndata: ").Append(i).Append("\n\n");
+            }
+
+            byte[] payload = Encoding.UTF8.GetBytes(sb.ToString());
+            string head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nConnection: close\r\n\r\n";
+            await stream.WriteAsync(Encoding.ASCII.GetBytes(head)).ConfigureAwait(false);
+            await stream.WriteAsync(payload).ConfigureAwait(false);
+            await stream.FlushAsync().ConfigureAwait(false);
+        });
+
+        liveVm.ClientUrlText = sseServer.BaseUrl;
+        liveVm.ClientTokenText = "cap-test-token";
+        liveVm.SseTopicsFilter = string.Empty;
+
+        await liveVm.TailClientSseAsync(limit: perBatch, timeoutMs: 2000);
+        Assert.Equal(perBatch, liveVm.SseEventLog.Count);
+
+        await liveVm.TailClientSseAsync(limit: perBatch, timeoutMs: 2000);
+        Assert.Equal(LiveBridgeViewModel.MaxEventLogEntries, liveVm.SseEventLog.Count);
+        Assert.Contains("#101]", liveVm.SseEventLog[0]);
+        Assert.Contains($"#{perBatch * 2}]", liveVm.SseEventLog[^1]);
+    }
+
+    [Fact]
+    public async Task LiveBridgeViewModel_DisconnectAndDispose_CancelInFlightOperations_AndAsyncRelayCommandSurfacesErrors()
+    {
+        // 1. Disconnect() cancels an in-flight ConnectAsync without overwriting IsConnected or ClientStatus
+        var connectEntered = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseConnect = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using (var hangingConnectServer = new CustomLoopbackHttpServer(async (_, ct) =>
+        {
+            connectEntered.TrySetResult(true);
+            try { await releaseConnect.Task.WaitAsync(ct).ConfigureAwait(false); } catch (OperationCanceledException) { }
+        }))
+        using (var liveVm = new LiveBridgeViewModel(new LiveMcpOptions(), allowWrites: true)
+        {
+            ClientUrlText = hangingConnectServer.BaseUrl,
+            ClientTokenText = "cancel-token",
+        })
+        {
+            Task connectTask = liveVm.ConnectAsync();
+            await connectEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            liveVm.Disconnect();
+            await connectTask.WaitAsync(TimeSpan.FromSeconds(5));
+            releaseConnect.TrySetResult(true);
+
+            Assert.False(liveVm.IsConnected);
+            Assert.Equal("Disconnected", liveVm.ClientStatus);
+            Assert.Empty(liveVm.SseEventLog);
+        }
+
+        // 2. Dispose() cancels an in-flight TailClientSseAsync and prevents subsequent operations from mutating state
+        var tailEntered = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseTail = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using (var hangingSseServer = new CustomLoopbackHttpServer(async (_, ct) =>
+        {
+            tailEntered.TrySetResult(true);
+            try { await releaseTail.Task.WaitAsync(ct).ConfigureAwait(false); } catch (OperationCanceledException) { }
+        }))
+        {
+            var liveVm = new LiveBridgeViewModel(new LiveMcpOptions(), allowWrites: true)
+            {
+                ClientUrlText = hangingSseServer.BaseUrl,
+                ClientTokenText = "dispose-token",
+                SseTopicsFilter = string.Empty,
+            };
+
+            Task tailTask = liveVm.TailClientSseAsync(limit: 10, timeoutMs: 5000);
+            await tailEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            liveVm.Dispose();
+            await tailTask.WaitAsync(TimeSpan.FromSeconds(5));
+            releaseTail.TrySetResult(true);
+
+            Assert.Empty(liveVm.SseEventLog);
+
+            // Post-Dispose ConnectAsync must exit immediately without connecting
+            await liveVm.ConnectAsync();
+            Assert.False(liveVm.IsConnected);
+        }
+
+        // 3. AsyncRelayCommand surfaces non-EditorException failures via onError and restores CanExecute
+        var surfaced = new TaskCompletionSource<Exception>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var canExecuteRestored = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        AsyncRelayCommand? cmd = null;
+        cmd = new AsyncRelayCommand(
+            async () =>
+            {
+                await Task.Yield();
+                throw new InvalidOperationException("unexpected non-editor failure");
+            },
+            onError: ex => surfaced.TrySetResult(ex));
+        cmd.CanExecuteChanged += (_, _) =>
+        {
+            if (surfaced.Task.IsCompleted && cmd.CanExecute(null))
+            {
+                canExecuteRestored.TrySetResult(true);
+            }
+        };
+
+        cmd.Execute(null);
+        Exception caught = await surfaced.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.IsType<InvalidOperationException>(caught);
+        Assert.Equal("unexpected non-editor failure", caught.Message);
+        Assert.True(await canExecuteRestored.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.True(cmd.CanExecute(null));
     }
 
     [Fact]
@@ -868,6 +987,73 @@ public sealed class Phase4ViewModelsAndE2ETests : IDisposable
         // LiveMcpToolCatalog advertises PUT /overlay/memory-file
         LiveMcpToolDefinition putTool = LiveMcpToolCatalog.All.Single(t => t.Name == "live_client_memory_file_put");
         Assert.Contains("PUT /overlay/memory-file", putTool.Description);
+    }
+
+    private sealed class CustomLoopbackHttpServer : IDisposable
+    {
+        private readonly TcpListener _listener;
+        private readonly CancellationTokenSource _cts = new();
+        private readonly Func<NetworkStream, CancellationToken, Task> _handler;
+        private readonly Task _acceptLoop;
+
+        public CustomLoopbackHttpServer(Func<NetworkStream, CancellationToken, Task> handler)
+        {
+            _handler = handler;
+            _listener = new TcpListener(IPAddress.Loopback, 0);
+            _listener.Start();
+            Port = ((IPEndPoint)_listener.LocalEndpoint).Port;
+            BaseUrl = $"http://127.0.0.1:{Port}";
+            _acceptLoop = Task.Run(AcceptLoopAsync);
+        }
+
+        public int Port { get; }
+        public string BaseUrl { get; }
+
+        private async Task AcceptLoopAsync()
+        {
+            while (!_cts.IsCancellationRequested)
+            {
+                TcpClient client;
+                try
+                {
+                    client = await _listener.AcceptTcpClientAsync(_cts.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    break;
+                }
+                catch (ObjectDisposedException)
+                {
+                    break;
+                }
+
+                _ = Task.Run(async () =>
+                {
+                    using (client)
+                    using (NetworkStream stream = client.GetStream())
+                    {
+                        try
+                        {
+                            byte[] buf = new byte[4096];
+                            _ = await stream.ReadAsync(buf, _cts.Token).ConfigureAwait(false);
+                            await _handler(stream, _cts.Token).ConfigureAwait(false);
+                        }
+                        catch
+                        {
+                            // Ignore disconnect/cancellation during test teardown.
+                        }
+                    }
+                });
+            }
+        }
+
+        public void Dispose()
+        {
+            _cts.Cancel();
+            try { _listener.Stop(); } catch { /* ignore */ }
+            try { _acceptLoop.Wait(TimeSpan.FromMilliseconds(500)); } catch { /* ignore */ }
+            _cts.Dispose();
+        }
     }
 
     private sealed class StubHttpHandler : HttpMessageHandler

@@ -6,6 +6,10 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <!-- License disposition: zero third-party GPL NuGet dependencies; this first-party
+         ProjectReference to LocalExile.Client.AssetPipeline (transitively referencing
+         first-party LocalExile.Client.Sdk) is intentionally kept under LocalExile's own
+         GPL-3.0-or-later license. -->
     <ProjectReference Include="$(AssetPipelineProject)" />
     <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.12" />
     <PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" Version="2.1.12" />
