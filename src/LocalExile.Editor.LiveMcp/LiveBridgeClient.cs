@@ -15,13 +15,19 @@ public sealed record SseFrame(string? Id, string EventType, string Data, JsonNod
 /// </summary>
 public sealed class LiveBridgeClient : IDisposable
 {
+    public const int MaxResponseBytes = 16 * 1024 * 1024;
+    public const int MaxErrorBodyBytes = 64 * 1024;
+    public const int MaxSseLineChars = 1024 * 1024;
+    public const int MaxSseTotalChars = 16 * 1024 * 1024;
+
     private readonly HttpClient _http;
     private readonly bool _ownsHttpClient;
+    private readonly int _requestTimeoutMs;
 
     public LiveEndpointConfig? ClientEndpoint { get; }
     public LiveEndpointConfig? ServerEndpoint { get; }
 
-    public LiveBridgeClient(LiveEndpointConfig? clientEndpoint, LiveEndpointConfig? serverEndpoint, HttpClient? httpClient = null)
+    public LiveBridgeClient(LiveEndpointConfig? clientEndpoint, LiveEndpointConfig? serverEndpoint, HttpClient? httpClient = null, int requestTimeoutMs = 10_000)
     {
         if (clientEndpoint is not null)
         {
@@ -35,6 +41,7 @@ public sealed class LiveBridgeClient : IDisposable
 
         ClientEndpoint = clientEndpoint;
         ServerEndpoint = serverEndpoint;
+        _requestTimeoutMs = Math.Clamp(requestTimeoutMs, 50, 60_000);
 
         if (httpClient is not null)
         {
@@ -107,43 +114,43 @@ public sealed class LiveBridgeClient : IDisposable
         }
 
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeoutCts.CancelAfter(TimeSpan.FromSeconds(10));
+        timeoutCts.CancelAfter(_requestTimeoutMs);
 
         HttpResponseMessage resp;
+        string body;
         try
         {
-            resp = await _http.SendAsync(req, HttpCompletionOption.ResponseContentRead, timeoutCts.Token).ConfigureAwait(false);
+            resp = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, timeoutCts.Token).ConfigureAwait(false);
+            using (resp)
+            {
+                body = await ReadBoundedStringAsync(resp.Content, MaxResponseBytes, timeoutCts.Token).ConfigureAwait(false);
+                JsonNode? parsed = TryParseJson(body);
+
+                if (resp.StatusCode == HttpStatusCode.Unauthorized)
+                {
+                    throw new EditorException(
+                        LiveErrorCodes.LiveUnauthorized,
+                        $"Unauthorized (401) from {uri}. Verify bearer token or token file.");
+                }
+
+                if (!resp.IsSuccessStatusCode)
+                {
+                    string detail = parsed?["error"]?.ToString() ?? body;
+                    throw new EditorException(
+                        LiveErrorCodes.LiveRemoteError,
+                        $"Live endpoint {method} {relativePath} returned {(int)resp.StatusCode}: {detail}");
+                }
+
+                return parsed ?? JsonValue.Create(body);
+            }
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
-            throw new EditorException(LiveErrorCodes.LiveDisconnected, $"Timed out connecting to {uri}.");
+            throw new EditorException(LiveErrorCodes.LiveDisconnected, $"Timed out communicating with {uri}.");
         }
         catch (HttpRequestException ex)
         {
             throw new EditorException(LiveErrorCodes.LiveDisconnected, $"Could not reach {uri}: {ex.Message}", inner: ex);
-        }
-
-        using (resp)
-        {
-            string body = await resp.Content.ReadAsStringAsync(timeoutCts.Token).ConfigureAwait(false);
-            JsonNode? parsed = TryParseJson(body);
-
-            if (resp.StatusCode == HttpStatusCode.Unauthorized)
-            {
-                throw new EditorException(
-                    LiveErrorCodes.LiveUnauthorized,
-                    $"Unauthorized (401) from {uri}. Verify bearer token or token file.");
-            }
-
-            if (!resp.IsSuccessStatusCode)
-            {
-                string detail = parsed?["error"]?.ToString() ?? body;
-                throw new EditorException(
-                    LiveErrorCodes.LiveRemoteError,
-                    $"Live endpoint {method} {relativePath} returned {(int)resp.StatusCode}: {detail}");
-            }
-
-            return parsed ?? JsonValue.Create(body);
         }
     }
 
@@ -197,7 +204,16 @@ public sealed class LiveBridgeClient : IDisposable
 
             if (!resp.IsSuccessStatusCode)
             {
-                string errBody = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+                string errBody;
+                try
+                {
+                    errBody = await ReadBoundedStringAsync(resp.Content, MaxErrorBodyBytes, timeoutCts.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                {
+                    throw new EditorException(LiveErrorCodes.LiveDisconnected, $"Timed out reading SSE error body from {uri}.");
+                }
+
                 throw new EditorException(
                     LiveErrorCodes.LiveRemoteError,
                     $"SSE endpoint {relativePath} returned {(int)resp.StatusCode}: {errBody}");
@@ -210,16 +226,26 @@ public sealed class LiveBridgeClient : IDisposable
             string? curId = null;
             string? curEvent = null;
             var dataLines = new List<string>();
+            int totalCharsRead = 0;
 
             try
             {
-                while (frames.Count < maxFrames && !timeoutCts.IsCancellationRequested)
+                while (frames.Count < maxFrames && !timeoutCts.IsCancellationRequested && totalCharsRead < MaxSseTotalChars)
                 {
-                    string? line = await reader.ReadLineAsync(timeoutCts.Token).ConfigureAwait(false);
+                    (string? line, bool tooLong) = await ReadBoundedSseLineAsync(reader, MaxSseLineChars, timeoutCts.Token).ConfigureAwait(false);
+                    if (tooLong)
+                    {
+                        throw new EditorException(
+                            LiveErrorCodes.LiveRemoteError,
+                            $"SSE line from {relativePath} exceeded maximum length of {MaxSseLineChars} characters.");
+                    }
+
                     if (line is null)
                     {
                         break;
                     }
+
+                    totalCharsRead += line.Length + 1;
 
                     if (line.Length == 0)
                     {
@@ -276,6 +302,69 @@ public sealed class LiveBridgeClient : IDisposable
             }
 
             return frames;
+        }
+    }
+
+    private static async Task<string> ReadBoundedStringAsync(HttpContent content, int maxBytes, CancellationToken ct)
+    {
+        await using Stream stream = await content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+        using var ms = new MemoryStream();
+        byte[] buffer = new byte[8192];
+        int total = 0;
+        while (true)
+        {
+            int read = await stream.ReadAsync(buffer.AsMemory(0, buffer.Length), ct).ConfigureAwait(false);
+            if (read == 0)
+            {
+                break;
+            }
+
+            total += read;
+            if (total > maxBytes)
+            {
+                throw new EditorException(
+                    LiveErrorCodes.LiveRemoteError,
+                    $"Live HTTP response exceeded maximum allowed size of {maxBytes} bytes.");
+            }
+
+            ms.Write(buffer, 0, read);
+        }
+
+        return Encoding.UTF8.GetString(ms.ToArray());
+    }
+
+    private static async Task<(string? Line, bool TooLong)> ReadBoundedSseLineAsync(StreamReader reader, int maxChars, CancellationToken ct)
+    {
+        var sb = new StringBuilder();
+        char[] single = new char[1];
+        bool sawAny = false;
+
+        while (true)
+        {
+            int n = await reader.ReadAsync(single.AsMemory(0, 1), ct).ConfigureAwait(false);
+            if (n == 0)
+            {
+                return sawAny ? (sb.ToString(), false) : (null, false);
+            }
+
+            sawAny = true;
+            char ch = single[0];
+            if (ch == '\n')
+            {
+                if (sb.Length > 0 && sb[^1] == '\r')
+                {
+                    sb.Length--;
+                }
+
+                return (sb.ToString(), false);
+            }
+
+            if (sb.Length >= maxChars)
+            {
+                return (null, true);
+            }
+
+            sb.Append(ch);
         }
     }
 

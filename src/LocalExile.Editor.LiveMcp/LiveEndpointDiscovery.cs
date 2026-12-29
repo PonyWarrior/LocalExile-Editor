@@ -122,9 +122,20 @@ public static partial class LiveEndpointDiscovery
             ? ValidateLoopbackUrl(explicitUrl)
             : null;
 
-        string? tokenFile = !string.IsNullOrWhiteSpace(explicitTokenFile)
-            ? Path.GetFullPath(explicitTokenFile)
-            : FindNewestTokenFile(searchDirs, filePattern);
+        string? tokenFile;
+        if (!string.IsNullOrWhiteSpace(explicitTokenFile))
+        {
+            tokenFile = Path.GetFullPath(explicitTokenFile);
+        }
+        else if (validatedUri is not null)
+        {
+            // Never attach an unrelated port's bearer token when an explicit URL is specified.
+            tokenFile = FindMatchingPortTokenFile(searchDirs, filePattern, portRegex, validatedUri.Port);
+        }
+        else
+        {
+            tokenFile = FindNewestTokenFile(searchDirs, filePattern);
+        }
 
         string? token = !string.IsNullOrWhiteSpace(explicitToken) ? explicitToken.Trim() : null;
         if (token is null && tokenFile is not null && File.Exists(tokenFile))
@@ -179,6 +190,42 @@ public static partial class LiveEndpointDiscovery
         AddIfExists(cwd);
         AddIfExists(Path.Combine(cwd, "data"));
         return dirs;
+    }
+
+    private static string? FindMatchingPortTokenFile(IReadOnlyList<string> searchDirs, string pattern, Regex portRegex, int requiredPort)
+    {
+        string? bestPath = null;
+        DateTime bestWriteUtc = DateTime.MinValue;
+
+        foreach (string dir in searchDirs)
+        {
+            try
+            {
+                foreach (string file in Directory.EnumerateFiles(dir, pattern, SearchOption.TopDirectoryOnly))
+                {
+                    Match m = portRegex.Match(Path.GetFileName(file));
+                    if (!m.Success
+                        || !int.TryParse(m.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int port)
+                        || port != requiredPort)
+                    {
+                        continue;
+                    }
+
+                    DateTime writeUtc = File.GetLastWriteTimeUtc(file);
+                    if (bestPath is null || writeUtc > bestWriteUtc)
+                    {
+                        bestPath = file;
+                        bestWriteUtc = writeUtc;
+                    }
+                }
+            }
+            catch
+            {
+                // Ignore inaccessible directories during best-effort discovery.
+            }
+        }
+
+        return bestPath;
     }
 
     private static string? FindNewestTokenFile(IReadOnlyList<string> searchDirs, string pattern)

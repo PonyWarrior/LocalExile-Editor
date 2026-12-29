@@ -24,6 +24,12 @@ public sealed record WorkspaceSearchHit(
 /// </summary>
 public sealed class EditorWorkspace : IDisposable
 {
+    public const long MaxReadBytes = 64L * 1024 * 1024;
+
+    private static readonly StringComparison PathComparison = OperatingSystem.IsWindows()
+        ? StringComparison.OrdinalIgnoreCase
+        : StringComparison.Ordinal;
+
     private readonly IGameArchiveReader? _stockArchive;
     private readonly string _rootWithSeparator;
 
@@ -83,9 +89,25 @@ public sealed class EditorWorkspace : IDisposable
             {
                 throw new EditorException(EditorErrorCodes.PathOutsideWorkspace, $"Path traversal segment '{seg}' is forbidden: '{virtualPath}'.");
             }
+
+            if (seg.Equals(".git", StringComparison.OrdinalIgnoreCase)
+                || seg.Equals(".le-editor", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new EditorException(EditorErrorCodes.PathOutsideWorkspace, $"Internal metadata path segment '{seg}' is forbidden: '{virtualPath}'.");
+            }
+
+            if (OperatingSystem.IsWindows() && (seg.EndsWith('.') || seg.EndsWith(' ')))
+            {
+                throw new EditorException(EditorErrorCodes.PathOutsideWorkspace, $"Trailing dot or space in path segment '{seg}' is forbidden on Windows: '{virtualPath}'.");
+            }
         }
 
         string canonical = string.Join('/', segments);
+        if (IsInternalMetadataPath(canonical))
+        {
+            throw new EditorException(EditorErrorCodes.PathOutsideWorkspace, $"Internal metadata path is forbidden: '{virtualPath}'.");
+        }
+
         _ = ResolveWorkspaceFullPath(canonical);
         return canonical;
     }
@@ -95,34 +117,45 @@ public sealed class EditorWorkspace : IDisposable
         string combined = Path.Combine(WorkspaceRoot, canonicalVirtualPath.Replace('/', Path.DirectorySeparatorChar));
         string full = Path.GetFullPath(combined);
 
-        if (!full.StartsWith(_rootWithSeparator, StringComparison.OrdinalIgnoreCase))
+        if (!full.StartsWith(_rootWithSeparator, PathComparison))
         {
             throw new EditorException(
                 EditorErrorCodes.PathOutsideWorkspace,
                 $"Resolved path escapes workspace root: '{canonicalVirtualPath}'.");
         }
 
-        // Reject reparse points / symlinks escaping the workspace root.
-        string? cursor = File.Exists(full) ? full : Path.GetDirectoryName(full);
-        while (!string.IsNullOrEmpty(cursor) && cursor.StartsWith(WorkspaceRoot, StringComparison.OrdinalIgnoreCase))
+        // Reject reparse points / symlinks escaping the workspace root, including dangling symlinks at full.
+        string? cursor = full;
+        while (!string.IsNullOrEmpty(cursor) && IsInsideOrEqualWorkspace(cursor))
         {
-            if (File.Exists(cursor) || Directory.Exists(cursor))
+            FileSystemInfo fsi = Directory.Exists(cursor) ? new DirectoryInfo(cursor) : new FileInfo(cursor);
+            string? linkTarget = fsi.LinkTarget;
+            if (linkTarget is not null)
             {
-                FileSystemInfo fsi = Directory.Exists(cursor) ? new DirectoryInfo(cursor) : new FileInfo(cursor);
-                if (fsi.LinkTarget is not null)
+                string parentDir = Path.GetDirectoryName(cursor) ?? WorkspaceRoot;
+                string? resolved = null;
+                try
                 {
-                    string target = Path.GetFullPath(fsi.ResolveLinkTarget(returnFinalTarget: true)?.FullName ?? fsi.LinkTarget);
-                    if (!target.StartsWith(_rootWithSeparator, StringComparison.OrdinalIgnoreCase)
-                        && !string.Equals(target, WorkspaceRoot, StringComparison.OrdinalIgnoreCase))
-                    {
-                        throw new EditorException(
-                            EditorErrorCodes.PathOutsideWorkspace,
-                            $"Symlink target escapes workspace root: '{canonicalVirtualPath}'.");
-                    }
+                    resolved = fsi.ResolveLinkTarget(returnFinalTarget: true)?.FullName;
+                }
+                catch (IOException)
+                {
+                    // Dangling or cyclic symlink; fall back to resolving linkTarget against parentDir.
+                }
+
+                string target = resolved is not null
+                    ? Path.GetFullPath(resolved)
+                    : Path.GetFullPath(linkTarget, parentDir);
+
+                if (!IsInsideOrEqualWorkspace(target))
+                {
+                    throw new EditorException(
+                        EditorErrorCodes.PathOutsideWorkspace,
+                        $"Symlink target escapes workspace root: '{canonicalVirtualPath}'.");
                 }
             }
 
-            if (string.Equals(cursor, WorkspaceRoot, StringComparison.OrdinalIgnoreCase))
+            if (string.Equals(cursor, WorkspaceRoot, PathComparison))
             {
                 break;
             }
@@ -132,6 +165,10 @@ public sealed class EditorWorkspace : IDisposable
 
         return full;
     }
+
+    private bool IsInsideOrEqualWorkspace(string fullPath)
+        => fullPath.StartsWith(_rootWithSeparator, PathComparison)
+           || string.Equals(fullPath, WorkspaceRoot, PathComparison);
 
     public bool WorkspaceFileExists(string virtualPath)
     {
@@ -156,6 +193,14 @@ public sealed class EditorWorkspace : IDisposable
         string full = ResolveWorkspaceFullPath(canonical);
         if (File.Exists(full))
         {
+            var fi = new FileInfo(full);
+            if (fi.Length > MaxReadBytes)
+            {
+                throw new EditorException(
+                    EditorErrorCodes.InvalidArgument,
+                    $"Asset '{canonical}' ({fi.Length} bytes) exceeds maximum readable size of {MaxReadBytes} bytes.");
+            }
+
             data = File.ReadAllBytes(full);
             source = "workspace";
             return true;
@@ -163,6 +208,13 @@ public sealed class EditorWorkspace : IDisposable
 
         if (_stockArchive is not null && _stockArchive.TryReadFile(canonical, out byte[] stockData))
         {
+            if (stockData.Length > MaxReadBytes)
+            {
+                throw new EditorException(
+                    EditorErrorCodes.InvalidArgument,
+                    $"Stock asset '{canonical}' ({stockData.Length} bytes) exceeds maximum readable size of {MaxReadBytes} bytes.");
+            }
+
             data = stockData;
             source = "stock";
             return true;
@@ -225,6 +277,7 @@ public sealed class EditorWorkspace : IDisposable
             File.WriteAllBytes(tmpPath, bytes);
             if (File.Exists(full))
             {
+                EnsureSafeBackupPath(bakPath);
                 File.Copy(full, bakPath, overwrite: true);
             }
 
@@ -246,8 +299,23 @@ public sealed class EditorWorkspace : IDisposable
         string full = ResolveWorkspaceFullPath(canonical);
         if (File.Exists(full))
         {
-            File.Copy(full, $"{full}.bak", overwrite: true);
+            string bakPath = $"{full}.bak";
+            EnsureSafeBackupPath(bakPath);
+            File.Copy(full, bakPath, overwrite: true);
             File.Delete(full);
+        }
+    }
+
+    private static void EnsureSafeBackupPath(string bakPath)
+    {
+        var bakInfo = new FileInfo(bakPath);
+        if (bakInfo.LinkTarget is not null
+            || (bakInfo.Exists && bakInfo.Attributes.HasFlag(FileAttributes.ReparsePoint))
+            || Directory.Exists(bakPath))
+        {
+            throw new EditorException(
+                EditorErrorCodes.PathOutsideWorkspace,
+                $"Refusing to write backup through symlink/reparse point: '{Path.GetFileName(bakPath)}'.");
         }
     }
 
@@ -270,7 +338,14 @@ public sealed class EditorWorkspace : IDisposable
 
         if (Directory.Exists(WorkspaceRoot))
         {
-            foreach (string file in Directory.EnumerateFiles(WorkspaceRoot, "*", SearchOption.AllDirectories))
+            var enumOptions = new EnumerationOptions
+            {
+                RecurseSubdirectories = true,
+                AttributesToSkip = FileAttributes.ReparsePoint,
+                IgnoreInaccessible = true,
+            };
+
+            foreach (string file in Directory.EnumerateFiles(WorkspaceRoot, "*", enumOptions))
             {
                 string rel = Path.GetRelativePath(WorkspaceRoot, file).Replace('\\', '/');
                 if (IsInternalMetadataPath(rel))
@@ -377,7 +452,9 @@ public sealed class EditorWorkspace : IDisposable
     }
 
     private static bool IsInternalMetadataPath(string relPath)
-        => relPath.StartsWith(".git/", StringComparison.OrdinalIgnoreCase)
+        => relPath.Equals(".git", StringComparison.OrdinalIgnoreCase)
+           || relPath.StartsWith(".git/", StringComparison.OrdinalIgnoreCase)
+           || relPath.Equals(".le-editor", StringComparison.OrdinalIgnoreCase)
            || relPath.StartsWith(".le-editor/", StringComparison.OrdinalIgnoreCase)
            || relPath.EndsWith(".bak", StringComparison.OrdinalIgnoreCase)
            || relPath.Contains(".le-tmp.", StringComparison.OrdinalIgnoreCase);

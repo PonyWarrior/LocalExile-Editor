@@ -205,20 +205,48 @@ public sealed class WorkspaceTransactionLog
         var changes = new List<FileChangeRecord>(stagedList.Count);
         var diffEntries = new List<SemanticDiffEntry>();
 
-        foreach (StagedFileEdit edit in stagedList)
+        try
         {
-            bool existed = _workspace.WorkspaceFileExists(edit.VirtualPath);
-            byte[]? beforeBytes = existed ? File.ReadAllBytes(_workspace.ResolveWorkspaceFullPath(edit.VirtualPath)) : null;
+            foreach (StagedFileEdit edit in stagedList)
+            {
+                bool existed = _workspace.WorkspaceFileExists(edit.VirtualPath);
+                byte[]? beforeBytes = existed ? File.ReadAllBytes(_workspace.ResolveWorkspaceFullPath(edit.VirtualPath)) : null;
 
-            _workspace.WriteAtomic(edit.VirtualPath, edit.NewBytes);
-            changes.Add(new FileChangeRecord(edit.VirtualPath, beforeBytes, edit.NewBytes, existed));
+                _workspace.WriteAtomic(edit.VirtualPath, edit.NewBytes);
+                changes.Add(new FileChangeRecord(edit.VirtualPath, beforeBytes, edit.NewBytes, existed));
 
-            string kind = existed ? "modified" : "added";
-            diffEntries.Add(new SemanticDiffEntry(
-                kind,
-                edit.VirtualPath,
-                beforeBytes is null ? null : $"{beforeBytes.Length} bytes",
-                $"{edit.NewBytes.Length} bytes"));
+                string kind = existed ? "modified" : "added";
+                diffEntries.Add(new SemanticDiffEntry(
+                    kind,
+                    edit.VirtualPath,
+                    beforeBytes is null ? null : $"{beforeBytes.Length} bytes",
+                    $"{edit.NewBytes.Length} bytes"));
+            }
+        }
+        catch
+        {
+            // Roll back already-written files in reverse order so a mid-batch failure leaves disk clean.
+            for (int i = changes.Count - 1; i >= 0; i--)
+            {
+                FileChangeRecord applied = changes[i];
+                try
+                {
+                    if (applied.ExistedBefore && applied.BeforeBytes is not null)
+                    {
+                        _workspace.WriteAtomic(applied.VirtualPath, applied.BeforeBytes);
+                    }
+                    else
+                    {
+                        _workspace.DeleteAtomic(applied.VirtualPath);
+                    }
+                }
+                catch
+                {
+                    // Best-effort rollback; preserve original exception.
+                }
+            }
+
+            throw;
         }
 
         string txId = _transactions.NextId();
@@ -231,7 +259,15 @@ public sealed class WorkspaceTransactionLog
 
         lock (_gate)
         {
-            _staged.Clear();
+            // Remove only the exact staged edits that were committed; preserve concurrent StageEdit calls.
+            foreach (StagedFileEdit committed in stagedList)
+            {
+                if (_staged.TryGetValue(committed.VirtualPath, out StagedFileEdit? current)
+                    && ReferenceEquals(current, committed))
+                {
+                    _staged.Remove(committed.VirtualPath);
+                }
+            }
         }
 
         return new WorkspaceCommitResult(

@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -21,6 +22,12 @@ public sealed class McpServer
     public const string ProtocolVersion = "2024-11-05";
     public const string ServerName = "le-editor-mcp";
     public const string ServerVersion = "0.1.0";
+    public const int MaxLineLengthChars = 16 * 1024 * 1024;
+
+    private static readonly JsonDocumentOptions StrictParseOptions = new()
+    {
+        AllowDuplicateProperties = false,
+    };
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -41,7 +48,15 @@ public sealed class McpServer
     {
         while (!cancellationToken.IsCancellationRequested)
         {
-            string? line = await input.ReadLineAsync(cancellationToken).ConfigureAwait(false);
+            (string? line, bool tooLong) = await ReadBoundedLineAsync(input, MaxLineLengthChars, cancellationToken).ConfigureAwait(false);
+            if (tooLong)
+            {
+                string err = BuildErrorResponse(null, -32600, $"Invalid Request: line exceeds maximum length of {MaxLineLengthChars} characters.");
+                await output.WriteLineAsync(err.AsMemory(), cancellationToken).ConfigureAwait(false);
+                await output.FlushAsync(cancellationToken).ConfigureAwait(false);
+                continue;
+            }
+
             if (line is null)
             {
                 break;
@@ -63,14 +78,23 @@ public sealed class McpServer
 
     public string? HandleLine(string jsonLine)
     {
+        if (jsonLine.Length > MaxLineLengthChars)
+        {
+            return BuildErrorResponse(null, -32600, $"Invalid Request: line exceeds maximum length of {MaxLineLengthChars} characters.");
+        }
+
         JsonNode? rootNode;
         try
         {
-            rootNode = JsonNode.Parse(jsonLine);
+            rootNode = JsonNode.Parse(jsonLine, nodeOptions: null, documentOptions: StrictParseOptions);
         }
         catch (JsonException ex)
         {
             return BuildErrorResponse(null, -32700, $"Parse error: {ex.Message}");
+        }
+        catch (ArgumentException ex)
+        {
+            return BuildErrorResponse(null, -32600, $"Invalid Request: {ex.Message}");
         }
 
         if (rootNode is not JsonObject req)
@@ -78,23 +102,39 @@ public sealed class McpServer
             return BuildErrorResponse(null, -32600, "Invalid Request: expected JSON object.");
         }
 
-        JsonNode? id = req["id"]?.DeepClone();
-        string? method = req["method"]?.GetValue<string>();
-        if (string.IsNullOrWhiteSpace(method))
-        {
-            return BuildErrorResponse(id, -32600, "Invalid Request: missing 'method'.");
-        }
-
-        // JSON-RPC notifications (no id) require no response.
-        if (id is null && method.StartsWith("notifications/", StringComparison.Ordinal))
-        {
-            return null;
-        }
-
-        JsonObject? @params = req["params"] as JsonObject;
-
+        JsonNode? id = null;
         try
         {
+            if (req.TryGetPropertyValue("id", out JsonNode? idNode) && idNode is not null)
+            {
+                id = idNode.DeepClone();
+            }
+
+            if (!req.TryGetPropertyValue("method", out JsonNode? methodNode)
+                || methodNode is not JsonValue methodVal
+                || !methodVal.TryGetValue(out string? method)
+                || string.IsNullOrWhiteSpace(method))
+            {
+                return BuildErrorResponse(id, -32600, "Invalid Request: 'method' must be a non-empty string.");
+            }
+
+            // JSON-RPC notifications (no id) require no response.
+            if (id is null && method.StartsWith("notifications/", StringComparison.Ordinal))
+            {
+                return null;
+            }
+
+            JsonObject? @params = null;
+            if (req.TryGetPropertyValue("params", out JsonNode? paramsNode) && paramsNode is not null)
+            {
+                if (paramsNode is not JsonObject paramsObj)
+                {
+                    return id is null ? null : BuildErrorResponse(id, -32602, "Invalid params: expected JSON object.");
+                }
+
+                @params = paramsObj;
+            }
+
             JsonNode result = method switch
             {
                 "initialize" => HandleInitialize(),
@@ -131,6 +171,65 @@ public sealed class McpServer
         {
             return id is null ? null : BuildErrorResponse(id, -32603, $"Internal error: {ex.Message}");
         }
+    }
+
+    internal static async Task<(string? Line, bool TooLong)> ReadBoundedLineAsync(TextReader reader, int maxChars, CancellationToken ct)
+    {
+        var sb = new StringBuilder();
+        char[] buf = new char[4096];
+        bool sawAny = false;
+
+        while (true)
+        {
+            int next = reader.Peek();
+            if (next < 0)
+            {
+                return sawAny ? (sb.ToString(), false) : (null, false);
+            }
+
+            int chInt = await ReadCharAsync(reader, buf, ct).ConfigureAwait(false);
+            if (chInt < 0)
+            {
+                return sawAny ? (sb.ToString(), false) : (null, false);
+            }
+
+            sawAny = true;
+            char ch = (char)chInt;
+            if (ch == '\n')
+            {
+                if (sb.Length > 0 && sb[^1] == '\r')
+                {
+                    sb.Length--;
+                }
+
+                return (sb.ToString(), false);
+            }
+
+            if (sb.Length < maxChars)
+            {
+                sb.Append(ch);
+            }
+            else
+            {
+                // Drain remaining characters until newline or EOF.
+                while (true)
+                {
+                    int drain = await ReadCharAsync(reader, buf, ct).ConfigureAwait(false);
+                    if (drain < 0 || drain == '\n')
+                    {
+                        break;
+                    }
+                }
+
+                return (null, true);
+            }
+        }
+    }
+
+    private static async ValueTask<int> ReadCharAsync(TextReader reader, char[] singleBuf, CancellationToken ct)
+    {
+        int n = await reader.ReadAsync(singleBuf.AsMemory(0, 1), ct).ConfigureAwait(false);
+        return n == 0 ? -1 : singleBuf[0];
     }
 
     private static JsonObject HandleInitialize() => new()
@@ -192,8 +291,8 @@ public sealed class McpServer
 
     private JsonObject HandleResourcesRead(JsonObject? @params)
     {
-        string uri = @params?["uri"]?.GetValue<string>()
-            ?? throw new EditorException(EditorErrorCodes.InvalidArgument, "Missing required 'uri'.");
+        string uri = @params is not null ? RequireString(@params, "uri")
+            : throw new EditorException(EditorErrorCodes.InvalidArgument, "Missing required 'uri'.");
 
         string text;
         if (uri == "le://workspace/status")
@@ -244,9 +343,18 @@ public sealed class McpServer
 
     private JsonObject HandleToolsCall(JsonObject? @params)
     {
-        string name = @params?["name"]?.GetValue<string>()
-            ?? throw new EditorException(EditorErrorCodes.InvalidArgument, "Missing tool 'name'.");
-        JsonObject args = @params?["arguments"] as JsonObject ?? new JsonObject();
+        string name = @params is not null ? RequireString(@params, "name")
+            : throw new EditorException(EditorErrorCodes.InvalidArgument, "Missing tool 'name'.");
+        JsonObject args = new();
+        if (@params.TryGetPropertyValue("arguments", out JsonNode? argsNode) && argsNode is not null)
+        {
+            if (argsNode is not JsonObject argsObj)
+            {
+                throw new EditorException(EditorErrorCodes.InvalidArgument, "Tool 'arguments' must be a JSON object.");
+            }
+
+            args = argsObj;
+        }
 
         try
         {
@@ -499,19 +607,79 @@ public sealed class McpServer
         => GetUInt(args, key) ?? throw new EditorException(EditorErrorCodes.InvalidArgument, $"Missing required unsigned integer parameter '{key}'.");
 
     private static string? GetString(JsonObject args, string key)
-        => args.TryGetPropertyValue(key, out JsonNode? n) && n is not null ? n.GetValue<string>() : null;
+    {
+        if (!args.TryGetPropertyValue(key, out JsonNode? n) || n is null)
+        {
+            return null;
+        }
+
+        if (n is JsonValue v && v.TryGetValue(out string? s))
+        {
+            return s;
+        }
+
+        throw new EditorException(EditorErrorCodes.InvalidArgument, $"Parameter '{key}' must be a string.");
+    }
 
     private static int? GetInt(JsonObject args, string key)
-        => args.TryGetPropertyValue(key, out JsonNode? n) && n is not null ? n.GetValue<int>() : null;
+    {
+        if (!args.TryGetPropertyValue(key, out JsonNode? n) || n is null)
+        {
+            return null;
+        }
+
+        if (n is JsonValue v && v.TryGetValue(out int val))
+        {
+            return val;
+        }
+
+        throw new EditorException(EditorErrorCodes.InvalidArgument, $"Parameter '{key}' must be an integer.");
+    }
 
     private static uint? GetUInt(JsonObject args, string key)
-        => args.TryGetPropertyValue(key, out JsonNode? n) && n is not null ? n.GetValue<uint>() : null;
+    {
+        if (!args.TryGetPropertyValue(key, out JsonNode? n) || n is null)
+        {
+            return null;
+        }
+
+        if (n is JsonValue v && v.TryGetValue(out uint val))
+        {
+            return val;
+        }
+
+        throw new EditorException(EditorErrorCodes.InvalidArgument, $"Parameter '{key}' must be an unsigned integer.");
+    }
 
     private static float? GetFloat(JsonObject args, string key)
-        => args.TryGetPropertyValue(key, out JsonNode? n) && n is not null ? n.GetValue<float>() : null;
+    {
+        if (!args.TryGetPropertyValue(key, out JsonNode? n) || n is null)
+        {
+            return null;
+        }
+
+        if (n is JsonValue v && v.TryGetValue(out float val))
+        {
+            return val;
+        }
+
+        throw new EditorException(EditorErrorCodes.InvalidArgument, $"Parameter '{key}' must be a number.");
+    }
 
     private static bool? GetBool(JsonObject args, string key)
-        => args.TryGetPropertyValue(key, out JsonNode? n) && n is not null ? n.GetValue<bool>() : null;
+    {
+        if (!args.TryGetPropertyValue(key, out JsonNode? n) || n is null)
+        {
+            return null;
+        }
+
+        if (n is JsonValue v && v.TryGetValue(out bool val))
+        {
+            return val;
+        }
+
+        throw new EditorException(EditorErrorCodes.InvalidArgument, $"Parameter '{key}' must be a boolean.");
+    }
 
     private static JsonElement? GetJsonElement(JsonObject args, string key)
     {

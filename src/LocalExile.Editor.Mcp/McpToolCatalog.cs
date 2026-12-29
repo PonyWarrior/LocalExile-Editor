@@ -71,7 +71,7 @@ public static class McpToolCatalog
             "path"),
 
         Tool("terrain_edit", "Edit terrain/environment assets (.env, .dgr/.tgr, .arm, .tsi, .rs/.tgt) with validation and lossless save.", false, false,
-            Props(("path", "string", "Virtual path to terrain/env asset."), ("action", "string", "Format-specific action (e.g. set_json_path, move_node, set_node_tag, add_node, connect_nodes, set_cell, set_entry, append_line)."), ("key", "string", "Key name."), ("jsonPath", "string", "Dot path for .env."), ("value", "object", "JSON value for .env."), ("stringValue", "string", "String value."), ("nodeIndex", "integer", "Node index for .dgr/.tgr."), ("targetNodeIndex", "integer", "Target node index for .dgr/.tgr."), ("x", "integer", "X coordinate."), ("y", "integer", "Y coordinate."), ("tag", "string", "Node tag."), ("row", "integer", "Grid row for .arm."), ("col", "integer", "Grid col for .arm."), ("cellKind", "string", "Cell kind (n/s/o/f) for .arm."), ("tagIndex", "integer", "Dictionary tag index for .arm fill cell."), ("lineIndex", "integer", "Line index for line terrain files."), ("dryRun", "boolean", "Dry-run without writing.")),
+            Props(("path", "string", "Virtual path to terrain/env asset."), ("action", "string", "Format-specific action (e.g. set_json_path, move_node, set_node_tag, add_node, connect_nodes, set_cell, set_entry, append_line)."), ("key", "string", "Key name."), ("jsonPath", "string", "Dot path for .env."), ("value", null, "Any JSON value for .env (number, boolean, string, array, object, or null)."), ("stringValue", "string", "String value."), ("nodeIndex", "integer", "Node index for .dgr/.tgr."), ("targetNodeIndex", "integer", "Target node index for .dgr/.tgr."), ("x", "integer", "X coordinate."), ("y", "integer", "Y coordinate."), ("tag", "string", "Node tag."), ("row", "integer", "Grid row for .arm."), ("col", "integer", "Grid col for .arm."), ("cellKind", "string", "Cell kind (n/s/o/f) for .arm."), ("tagIndex", "integer", "Dictionary tag index for .arm fill cell."), ("lineIndex", "integer", "Line index for line terrain files."), ("dryRun", "boolean", "Dry-run without writing.")),
             "path", "action"),
 
         Tool("sqlite_schema", "Inspect read-only SQLite database schema (tables, columns, row counts).", true, false,
@@ -121,7 +121,7 @@ public static class McpToolCatalog
             "path"),
 
         Tool("env_patch", "Patch or remove a JSON path inside a .env environment asset with UTF-16LE BOM+CRLF validation and undo recording (requires --allow-writes).", false, false,
-            Props(("path", "string", "Virtual path to .env file."), ("jsonPath", "string", "Dot-separated JSON path (e.g. fog.density)."), ("value", "object", "JSON value to set."), ("stringValue", "string", "String value to set if value is omitted."), ("remove", "boolean", "Remove the key at jsonPath (default false)."), ("dryRun", "boolean", "Dry-run without writing.")),
+            Props(("path", "string", "Virtual path to .env file."), ("jsonPath", "string", "Dot-separated JSON path (e.g. fog.density)."), ("value", null, "Any JSON value to set (number, boolean, string, array, object, or null)."), ("stringValue", "string", "String value to set if value is omitted."), ("remove", "boolean", "Remove the key at jsonPath (default false)."), ("dryRun", "boolean", "Dry-run without writing.")),
             "path", "jsonPath"),
 
         Tool("workspace_diff", "Preview unified diff for staged or committed edits in the active workspace.", true, false,
@@ -158,16 +158,19 @@ public static class McpToolCatalog
         return new McpToolDefinition(name, description, readOnly, destructive, schema);
     }
 
-    private static JsonObject Props(params (string Name, string Type, string Description)[] items)
+    private static JsonObject Props(params (string Name, string? Type, string Description)[] items)
     {
         var obj = new JsonObject();
-        foreach ((string name, string type, string desc) in items)
+        foreach ((string name, string? type, string desc) in items)
         {
-            obj[name] = new JsonObject
+            var prop = new JsonObject();
+            if (!string.IsNullOrEmpty(type))
             {
-                ["type"] = type,
-                ["description"] = desc,
-            };
+                prop["type"] = type;
+            }
+
+            prop["description"] = desc;
+            obj[name] = prop;
         }
         return obj;
     }

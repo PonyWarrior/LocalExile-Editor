@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Runtime.InteropServices;
 
 namespace LocalExile.Editor.Core.Tools;
@@ -62,7 +63,10 @@ public sealed class ExternalToolRegistry
 
     public ExternalToolRegistry(IEnumerable<string>? customSearchPaths = null)
     {
-        _customSearchPaths = customSearchPaths?.Where(static p => !string.IsNullOrWhiteSpace(p)).ToList();
+        _customSearchPaths = customSearchPaths?
+            .Select(static p => p.Trim().Trim('"'))
+            .Where(static p => !string.IsNullOrWhiteSpace(p))
+            .ToList();
     }
 
     public ExternalToolsReport DetectAll()
@@ -107,7 +111,7 @@ public sealed class ExternalToolRegistry
     /// <summary>Builds Blender CLI arguments for opening/processing an exported <c>.glb</c> (from <c>.smd</c>/<c>.sm</c>/<c>.ast</c>/<c>.tgm</c>).</summary>
     public static IReadOnlyList<string> BuildBlenderGlbArgs(string glbPath, string? pythonScriptPath = null, bool background = false)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(glbPath);
+        ValidateCliPath(glbPath, nameof(glbPath), allowControlChars: true);
         var args = new List<string>();
         if (background)
         {
@@ -116,6 +120,7 @@ public sealed class ExternalToolRegistry
 
         if (!string.IsNullOrWhiteSpace(pythonScriptPath))
         {
+            ValidateCliPath(pythonScriptPath, nameof(pythonScriptPath));
             args.Add("--python");
             args.Add(pythonScriptPath);
             args.Add("--");
@@ -133,13 +138,13 @@ public sealed class ExternalToolRegistry
     /// <summary>Builds <c>vgmstream-cli</c> arguments to decode an FMOD <c>.bank</c> subsong to WAV.</summary>
     public static IReadOnlyList<string> BuildVgmstreamDecodeArgs(string bankPath, string outputWavPath, int? subsongIndex = null)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(bankPath);
-        ArgumentException.ThrowIfNullOrWhiteSpace(outputWavPath);
+        ValidateCliPath(bankPath, nameof(bankPath));
+        ValidateCliPath(outputWavPath, nameof(outputWavPath));
         var args = new List<string>();
         if (subsongIndex.HasValue && subsongIndex.Value > 0)
         {
             args.Add("-s");
-            args.Add(subsongIndex.Value.ToString());
+            args.Add(subsongIndex.Value.ToString(CultureInfo.InvariantCulture));
         }
 
         args.Add("-o");
@@ -151,15 +156,16 @@ public sealed class ExternalToolRegistry
     /// <summary>Builds <c>ffmpeg</c> arguments to transcode an audio asset to Ogg Vorbis.</summary>
     public static IReadOnlyList<string> BuildFfmpegTranscodeToOggArgs(string inputPath, string outputOggPath, int quality = 5)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(inputPath);
-        ArgumentException.ThrowIfNullOrWhiteSpace(outputOggPath);
+        ValidateLocalMediaPath(inputPath, nameof(inputPath));
+        ValidateLocalMediaPath(outputOggPath, nameof(outputOggPath));
         int clampedQuality = Math.Clamp(quality, 0, 10);
         return
         [
             "-y",
+            "-protocol_whitelist", "file",
             "-i", inputPath,
             "-c:a", "libvorbis",
-            "-q:a", clampedQuality.ToString(),
+            "-q:a", clampedQuality.ToString(CultureInfo.InvariantCulture),
             outputOggPath,
         ];
     }
@@ -167,10 +173,11 @@ public sealed class ExternalToolRegistry
     /// <summary>Builds <c>ffprobe</c> arguments to inspect <c>.ogg</c>/<c>.bank</c>/<c>.bk2</c> stream metadata as JSON.</summary>
     public static IReadOnlyList<string> BuildFfprobeInspectArgs(string mediaPath)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(mediaPath);
+        ValidateLocalMediaPath(mediaPath, nameof(mediaPath));
         return
         [
             "-v", "error",
+            "-protocol_whitelist", "file",
             "-print_format", "json",
             "-show_format",
             "-show_streams",
@@ -213,7 +220,10 @@ public sealed class ExternalToolRegistry
             return [];
         }
 
-        return pathEnv.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        return pathEnv
+            .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(static p => p.Trim('"'))
+            .Where(static p => !string.IsNullOrWhiteSpace(p));
     }
 
     private static string[] GetWindowsPathExtensions()
@@ -229,6 +239,46 @@ public sealed class ExternalToolRegistry
         return list.ToArray();
     }
 
+    private static void ValidateCliPath(string path, string paramName, bool allowControlChars = false)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path, paramName);
+        if (path.TrimStart().StartsWith('-'))
+        {
+            throw new ArgumentException($"Path '{path}' must not start with '-' (option injection guard).", paramName);
+        }
+
+        if (!allowControlChars && (path.IndexOf('\0') >= 0 || path.IndexOf('\r') >= 0 || path.IndexOf('\n') >= 0))
+        {
+            throw new ArgumentException("Path must not contain NUL or newline characters.", paramName);
+        }
+    }
+
+    private static void ValidateLocalMediaPath(string path, string paramName)
+    {
+        ValidateCliPath(path, paramName);
+        if (path.Contains("://", StringComparison.Ordinal))
+        {
+            throw new ArgumentException($"Protocol URLs are forbidden in local media path: '{path}'.", paramName);
+        }
+
+        int colonIdx = path.IndexOf(':');
+        if (colonIdx > 1)
+        {
+            int slashIdx = path.IndexOfAny(['/', '\\']);
+            if (slashIdx < 0 || colonIdx < slashIdx)
+            {
+                throw new ArgumentException($"Protocol specifiers are forbidden in local media path: '{path}'.", paramName);
+            }
+        }
+    }
+
     private static string EscapePythonString(string value)
-        => "\"" + value.Replace("\\", "\\\\", StringComparison.Ordinal).Replace("\"", "\\\"", StringComparison.Ordinal) + "\"";
+        => "\"" + value
+            .Replace("\\", "\\\\", StringComparison.Ordinal)
+            .Replace("\"", "\\\"", StringComparison.Ordinal)
+            .Replace("\r", "\\r", StringComparison.Ordinal)
+            .Replace("\n", "\\n", StringComparison.Ordinal)
+            .Replace("\t", "\\t", StringComparison.Ordinal)
+            .Replace("\0", "\\x00", StringComparison.Ordinal)
+            + "\"";
 }

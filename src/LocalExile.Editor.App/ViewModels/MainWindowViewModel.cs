@@ -878,10 +878,10 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
 
         try
         {
-            AssetOperationResult<EnvInspectResult> res = _assets.ShaderEnv.PatchEnv(
-                SelectedShaderEnvAsset.VirtualPath,
-                EnvPatchJsonPath.Trim(),
-                stringValue: EnvPatchValue);
+            JsonElement? parsedValue = TryParseJsonLiteral(EnvPatchValue);
+            AssetOperationResult<EnvInspectResult> res = parsedValue.HasValue
+                ? _assets.ShaderEnv.PatchEnv(SelectedShaderEnvAsset.VirtualPath, EnvPatchJsonPath.Trim(), value: parsedValue.Value)
+                : _assets.ShaderEnv.PatchEnv(SelectedShaderEnvAsset.VirtualPath, EnvPatchJsonPath.Trim(), stringValue: EnvPatchValue);
             ShaderEnvInspectionText = JsonSerializer.Serialize(res, PrettyJson);
             RefreshTransactionState();
             StatusMessage = res.Ok
@@ -891,6 +891,24 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
         catch (Exception ex)
         {
             StatusMessage = $"Env patch error: {ex.Message}";
+        }
+    }
+
+    private static JsonElement? TryParseJsonLiteral(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return null;
+        }
+
+        try
+        {
+            using JsonDocument doc = JsonDocument.Parse(raw.Trim());
+            return doc.RootElement.Clone();
+        }
+        catch (JsonException)
+        {
+            return null;
         }
     }
 
@@ -1028,7 +1046,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
         {
             try
             {
-                JsonNode? health = await bridge.GetClientJsonAsync("/health", ct).ConfigureAwait(false);
+                JsonNode? health = await bridge.GetClientJsonAsync("/health", ct);
                 ClientConnectionStatus = $"Connected ({clientEp.BaseUri.Authority})";
                 sb.AppendLine($"LECE Client ({clientEp.BaseUri}):");
                 sb.AppendLine(health?.ToJsonString(PrettyJson) ?? "{}");
@@ -1055,7 +1073,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
         {
             try
             {
-                JsonNode? health = await bridge.GetServerJsonAsync("/health", ct).ConfigureAwait(false);
+                JsonNode? health = await bridge.GetServerJsonAsync("/health", ct);
                 ServerConnectionStatus = $"Connected ({serverEp.BaseUri.Authority})";
                 sb.AppendLine($"Core Server ({serverEp.BaseUri}):");
                 sb.AppendLine(health?.ToJsonString(PrettyJson) ?? "{}");

@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.RegularExpressions;
 using LocalExile.Client.AssetPipeline.Dat64;
 using LocalExile.Editor.Core.Diagnostics;
@@ -40,13 +41,13 @@ public sealed partial class DataTableService
 {
     private readonly DocumentSession _session;
 
-    [GeneratedRegex(@"\b(ATTACH|DETACH|VACUUM|PRAGMA|LOAD_EXTENSION)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"\b(ATTACH|DETACH|VACUUM|PRAGMA|LOAD_EXTENSION|BEGIN|COMMIT|END|ROLLBACK|SAVEPOINT|RELEASE)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex DangerousSqlRegex();
 
     [GeneratedRegex(@"\bDROP\s+(TABLE|VIEW|INDEX|TRIGGER)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex DropSqlRegex();
 
-    [GeneratedRegex(@"\b(INSERT|UPDATE|DELETE|REPLACE|CREATE|ALTER|DROP|BEGIN|COMMIT|ROLLBACK|SAVEPOINT|RELEASE|REINDEX)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"\b(INSERT|UPDATE|DELETE|REPLACE|CREATE|ALTER|DROP|BEGIN|COMMIT|END|ROLLBACK|SAVEPOINT|RELEASE|REINDEX)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex MutatingSqlRegex();
 
     public DataTableService(DocumentSession session) => _session = session;
@@ -196,7 +197,7 @@ public sealed partial class DataTableService
             throw new EditorException(EditorErrorCodes.InvalidArgument, "SQL query must not be empty.");
         }
 
-        string stripped = StripSqlCommentsAndStrings(sql);
+        string stripped = StripSqlCommentsAndLiterals(sql);
         if (DangerousSqlRegex().IsMatch(stripped) || MutatingSqlRegex().IsMatch(stripped))
         {
             throw new EditorException(
@@ -220,6 +221,11 @@ public sealed partial class DataTableService
 
         using var conn = new SqliteConnection(csb.ToString());
         conn.Open();
+        using (var pragmaCmd = conn.CreateCommand())
+        {
+            pragmaCmd.CommandText = "PRAGMA query_only = ON;";
+            pragmaCmd.ExecuteNonQuery();
+        }
         using var cmd = conn.CreateCommand();
         cmd.CommandText = sql;
         using SqliteDataReader reader = cmd.ExecuteReader();
@@ -253,6 +259,17 @@ public sealed partial class DataTableService
         return new SqliteQueryResult(canonical, columns, rows, truncated);
     }
 
+    public static bool IsSafeStageSql(string sql)
+    {
+        if (string.IsNullOrWhiteSpace(sql))
+        {
+            return false;
+        }
+
+        string stripped = StripSqlCommentsAndLiterals(sql);
+        return !DangerousSqlRegex().IsMatch(stripped) && !DropSqlRegex().IsMatch(stripped);
+    }
+
     public AssetOperationResult<SqliteStageResult> StageSqlite(string virtualPath, string sql, bool dryRun = true)
     {
         if (string.IsNullOrWhiteSpace(sql))
@@ -260,12 +277,11 @@ public sealed partial class DataTableService
             throw new EditorException(EditorErrorCodes.InvalidArgument, "SQL script must not be empty.");
         }
 
-        string stripped = StripSqlCommentsAndStrings(sql);
-        if (DangerousSqlRegex().IsMatch(stripped) || DropSqlRegex().IsMatch(stripped))
+        if (!IsSafeStageSql(sql))
         {
             return AssetOperationResult<SqliteStageResult>.Failure(
                 EditorErrorCodes.SqlUnsafe,
-                "SQL statement violates safety denylist (ATTACH/DETACH/VACUUM/PRAGMA/load_extension/DROP forbidden).",
+                "SQL statement violates safety denylist (ATTACH/DETACH/VACUUM/PRAGMA/load_extension/DROP/transaction-control forbidden).",
                 dryRun: dryRun);
         }
 
@@ -281,54 +297,186 @@ public sealed partial class DataTableService
             throw new EditorException(EditorErrorCodes.NotFound, $"SQLite database not found in workspace: '{canonical}'.");
         }
 
-        var csb = new SqliteConnectionStringBuilder
+        string? tempDir = null;
+        string targetPath = fullPath;
+        if (dryRun)
         {
-            DataSource = fullPath,
-            Mode = SqliteOpenMode.ReadWrite,
-        };
+            // Never open a workspace database ReadWrite for dry-run; run against an isolated temp copy.
+            tempDir = Path.Combine(Path.GetTempPath(), $"le-sqlite-dryrun-{Guid.NewGuid():N}");
+            Directory.CreateDirectory(tempDir);
+            targetPath = Path.Combine(tempDir, Path.GetFileName(fullPath));
+            File.Copy(fullPath, targetPath, overwrite: true);
+            foreach (string sidecar in (ReadOnlySpan<string>)["-wal", "-shm", "-journal"])
+            {
+                string srcSidecar = fullPath + sidecar;
+                if (File.Exists(srcSidecar))
+                {
+                    File.Copy(srcSidecar, targetPath + sidecar, overwrite: true);
+                }
+            }
+        }
 
-        using var conn = new SqliteConnection(csb.ToString());
-        conn.Open();
-        using SqliteTransaction tx = conn.BeginTransaction();
-        int affected;
         try
         {
-            using var cmd = conn.CreateCommand();
-            cmd.Transaction = tx;
-            cmd.CommandText = sql;
-            affected = cmd.ExecuteNonQuery();
+            var csb = new SqliteConnectionStringBuilder
+            {
+                DataSource = targetPath,
+                Mode = SqliteOpenMode.ReadWrite,
+                Pooling = !dryRun,
+            };
 
-            if (dryRun)
+            using var conn = new SqliteConnection(csb.ToString());
+            conn.Open();
+            using SqliteTransaction tx = conn.BeginTransaction();
+            int affected;
+            try
             {
-                tx.Rollback();
+                using var cmd = conn.CreateCommand();
+                cmd.Transaction = tx;
+                cmd.CommandText = sql;
+                affected = cmd.ExecuteNonQuery();
+
+                if (dryRun)
+                {
+                    tx.Rollback();
+                }
+                else
+                {
+                    tx.Commit();
+                }
             }
-            else
+            catch (SqliteException ex)
             {
-                tx.Commit();
+                try
+                {
+                    tx.Rollback();
+                }
+                catch (Exception rbEx)
+                {
+                    return AssetOperationResult<SqliteStageResult>.Failure(
+                        EditorErrorCodes.ValidationFailed,
+                        $"SQLite execution failed ({ex.Message}) and rollback failed ({rbEx.Message}).",
+                        [new EditorDiagnostic("SQL001", "error", canonical, "sql", ex.Message)],
+                        dryRun: dryRun);
+                }
+
+                return AssetOperationResult<SqliteStageResult>.Failure(
+                    EditorErrorCodes.ValidationFailed,
+                    $"SQLite execution failed: {ex.Message}",
+                    [new EditorDiagnostic("SQL001", "error", canonical, "sql", ex.Message)],
+                    dryRun: dryRun);
             }
+
+            return AssetOperationResult<SqliteStageResult>.Success(
+                new SqliteStageResult(canonical, dryRun, affected),
+                dryRun: dryRun,
+                mutated: dryRun ? [] : [canonical]);
         }
-        catch (SqliteException ex)
+        finally
         {
-            try { tx.Rollback(); } catch { /* ignore */ }
-            return AssetOperationResult<SqliteStageResult>.Failure(
-                EditorErrorCodes.ValidationFailed,
-                $"SQLite execution failed: {ex.Message}",
-                [new EditorDiagnostic("SQL001", "error", canonical, "sql", ex.Message)],
-                dryRun: dryRun);
+            if (tempDir is not null && Directory.Exists(tempDir))
+            {
+                try { Directory.Delete(tempDir, recursive: true); } catch { /* best-effort cleanup */ }
+            }
         }
-
-        return AssetOperationResult<SqliteStageResult>.Success(
-            new SqliteStageResult(canonical, dryRun, affected),
-            dryRun: dryRun,
-            mutated: dryRun ? [] : [canonical]);
     }
 
-    private static string StripSqlCommentsAndStrings(string sql)
+    /// <summary>
+    /// Single-pass character-by-character SQLite lexer stripping comments (<c>--...</c>, <c>/*...*/</c>)
+    /// and quoted literals/identifiers (<c>'...'</c>, <c>"..."</c>, <c>`...`</c>, <c>[...]</c>) so apostrophes
+    /// inside comments or comment markers inside quotes never desynchronize keyword checks.
+    /// </summary>
+    public static string StripSqlCommentsAndLiterals(string sql)
     {
-        // Remove single-quoted literals and -- / /* */ comments so keyword checks don't false-positive on data strings.
-        string noStrings = Regex.Replace(sql, @"'(?:''|[^'])*'", "''");
-        string noLineComments = Regex.Replace(noStrings, @"--[^\r\n]*", " ");
-        return Regex.Replace(noLineComments, @"/\*[\s\S]*?\*/", " ");
+        var sb = new StringBuilder(sql.Length);
+        int i = 0;
+        int len = sql.Length;
+
+        while (i < len)
+        {
+            char c = sql[i];
+
+            // Line comment: -- ... \n
+            if (c == '-' && i + 1 < len && sql[i + 1] == '-')
+            {
+                i += 2;
+                while (i < len && sql[i] != '\n' && sql[i] != '\r')
+                {
+                    i++;
+                }
+
+                sb.Append(' ');
+                continue;
+            }
+
+            // Block comment: /* ... */
+            if (c == '/' && i + 1 < len && sql[i + 1] == '*')
+            {
+                i += 2;
+                while (i < len)
+                {
+                    if (sql[i] == '*' && i + 1 < len && sql[i + 1] == '/')
+                    {
+                        i += 2;
+                        break;
+                    }
+
+                    i++;
+                }
+
+                sb.Append(' ');
+                continue;
+            }
+
+            // Quoted string or identifier: '...', "...", `...` (with doubled-quote escape)
+            if (c is '\'' or '"' or '`')
+            {
+                char quote = c;
+                i++;
+                while (i < len)
+                {
+                    if (sql[i] == quote)
+                    {
+                        if (i + 1 < len && sql[i + 1] == quote)
+                        {
+                            i += 2;
+                            continue;
+                        }
+
+                        i++;
+                        break;
+                    }
+
+                    i++;
+                }
+
+                sb.Append(' ');
+                continue;
+            }
+
+            // Bracket-quoted identifier: [...]
+            if (c == '[')
+            {
+                i++;
+                while (i < len && sql[i] != ']')
+                {
+                    i++;
+                }
+
+                if (i < len)
+                {
+                    i++;
+                }
+
+                sb.Append(' ');
+                continue;
+            }
+
+            sb.Append(c);
+            i++;
+        }
+
+        return sb.ToString();
     }
 
     private static object? ReadCellSafe(Dat64Table table, int row, Dat64ColumnSchema col)

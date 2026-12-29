@@ -26,10 +26,22 @@ public sealed record TransactionSummary(
 /// <summary>In-memory undo/redo transaction log shared by MCP, CLI, and future GUI views.</summary>
 public sealed class TransactionLog
 {
-    private readonly Stack<TransactionRecord> _undoStack = new();
-    private readonly Stack<TransactionRecord> _redoStack = new();
+    public const int DefaultMaxHistoryCount = 100;
+    public const long DefaultMaxHistoryBytes = 64L * 1024 * 1024;
+
+    private readonly LinkedList<TransactionRecord> _undoStack = new();
+    private readonly LinkedList<TransactionRecord> _redoStack = new();
     private readonly object _gate = new();
+    private readonly int _maxHistoryCount;
+    private readonly long _maxHistoryBytes;
+    private long _undoBytes;
     private int _sequence;
+
+    public TransactionLog(int maxHistoryCount = DefaultMaxHistoryCount, long maxHistoryBytes = DefaultMaxHistoryBytes)
+    {
+        _maxHistoryCount = Math.Max(1, maxHistoryCount);
+        _maxHistoryBytes = Math.Max(1024, maxHistoryBytes);
+    }
 
     public int UndoCount { get { lock (_gate) return _undoStack.Count; } }
     public int RedoCount { get { lock (_gate) return _redoStack.Count; } }
@@ -47,8 +59,10 @@ public sealed class TransactionLog
     {
         lock (_gate)
         {
-            _undoStack.Push(record);
+            _undoStack.AddLast(record);
+            _undoBytes += EstimateRecordBytes(record);
             _redoStack.Clear();
+            TrimUndoHistoryLocked();
         }
     }
 
@@ -58,31 +72,68 @@ public sealed class TransactionLog
         TransactionRecord record;
         lock (_gate)
         {
-            if (_undoStack.Count == 0)
+            if (_undoStack.Last is null)
             {
                 throw new EditorException(EditorErrorCodes.NotFound, "Nothing to undo.");
             }
 
-            record = _undoStack.Pop();
+            record = _undoStack.Last.Value;
         }
 
-        // Apply inverse in reverse order.
-        for (int i = record.Changes.Count - 1; i >= 0; i--)
+        // Apply inverse in reverse order; roll back already-applied changes on failure.
+        var applied = new List<FileChangeRecord>(record.Changes.Count);
+        try
         {
-            FileChangeRecord change = record.Changes[i];
-            if (change.ExistedBefore && change.BeforeBytes is not null)
+            for (int i = record.Changes.Count - 1; i >= 0; i--)
             {
-                workspace.WriteAtomic(change.VirtualPath, change.BeforeBytes);
+                FileChangeRecord change = record.Changes[i];
+                if (change.ExistedBefore && change.BeforeBytes is not null)
+                {
+                    workspace.WriteAtomic(change.VirtualPath, change.BeforeBytes);
+                }
+                else
+                {
+                    workspace.DeleteAtomic(change.VirtualPath);
+                }
+
+                applied.Add(change);
             }
-            else
+        }
+        catch
+        {
+            for (int i = applied.Count - 1; i >= 0; i--)
             {
-                workspace.DeleteAtomic(change.VirtualPath);
+                FileChangeRecord reverted = applied[i];
+                try
+                {
+                    if (reverted.AfterBytes is not null)
+                    {
+                        workspace.WriteAtomic(reverted.VirtualPath, reverted.AfterBytes);
+                    }
+                    else
+                    {
+                        workspace.DeleteAtomic(reverted.VirtualPath);
+                    }
+                }
+                catch
+                {
+                    // Best-effort rollback; preserve original exception.
+                }
             }
+
+            throw;
         }
 
         lock (_gate)
         {
-            _redoStack.Push(record);
+            LinkedListNode<TransactionRecord>? node = _undoStack.FindLast(record);
+            if (node is not null)
+            {
+                _undoStack.Remove(node);
+                _undoBytes = Math.Max(0, _undoBytes - EstimateRecordBytes(record));
+            }
+
+            _redoStack.AddLast(record);
         }
 
         return record;
@@ -94,29 +145,67 @@ public sealed class TransactionLog
         TransactionRecord record;
         lock (_gate)
         {
-            if (_redoStack.Count == 0)
+            if (_redoStack.Last is null)
             {
                 throw new EditorException(EditorErrorCodes.NotFound, "Nothing to redo.");
             }
 
-            record = _redoStack.Pop();
+            record = _redoStack.Last.Value;
         }
 
-        foreach (FileChangeRecord change in record.Changes)
+        var applied = new List<FileChangeRecord>(record.Changes.Count);
+        try
         {
-            if (change.AfterBytes is not null)
+            foreach (FileChangeRecord change in record.Changes)
             {
-                workspace.WriteAtomic(change.VirtualPath, change.AfterBytes);
+                if (change.AfterBytes is not null)
+                {
+                    workspace.WriteAtomic(change.VirtualPath, change.AfterBytes);
+                }
+                else
+                {
+                    workspace.DeleteAtomic(change.VirtualPath);
+                }
+
+                applied.Add(change);
             }
-            else
+        }
+        catch
+        {
+            for (int i = applied.Count - 1; i >= 0; i--)
             {
-                workspace.DeleteAtomic(change.VirtualPath);
+                FileChangeRecord redone = applied[i];
+                try
+                {
+                    if (redone.ExistedBefore && redone.BeforeBytes is not null)
+                    {
+                        workspace.WriteAtomic(redone.VirtualPath, redone.BeforeBytes);
+                    }
+                    else
+                    {
+                        workspace.DeleteAtomic(redone.VirtualPath);
+                    }
+                }
+                catch
+                {
+                    // Best-effort rollback; preserve original exception.
+                }
             }
+
+            throw;
         }
 
         lock (_gate)
         {
-            _undoStack.Push(record);
+            LinkedListNode<TransactionRecord>? node = _redoStack.FindLast(record);
+            if (node is not null)
+            {
+                _redoStack.Remove(node);
+            }
+
+            _undoStack.AddLast(record);
+            _undoBytes += EstimateRecordBytes(record);
+            TrimUndoHistoryLocked();
         }
 
         return record;
@@ -126,15 +215,42 @@ public sealed class TransactionLog
     {
         lock (_gate)
         {
-            return _undoStack
-                .Select(static r => new TransactionSummary(
+            var result = new List<TransactionSummary>(_undoStack.Count);
+            for (LinkedListNode<TransactionRecord>? n = _undoStack.Last; n is not null; n = n.Previous)
+            {
+                TransactionRecord r = n.Value;
+                result.Add(new TransactionSummary(
                     r.Id,
                     r.Description,
                     r.TimestampUtc,
                     r.Changes.Select(static c => c.VirtualPath).ToList(),
-                    r.Diff.Summary))
-                .ToList();
+                    r.Diff.Summary));
+            }
+
+            return result;
         }
+    }
+
+    private void TrimUndoHistoryLocked()
+    {
+        while (_undoStack.Count > 1 && (_undoStack.Count > _maxHistoryCount || _undoBytes > _maxHistoryBytes))
+        {
+            TransactionRecord oldest = _undoStack.First!.Value;
+            _undoStack.RemoveFirst();
+            _undoBytes = Math.Max(0, _undoBytes - EstimateRecordBytes(oldest));
+        }
+    }
+
+    private static long EstimateRecordBytes(TransactionRecord record)
+    {
+        long total = 0;
+        foreach (FileChangeRecord c in record.Changes)
+        {
+            total += c.BeforeBytes?.LongLength ?? 0;
+            total += c.AfterBytes?.LongLength ?? 0;
+        }
+
+        return total;
     }
 }
 

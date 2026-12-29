@@ -263,27 +263,41 @@ public sealed class PsgService
             }
         }
 
-        foreach (uint dup in duplicates)
+        // PassiveSkillGraphCodec.Validate already emits PSG004 (duplicate node) and PSG006 (dangling edge);
+        // deduplicate by exact code/edge key rather than numeric substring matching.
+        bool codecReportedDup = diags.Any(static d => d.Code == "PSG004" && d.Severity == "error");
+        if (!codecReportedDup)
         {
-            if (!diags.Any(d => d.Location.Contains(dup.ToString(), StringComparison.Ordinal) && d.Severity == "error"))
+            var reportedDups = new HashSet<uint>();
+            foreach (uint dup in duplicates)
             {
-                diags.Add(new EditorDiagnostic("PSG_DUP_NODE", "error", canonical, $"node:{dup}", $"Duplicate node ID {dup}."));
+                if (reportedDups.Add(dup))
+                {
+                    diags.Add(new EditorDiagnostic("PSG_DUP_NODE", "error", canonical, $"node:{dup}", $"Duplicate node ID {dup}."));
+                }
             }
         }
 
+        bool codecReportedDangling = diags.Any(static d => d.Code == "PSG006" && d.Severity == "error");
+        var reportedSelfLoops = new HashSet<string>(StringComparer.Ordinal);
+        var reportedDangling = new HashSet<string>(StringComparer.Ordinal);
         foreach (PassiveSkillGraphGroup g in doc.Groups)
         {
             foreach (PassiveSkillGraphNode n in g.Nodes)
             {
                 foreach (uint target in n.Connections)
                 {
-                    if (target == n.Id && !diags.Any(d => d.Code == "PSG_SELF_LOOP" && d.Location == $"edge:{n.Id}->{target}"))
+                    string edgeKey = $"edge:{n.Id}->{target}";
+                    if (target == n.Id)
                     {
-                        diags.Add(new EditorDiagnostic("PSG_SELF_LOOP", "error", canonical, $"edge:{n.Id}->{target}", $"Self-loop edge on node {n.Id}."));
+                        if (reportedSelfLoops.Add(edgeKey))
+                        {
+                            diags.Add(new EditorDiagnostic("PSG_SELF_LOOP", "error", canonical, edgeKey, $"Self-loop edge on node {n.Id}."));
+                        }
                     }
-                    else if (!existing.Contains(target) && !diags.Any(d => d.Severity == "error" && d.Message.Contains(target.ToString(), StringComparison.Ordinal)))
+                    else if (!existing.Contains(target) && !codecReportedDangling && reportedDangling.Add(edgeKey))
                     {
-                        diags.Add(new EditorDiagnostic("PSG_DANGLING_EDGE", "error", canonical, $"edge:{n.Id}->{target}", $"Dangling edge from node {n.Id} to missing node {target}."));
+                        diags.Add(new EditorDiagnostic("PSG_DANGLING_EDGE", "error", canonical, edgeKey, $"Dangling edge from node {n.Id} to missing node {target}."));
                     }
                 }
             }
@@ -309,6 +323,11 @@ public sealed class PsgService
             {
                 float x = req.X ?? 0f;
                 float y = req.Y ?? 0f;
+                if (!float.IsFinite(x) || !float.IsFinite(y))
+                {
+                    throw new EditorException(EditorErrorCodes.InvalidArgument, "Group coordinates X and Y must be finite numbers.");
+                }
+
                 var newGroup = new PassiveSkillGraphGroup(
                     x, y,
                     req.Association ?? 0u,
@@ -326,6 +345,11 @@ public sealed class PsgService
                 PassiveSkillGraphGroup old = groups[idx];
                 float nx = req.X ?? old.X;
                 float ny = req.Y ?? old.Y;
+                if (!float.IsFinite(nx) || !float.IsFinite(ny))
+                {
+                    throw new EditorException(EditorErrorCodes.InvalidArgument, "Group coordinates X and Y must be finite numbers.");
+                }
+
                 groups[idx] = old with { X = nx, Y = ny };
                 changes.Add(new SemanticDiffEntry("modified", $"groups[{idx}].position", $"({old.X}, {old.Y})", $"({nx}, {ny})"));
                 break;
@@ -443,10 +467,7 @@ public sealed class PsgService
         }
 
         PassiveSkillGraphDocument updated = doc with { Groups = groups, Roots = roots };
-        IReadOnlyList<EditorDiagnostic> diags = PassiveSkillGraphCodec.Instance
-            .Validate(updated, canonical)
-            .Select(d => EditorDiagnostic.FromAssetDiagnostic(d, canonical))
-            .ToList();
+        IReadOnlyList<EditorDiagnostic> diags = ValidateWithEdgeIntegrity(updated, canonical);
 
         var diff = new SemanticDiff($"psg {action} on {canonical} ({changes.Count} change(s)).", changes);
         byte[] newBytes = diags.Any(static d => d.Severity == "error")

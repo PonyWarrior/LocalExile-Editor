@@ -185,7 +185,15 @@ public sealed class AssetService : IAssetService
 
         if (!string.IsNullOrEmpty(request.Base64))
         {
-            newBytes = Convert.FromBase64String(request.Base64);
+            try
+            {
+                newBytes = Convert.FromBase64String(request.Base64);
+            }
+            catch (FormatException ex)
+            {
+                throw new EditorException(EditorErrorCodes.InvalidArgument, $"Invalid base64 payload: {ex.Message}", inner: ex);
+            }
+
             diff = SemanticDiffEngine.ComputeBinaryDiff(canonical, beforeBytes, newBytes);
         }
         else
@@ -201,6 +209,11 @@ public sealed class AssetService : IAssetService
             }
             else if (request.Find is not null)
             {
+                if (request.Find.Length == 0)
+                {
+                    throw new EditorException(EditorErrorCodes.InvalidArgument, "'find' must not be empty.");
+                }
+
                 if (!beforeText.Contains(request.Find, StringComparison.Ordinal))
                 {
                     return AssetOperationResult<AssetReadResult>.Failure(
