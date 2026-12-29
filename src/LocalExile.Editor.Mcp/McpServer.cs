@@ -539,6 +539,52 @@ public sealed class McpServer
 
             "external_tools_status" => HandleExternalToolsStatus(args),
 
+            "graph_inspect" => AssetOperationResult<GraphDocumentResult>.Success(
+                _assets.Graph.Inspect(RequireString(args, "path"))),
+
+            "graph_edit" => _assets.Graph.Edit(
+                RequireString(args, "path"),
+                new GraphEditRequest(
+                    Action: RequireString(args, "action"),
+                    NodeId: GetString(args, "nodeId"),
+                    TargetNodeId: GetString(args, "targetNodeId"),
+                    NodeType: GetString(args, "nodeType"),
+                    Label: GetString(args, "label"),
+                    X: GetDouble(args, "x"),
+                    Y: GetDouble(args, "y"),
+                    PropertyKey: GetString(args, "propertyKey"),
+                    PropertyValue: GetString(args, "propertyValue"),
+                    GroupIndex: GetInt(args, "groupIndex"),
+                    Orbit: GetUInt(args, "orbit"),
+                    OrbitIndex: GetUInt(args, "orbitIndex"),
+                    Stage: GetString(args, "stage"),
+                    SourcePort: GetString(args, "sourcePort"),
+                    TargetPort: GetString(args, "targetPort"),
+                    Bidirectional: GetBool(args, "bidirectional")),
+                dryRun: GetBool(args, "dryRun") ?? false),
+
+            "mat_edit" => _assets.ShaderEnv.EditMaterial(
+                RequireString(args, "path"),
+                RequireString(args, "action"),
+                jsonPath: GetString(args, "jsonPath"),
+                value: GetJsonElement(args, "value"),
+                stringValue: GetString(args, "stringValue"),
+                dryRun: GetBool(args, "dryRun") ?? false),
+
+            "sqlite_stage" => _assets.Data.StageSqlite(
+                RequireString(args, "path"),
+                RequireString(args, "sql"),
+                dryRun: GetBool(args, "dryRun") ?? true),
+
+            "workspace_status" => AssetOperationResult<LocalExile.Editor.Core.Transactions.WorkspaceTransactionStatus>.Success(
+                _assets.TransactionLog.GetStatus()),
+
+            "workspace_stage" => HandleWorkspaceStage(args),
+
+            "workspace_commit" => HandleWorkspaceCommit(args),
+
+            "workspace_discard" => HandleWorkspaceDiscard(),
+
             _ => throw new EditorException(EditorErrorCodes.NotFound, $"Unknown tool '{name}'."),
         };
     }
@@ -555,6 +601,63 @@ public sealed class McpServer
 
         return AssetOperationResult<LocalExile.Editor.Core.Tools.ExternalToolsReport>.Success(
             _assets.ExternalTools.DetectAll());
+    }
+
+    private object HandleWorkspaceStage(JsonObject args)
+    {
+        _assets.Workspace.EnsureWritesAllowed();
+        string path = RequireString(args, "path");
+        string? text = GetString(args, "text");
+        string? base64 = GetString(args, "base64");
+        string desc = GetString(args, "description") ?? "staged_edit";
+
+        if (!string.IsNullOrEmpty(base64))
+        {
+            byte[] raw;
+            try
+            {
+                raw = Convert.FromBase64String(base64);
+            }
+            catch (FormatException ex)
+            {
+                throw new EditorException(EditorErrorCodes.InvalidArgument, $"Invalid base64 payload: {ex.Message}", inner: ex);
+            }
+
+            _assets.TransactionLog.StageEdit(path, raw, desc);
+        }
+        else if (text is not null)
+        {
+            _assets.TransactionLog.StageTextEdit(path, text, desc);
+        }
+        else
+        {
+            throw new EditorException(EditorErrorCodes.InvalidArgument, "workspace_stage requires 'text' or 'base64'.");
+        }
+
+        return AssetOperationResult<LocalExile.Editor.Core.Transactions.WorkspaceTransactionStatus>.Success(
+            _assets.TransactionLog.GetStatus());
+    }
+
+    private object HandleWorkspaceCommit(JsonObject args)
+    {
+        LocalExile.Editor.Core.Transactions.WorkspaceCommitResult committed =
+            _assets.TransactionLog.CommitAll(GetString(args, "description"));
+        return AssetOperationResult<LocalExile.Editor.Core.Transactions.WorkspaceCommitResult>.Success(
+            committed,
+            transactionId: committed.TransactionId,
+            mutated: committed.CommittedPaths);
+    }
+
+    private object HandleWorkspaceDiscard()
+    {
+        _assets.Workspace.EnsureWritesAllowed();
+        IReadOnlyList<string> discarded = _assets.TransactionLog.DiscardAll();
+        return AssetOperationResult<object>.Success(new
+        {
+            discardedCount = discarded.Count,
+            discardedPaths = discarded,
+            status = _assets.TransactionLog.GetStatus(),
+        });
     }
 
     private static JsonObject BuildToolResult(string jsonText, bool isError) => new()
@@ -647,6 +750,21 @@ public sealed class McpServer
         }
 
         if (n is JsonValue v && v.TryGetValue(out float val))
+        {
+            return val;
+        }
+
+        throw new EditorException(EditorErrorCodes.InvalidArgument, $"Parameter '{key}' must be a number.");
+    }
+
+    private static double? GetDouble(JsonObject args, string key)
+    {
+        if (!args.TryGetPropertyValue(key, out JsonNode? n) || n is null)
+        {
+            return null;
+        }
+
+        if (n is JsonValue v && v.TryGetValue(out double val))
         {
             return val;
         }

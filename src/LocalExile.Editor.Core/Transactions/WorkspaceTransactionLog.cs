@@ -33,6 +33,17 @@ public sealed record WorkspaceCommitResult(
     int UndoCount,
     int RedoCount);
 
+public sealed record WorkspaceTransactionStatus(
+    bool AllowWrites,
+    int StagedCount,
+    IReadOnlyList<string> StagedPaths,
+    int UndoCount,
+    int RedoCount,
+    bool CanUndo,
+    bool CanRedo,
+    bool HasStagedChanges,
+    IReadOnlyList<TransactionSummary> History);
+
 /// <summary>
 /// In-memory staging buffer, unified diff preview, and undo/redo transaction manager
 /// for the active <see cref="EditorWorkspace"/>.
@@ -66,6 +77,23 @@ public sealed class WorkspaceTransactionLog
     }
 
     public IReadOnlyList<TransactionSummary> GetHistory() => _transactions.GetHistory();
+
+    public WorkspaceTransactionStatus GetStatus()
+    {
+        IReadOnlyList<string> stagedPaths = GetStagedPaths();
+        int undoCount = UndoCount;
+        int redoCount = RedoCount;
+        return new WorkspaceTransactionStatus(
+            AllowWrites: _workspace.AllowWrites,
+            StagedCount: stagedPaths.Count,
+            StagedPaths: stagedPaths,
+            UndoCount: undoCount,
+            RedoCount: redoCount,
+            CanUndo: undoCount > 0,
+            CanRedo: redoCount > 0,
+            HasStagedChanges: stagedPaths.Count > 0,
+            History: GetHistory());
+    }
 
     public void StageEdit(string virtualPath, byte[] newBytes, string description = "staged_edit")
     {

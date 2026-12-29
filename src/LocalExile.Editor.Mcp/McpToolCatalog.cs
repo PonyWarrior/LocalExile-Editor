@@ -135,6 +135,35 @@ public static class McpToolCatalog
 
         Tool("external_tools_status", "Report detected zero-GPL external CLI tools on PATH (blender, vgmstream-cli, ffmpeg, ffprobe) and supported asset workflows.", true, false,
             Props(("toolId", "string", "Optional tool ID filter (blender, vgmstream-cli, ffmpeg, ffprobe)."))),
+
+        Tool("graph_inspect", "Inspect any supported graph asset (.psg, .dgr, .tgr, .fxgraph, .mat) as a unified node/edge/layout document.", true, false,
+            Props(("path", "string", "Virtual path to graph asset (.psg, .dgr, .tgr, .fxgraph, .mat).")),
+            "path"),
+
+        Tool("graph_edit", "Edit a graph asset (.psg, .dgr, .tgr, .fxgraph, .mat) via unified actions (move_node, add_node, remove_node, connect_edge, disconnect_edge, set_node_property) with codec validation and undo recording (requires --allow-writes).", false, false,
+            Props(("path", "string", "Virtual path to graph asset."), ("action", "string", "Action: move_node, add_node, remove_node, connect_edge, disconnect_edge, set_node_property."), ("nodeId", "string", "Source or target node ID."), ("targetNodeId", "string", "Destination node ID for connect_edge/disconnect_edge."), ("nodeType", "string", "Node type for .fxgraph add_node."), ("label", "string", "Optional node label/tag."), ("x", "number", "Node X coordinate."), ("y", "number", "Node Y coordinate."), ("propertyKey", "string", "Property key for set_node_property."), ("propertyValue", "string", "Property value for set_node_property."), ("groupIndex", "integer", "Optional .psg group index."), ("orbit", "integer", "Optional .psg orbit."), ("orbitIndex", "integer", "Optional .psg orbit index."), ("stage", "string", "Optional .fxgraph shader stage."), ("sourcePort", "string", "Optional .fxgraph source variable/port."), ("targetPort", "string", "Optional .fxgraph destination variable/port."), ("bidirectional", "boolean", "Bidirectional edge for .psg connect_edge."), ("dryRun", "boolean", "Dry-run without writing.")),
+            "path", "action"),
+
+        Tool("mat_edit", "Edit a .mat material JSON asset (set_property, remove_property, set_graph) with validation and lossless UTF-16LE BOM+CRLF save (requires --allow-writes).", false, false,
+            Props(("path", "string", "Virtual path to .mat file."), ("action", "string", "Action: set_property, remove_property, set_graph."), ("jsonPath", "string", "Dot-separated JSON path for set_property/remove_property."), ("value", null, "Any JSON value to set."), ("stringValue", "string", "String value if value is omitted."), ("dryRun", "boolean", "Dry-run without writing.")),
+            "path", "action"),
+
+        Tool("sqlite_stage", "Validate and dry-run or apply safe SQL mutations against a workspace SQLite database (apply requires --allow-writes).", false, false,
+            Props(("path", "string", "Virtual path to SQLite database."), ("sql", "string", "SQL statements validated against safety denylist."), ("dryRun", "boolean", "Execute against isolated temp copy and roll back (default true).")),
+            "path", "sql"),
+
+        Tool("workspace_status", "Return workspace transaction status including staged paths, undo/redo counts, write mode, and recent history.", true, false,
+            Props()),
+
+        Tool("workspace_stage", "Stage an in-memory text or binary edit in WorkspaceTransactionLog for unified diff review before commit (requires --allow-writes).", false, false,
+            Props(("path", "string", "Virtual asset path."), ("text", "string", "Staged text content."), ("base64", "string", "Staged binary content (base64)."), ("description", "string", "Optional change description.")),
+            "path"),
+
+        Tool("workspace_commit", "Atomically commit all staged edits in WorkspaceTransactionLog as a single undoable transaction (requires --allow-writes).", false, false,
+            Props(("description", "string", "Optional commit description."))),
+
+        Tool("workspace_discard", "Discard all uncommitted staged edits in WorkspaceTransactionLog without touching disk (requires --allow-writes).", false, false,
+            Props()),
     ];
 
     private static McpToolDefinition Tool(string name, string description, bool readOnly, bool destructive, JsonObject properties, params string[] required)

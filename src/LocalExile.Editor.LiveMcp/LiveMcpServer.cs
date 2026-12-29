@@ -590,7 +590,7 @@ public sealed partial class LiveMcpServer
             ["clear"] = false,
         };
 
-        JsonNode? resp = await _bridge.PostClientJsonAsync("/overlay/memory-file", body, ct).ConfigureAwait(false);
+        JsonNode? resp = await _bridge.PutClientJsonAsync("/overlay/memory-file", body, ct).ConfigureAwait(false);
         return AssetOperationResult<object>.Success(resp ?? new JsonObject(), mutated: [virtualPath]);
     }
 

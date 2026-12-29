@@ -256,7 +256,7 @@ public sealed class Phase3ServicesAndMcpTests : IDisposable
 
             JsonObject listResp = await roClient.RequestAsync(2, "tools/list", new JsonObject());
             var toolNames = listResp["result"]!["tools"]!.AsArray().Select(t => t!["name"]!.GetValue<string>()).ToHashSet(StringComparer.Ordinal);
-            Assert.Equal(33, toolNames.Count);
+            Assert.Equal(41, toolNames.Count);
 
             string[] phase3Tools =
             [

@@ -58,6 +58,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
     private readonly bool _ownsAssetService;
     private LiveMcpOptions _liveOptions;
 
+    private WorkspaceTabItem? _activeTab;
     private EditorWorkspaceSection _activeSection = EditorWorkspaceSection.AssetsVfs;
     private string _searchQuery = string.Empty;
     private string _extensionFilter = string.Empty;
@@ -111,6 +112,11 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
         _clientUrlText = clientEp?.BaseUri.ToString() ?? string.Empty;
         _serverUrlText = serverEp?.BaseUri.ToString() ?? string.Empty;
 
+        DataTableEditor = new DataTableEditorViewModel(_assets, RefreshTransactionState);
+        GraphEditor = new GraphViewModel(_assets, RefreshTransactionState);
+        StructuredInspector = new StructuredAssetInspectorViewModel(_assets, RefreshTransactionState);
+        LiveBridge = new LiveBridgeViewModel(_liveOptions);
+
         SelectSectionCommand = new RelayCommand(p =>
         {
             if (p is EditorWorkspaceSection sec)
@@ -120,6 +126,38 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
             else if (p is string s && Enum.TryParse(s, ignoreCase: true, out EditorWorkspaceSection parsed))
             {
                 ActiveSection = parsed;
+            }
+        });
+
+        OpenAssetTabCommand = new RelayCommand(p =>
+        {
+            if (p is WorkspaceFileEntry entry)
+            {
+                OpenAssetTab(entry.VirtualPath);
+            }
+            else if (p is string path && !string.IsNullOrWhiteSpace(path))
+            {
+                OpenAssetTab(path);
+            }
+            else if (SelectedAsset is not null)
+            {
+                OpenAssetTab(SelectedAsset.VirtualPath);
+            }
+        });
+
+        CloseTabCommand = new RelayCommand(p =>
+        {
+            if (p is WorkspaceTabItem tab)
+            {
+                CloseTab(tab);
+            }
+        });
+
+        SelectTabCommand = new RelayCommand(p =>
+        {
+            if (p is WorkspaceTabItem tab)
+            {
+                ActiveTab = tab;
             }
         });
 
@@ -148,6 +186,10 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
         RefreshShaderEnvAssets();
         RefreshTransactionState();
         RefreshExternalTools();
+
+        var explorerTab = new WorkspaceTabItem("section:AssetsVfs", "Workspace Explorer", WorkspaceTabKind.AssetsVfs, canClose: false);
+        OpenTabs.Add(explorerTab);
+        _activeTab = explorerTab;
     }
 
     public static MainWindowViewModel CreateDefault(string workspaceRoot, string? bundlesRoot = null, bool allowWrites = false)
@@ -166,6 +208,25 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
     public int UndoCount => _assets.TransactionLog.UndoCount;
     public int RedoCount => _assets.TransactionLog.RedoCount;
     public int StagedCount => _assets.TransactionLog.StagedCount;
+
+    public DataTableEditorViewModel DataTableEditor { get; }
+    public GraphViewModel GraphEditor { get; }
+    public StructuredAssetInspectorViewModel StructuredInspector { get; }
+    public LiveBridgeViewModel LiveBridge { get; }
+
+    public ObservableCollection<WorkspaceTabItem> OpenTabs { get; } = [];
+
+    public WorkspaceTabItem? ActiveTab
+    {
+        get => _activeTab;
+        set
+        {
+            if (SetField(ref _activeTab, value) && value is not null)
+            {
+                ActivateTabContent(value);
+            }
+        }
+    }
 
     public string OfflineMcpCommand =>
         $"le-editor-mcp --workspace \"{WorkspaceRoot}\" {(AllowWrites ? "--allow-writes" : "--read-only")}";
@@ -483,6 +544,9 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
     }
 
     public ICommand SelectSectionCommand { get; }
+    public ICommand OpenAssetTabCommand { get; }
+    public ICommand CloseTabCommand { get; }
+    public ICommand SelectTabCommand { get; }
     public ICommand RefreshAssetsCommand { get; }
     public ICommand ValidateSelectedAssetCommand { get; }
     public ICommand RunSqlQueryCommand { get; }
@@ -500,6 +564,108 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
     public ICommand DiscardStagedCommand { get; }
     public ICommand RefreshExternalToolsCommand { get; }
     public ICommand RefreshLiveStatusCommand { get; }
+
+    public WorkspaceTabItem OpenAssetTab(string virtualPath)
+    {
+        string canonical = _assets.Workspace.NormalizeVirtualPath(virtualPath);
+        WorkspaceTabItem? existing = OpenTabs.FirstOrDefault(
+            t => string.Equals(t.VirtualPath, canonical, StringComparison.OrdinalIgnoreCase));
+        if (existing is not null)
+        {
+            ActiveTab = existing;
+            return existing;
+        }
+
+        string ext = Path.GetExtension(canonical).ToLowerInvariant();
+        WorkspaceTabKind kind = ext switch
+        {
+            ".db" or ".sqlite" or ".sqlite3" => WorkspaceTabKind.DataTable,
+            ".psg" or ".dgr" or ".tgr" or ".fxgraph" or ".mat" => WorkspaceTabKind.Graph,
+            ".ui" or ".env" or ".ot" or ".otc" or ".ao" or ".aoc" or ".it" or ".itc" or ".geal" or ".ffx" => WorkspaceTabKind.StructuredInspector,
+            _ => WorkspaceTabKind.AssetsVfs,
+        };
+
+        WorkspaceTabItem tab = null!;
+        tab = new WorkspaceTabItem(
+            id: $"asset:{canonical}",
+            title: Path.GetFileName(canonical),
+            kind: kind,
+            virtualPath: canonical,
+            canClose: true,
+            closeCommand: new RelayCommand(() => CloseTab(tab)));
+
+        OpenTabs.Add(tab);
+        ActiveTab = tab;
+        StatusMessage = $"Opened tab '{tab.Title}' ({kind}).";
+        return tab;
+    }
+
+    public void CloseTab(WorkspaceTabItem tab)
+    {
+        if (!tab.CanClose)
+        {
+            return;
+        }
+
+        int idx = OpenTabs.IndexOf(tab);
+        if (idx < 0)
+        {
+            return;
+        }
+
+        OpenTabs.RemoveAt(idx);
+        if (ReferenceEquals(ActiveTab, tab))
+        {
+            ActiveTab = OpenTabs.Count > 0 ? OpenTabs[Math.Max(0, idx - 1)] : null;
+        }
+    }
+
+    private void ActivateTabContent(WorkspaceTabItem tab)
+    {
+        switch (tab.Kind)
+        {
+            case WorkspaceTabKind.DataTable:
+                ActiveSection = EditorWorkspaceSection.DataSqlite;
+                if (!string.IsNullOrEmpty(tab.VirtualPath))
+                {
+                    DataTableEditor.SelectedDatabase = tab.VirtualPath;
+                }
+                break;
+
+            case WorkspaceTabKind.Graph:
+                ActiveSection = EditorWorkspaceSection.GraphsLayouts;
+                if (!string.IsNullOrEmpty(tab.VirtualPath))
+                {
+                    GraphEditor.LoadGraphByPath(tab.VirtualPath);
+                }
+                break;
+
+            case WorkspaceTabKind.StructuredInspector:
+                ActiveSection = EditorWorkspaceSection.ObjectsGeal;
+                if (!string.IsNullOrEmpty(tab.VirtualPath))
+                {
+                    StructuredInspector.LoadAssetByPath(tab.VirtualPath);
+                }
+                break;
+
+            case WorkspaceTabKind.LiveBridge:
+                ActiveSection = EditorWorkspaceSection.LiveInspector;
+                break;
+
+            case WorkspaceTabKind.UndoDiff:
+                ActiveSection = EditorWorkspaceSection.UndoDiff;
+                RefreshTransactionState();
+                break;
+
+            case WorkspaceTabKind.McpStatus:
+                ActiveSection = EditorWorkspaceSection.McpStatus;
+                break;
+
+            default:
+                ActiveSection = EditorWorkspaceSection.AssetsVfs;
+                break;
+        }
+    }
 
     public void RefreshAssets()
     {

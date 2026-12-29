@@ -70,6 +70,9 @@ public sealed class LiveBridgeClient : IDisposable
     public Task<JsonNode?> PostClientJsonAsync(string relativePath, JsonObject payload, CancellationToken ct = default)
         => SendJsonAsync(RequireEndpoint(ClientEndpoint, "LECE client"), HttpMethod.Post, relativePath, payload, ct);
 
+    public Task<JsonNode?> PutClientJsonAsync(string relativePath, JsonObject payload, CancellationToken ct = default)
+        => SendJsonAsync(RequireEndpoint(ClientEndpoint, "LECE client"), HttpMethod.Put, relativePath, payload, ct);
+
     public Task<JsonNode?> DeleteClientJsonAsync(string relativePath, JsonObject? payload = null, CancellationToken ct = default)
         => SendJsonAsync(RequireEndpoint(ClientEndpoint, "LECE client"), HttpMethod.Delete, relativePath, payload, ct);
 

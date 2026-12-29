@@ -281,6 +281,114 @@ public sealed class ShaderEnvService
         return _session.CommitSingleFile(canonical, newBytes, actionName, diff, diags, inspected, dryRun);
     }
 
+    public AssetOperationResult<MaterialInspectResult> EditMaterial(
+        string virtualPath,
+        string action,
+        string? jsonPath = null,
+        JsonElement? value = null,
+        string? stringValue = null,
+        bool dryRun = false)
+    {
+        string canonical = _session.Workspace.NormalizeVirtualPath(virtualPath);
+        byte[] beforeBytes = _session.Workspace.ReadBytes(canonical, out _);
+        string beforeText = AssetTextEncoding.NormalizeToLf(AssetTextEncoding.Decode(beforeBytes));
+
+        JsonObject root;
+        try
+        {
+            if (JsonNode.Parse(beforeText.Trim(), nodeOptions: null, LenientJson) is not JsonObject parsedObj)
+            {
+                throw new EditorException(EditorErrorCodes.ValidationFailed, $"Material '{canonical}' root is not a JSON object.");
+            }
+
+            root = parsedObj;
+        }
+        catch (JsonException ex)
+        {
+            throw new EditorException(EditorErrorCodes.ValidationFailed, $"Material '{canonical}' is not valid JSON: {ex.Message}", inner: ex);
+        }
+
+        string normAction = (action ?? string.Empty).Trim().ToLowerInvariant();
+        string effectivePath = normAction == "set_graph"
+            ? "defaultgraphinstance.parent"
+            : jsonPath ?? throw new EditorException(EditorErrorCodes.InvalidArgument, "'jsonPath' is required for mat_edit.");
+
+        string[] segments = effectivePath.Trim().TrimStart('$').TrimStart('.').Split('.', StringSplitOptions.RemoveEmptyEntries);
+        if (segments.Length == 0)
+        {
+            throw new EditorException(EditorErrorCodes.InvalidArgument, "Empty JSON path.");
+        }
+
+        JsonObject cursor = root;
+        for (int i = 0; i < segments.Length - 1; i++)
+        {
+            if (cursor[segments[i]] is not JsonObject next)
+            {
+                if (normAction == "remove_property")
+                {
+                    throw new EditorException(EditorErrorCodes.NotFound, $"JSON path '{effectivePath}' not found in '{canonical}'.");
+                }
+
+                next = new JsonObject();
+                cursor[segments[i]] = next;
+            }
+
+            cursor = next;
+        }
+
+        string leaf = segments[^1];
+        switch (normAction)
+        {
+            case "set_property":
+            case "set_graph":
+                cursor[leaf] = value.HasValue
+                    ? JsonNode.Parse(value.Value.GetRawText())
+                    : JsonValue.Create(stringValue);
+                break;
+
+            case "remove_property":
+                if (!cursor.Remove(leaf))
+                {
+                    throw new EditorException(EditorErrorCodes.NotFound, $"JSON key '{effectivePath}' not found in '{canonical}'.");
+                }
+                break;
+
+            default:
+                throw new EditorException(
+                    EditorErrorCodes.InvalidArgument,
+                    $"Unsupported mat_edit action '{action}'. Expected: set_property, remove_property, set_graph.");
+        }
+
+        string afterText = root.ToJsonString(new JsonSerializerOptions { WriteIndented = true }) + "\n";
+        byte[] newBytes = AssetTextEncoding.EncodeForPath(canonical, afterText);
+        IReadOnlyList<EditorDiagnostic> diags = ShaderAndModValidator.ValidateMat(newBytes, canonical);
+        SemanticDiff diff = SemanticDiffEngine.ComputeTextDiff(canonical, beforeText, afterText);
+
+        var fxGraphs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var textures = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        CollectAssetReferences(root, fxGraphs, textures);
+        int? version = root["version"] is JsonValue vVal && vVal.TryGetValue(out int ver) ? ver : null;
+        string? defaultGraph = root["defaultgraphinstance"] is JsonObject dgi && dgi["parent"] is JsonValue pVal && pVal.TryGetValue(out string? pStr)
+            ? pStr
+            : root["graph"] is JsonValue gVal && gVal.TryGetValue(out string? gStr)
+                ? gStr
+                : null;
+
+        var inspected = new MaterialInspectResult(
+            canonical,
+            "workspace",
+            IsJson: true,
+            version,
+            defaultGraph,
+            fxGraphs.OrderBy(static s => s, StringComparer.OrdinalIgnoreCase).ToList(),
+            textures.OrderBy(static s => s, StringComparer.OrdinalIgnoreCase).ToList(),
+            root.Select(static kv => kv.Key).ToList(),
+            root,
+            diags);
+
+        return _session.CommitSingleFile(canonical, newBytes, $"mat_edit:{normAction}", diff, diags, inspected, dryRun);
+    }
+
     private static IReadOnlyList<EditorDiagnostic> ConvertFxGraphDiagnostics(FxGraphValidationResult val, string canonical)
     {
         var diags = new List<EditorDiagnostic>(val.Errors.Count + val.Warnings.Count);

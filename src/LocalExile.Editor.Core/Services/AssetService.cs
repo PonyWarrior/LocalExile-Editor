@@ -55,6 +55,7 @@ public interface IAssetService : IDisposable
     TerrainService Terrain { get; }
     DataTableService Data { get; }
     ShaderEnvService ShaderEnv { get; }
+    GraphService Graph { get; }
     ExternalToolRegistry ExternalTools { get; }
 
     AssetReadResult ReadAsset(string virtualPath);
@@ -76,6 +77,7 @@ public sealed class AssetService : IAssetService
     public TerrainService Terrain { get; }
     public DataTableService Data { get; }
     public ShaderEnvService ShaderEnv { get; }
+    public GraphService Graph { get; }
     public ExternalToolRegistry ExternalTools { get; }
 
     public AssetService(EditorWorkspace workspace, ExternalToolRegistry? externalTools = null)
@@ -92,6 +94,7 @@ public sealed class AssetService : IAssetService
         Terrain = new TerrainService(session);
         Data = new DataTableService(session);
         ShaderEnv = new ShaderEnvService(session);
+        Graph = new GraphService(session, Psg, Terrain, ShaderEnv);
         ExternalTools = externalTools ?? new ExternalToolRegistry();
     }
 

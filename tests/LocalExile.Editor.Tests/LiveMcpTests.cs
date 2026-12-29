@@ -525,7 +525,7 @@ internal sealed class MockLoopbackLiveServer : IDisposable
             };
         }
 
-        if (method == "POST")
+        if (method is "POST" or "PUT")
         {
             JsonObject doc = string.IsNullOrWhiteSpace(body) ? new JsonObject() : JsonNode.Parse(body)!.AsObject();
             switch (path)
