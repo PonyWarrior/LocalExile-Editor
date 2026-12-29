@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>le-live-mcp</AssemblyName>
+    <RootNamespace>LocalExile.Editor.LiveMcp</RootNamespace>
+    <Description>LocalExile Live Editor MCP Server over stdio JSON-RPC 2.0 for LECE and GameServer.Gateway.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\LocalExile.Editor.Core\LocalExile.Editor.Core.csproj" />
+  </ItemGroup>
+</Project>

@@ -18,6 +18,8 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\LocalExile.Editor.Core\LocalExile.Editor.Core.csproj" />
     <ProjectReference Include="..\..\src\LocalExile.Editor.Mcp\LocalExile.Editor.Mcp.csproj" />
+    <ProjectReference Include="..\..\src\LocalExile.Editor.LiveMcp\LocalExile.Editor.LiveMcp.csproj" />
     <ProjectReference Include="..\..\src\LocalExile.Editor.Cli\LocalExile.Editor.Cli.csproj" />
+    <ProjectReference Include="..\..\src\LocalExile.Editor.App\LocalExile.Editor.App.csproj" />
   </ItemGroup>
 </Project>

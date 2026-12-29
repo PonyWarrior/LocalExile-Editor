@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <AssemblyName>LocalExile.Editor.App</AssemblyName>
+    <RootNamespace>LocalExile.Editor.App</RootNamespace>
+    <BuiltInComInteropSupport>true</BuiltInComInteropSupport>
+    <AvaloniaUseCompiledBindingsByDefault>false</AvaloniaUseCompiledBindingsByDefault>
+    <Description>LocalExile Official Editor Suite Avalonia 12.1.4 Desktop Shell.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Avalonia" Version="12.1.4" />
+    <PackageReference Include="Avalonia.Desktop" Version="12.1.4" />
+    <PackageReference Include="Avalonia.Themes.Fluent" Version="12.1.4" />
+    <PackageReference Include="Avalonia.Fonts.Inter" Version="12.1.4" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\LocalExile.Editor.Core\LocalExile.Editor.Core.csproj" />
+    <ProjectReference Include="..\LocalExile.Editor.LiveMcp\LocalExile.Editor.LiveMcp.csproj" />
+    <ProjectReference Include="..\LocalExile.Editor.Mcp\LocalExile.Editor.Mcp.csproj" />
+  </ItemGroup>
+</Project>

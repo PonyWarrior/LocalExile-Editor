@@ -157,7 +157,7 @@ public sealed class EditorCoreTests : IDisposable
     public void Terrain_EnvDgrTsiTgt_EditAndEncodingContracts()
     {
         File.WriteAllBytes(Path.Combine(_tempDir, "area.env"), AssetTextEncoding.EncodeUtf16LeCrlf("{\"ambient\": {\"intensity\": 1.0}}\n", includeBom: true));
-        string dgrText = "version 19\nSize: 4 4\nNodes: 2\nEdges: 0\n0 0 1 1 \"start\"\n1 1 0 \"end\"\n";
+        string dgrText = "version 19\nSize: 4 4\nNodes: 2\nEdges: 1\n0 0 1 0 \"start\"\n1 1 0 \"end\"\n0 1 0 0\n";
         File.WriteAllBytes(Path.Combine(_tempDir, "area.dgr"), AssetTextEncoding.EncodeUtf16LeCrlf(dgrText, includeBom: true));
         File.WriteAllBytes(Path.Combine(_tempDir, "area.tsi"), AssetTextEncoding.EncodeUtf16LeCrlf("version 1\nTileSet \"Tiles/Default\"\n", includeBom: true));
         File.WriteAllBytes(Path.Combine(_tempDir, "tile.tgt"), AssetTextEncoding.EncodeUtf16LeCrlf("version 3\nTileMesh \"Art/tile.sm\"\n", includeBom: false));
