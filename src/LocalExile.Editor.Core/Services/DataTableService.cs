@@ -137,10 +137,13 @@ public sealed partial class DataTableService
             throw new EditorException(EditorErrorCodes.NotFound, $"SQLite database not found in workspace: '{canonical}'.");
         }
 
+        ValidateSqliteSidecars(canonical);
+
         var csb = new SqliteConnectionStringBuilder
         {
             DataSource = fullPath,
             Mode = SqliteOpenMode.ReadOnly,
+            Pooling = false,
         };
 
         using var conn = new SqliteConnection(csb.ToString());
@@ -212,11 +215,14 @@ public sealed partial class DataTableService
             throw new EditorException(EditorErrorCodes.NotFound, $"SQLite database not found in workspace: '{canonical}'.");
         }
 
+        ValidateSqliteSidecars(canonical);
+
         int maxRows = Math.Clamp(limit, 1, 2000);
         var csb = new SqliteConnectionStringBuilder
         {
             DataSource = fullPath,
             Mode = SqliteOpenMode.ReadOnly,
+            Pooling = false,
         };
 
         using var conn = new SqliteConnection(csb.ToString());
@@ -297,6 +303,35 @@ public sealed partial class DataTableService
             throw new EditorException(EditorErrorCodes.NotFound, $"SQLite database not found in workspace: '{canonical}'.");
         }
 
+        ValidateSqliteSidecars(canonical);
+
+        if (dryRun)
+        {
+            return ExecuteStageSqliteCore(canonical, fullPath, sql, dryRun: true);
+        }
+
+        _session.Transactions.MutationSemaphore.Wait();
+        try
+        {
+            ValidateSqliteSidecars(canonical);
+            return ExecuteStageSqliteCore(canonical, fullPath, sql, dryRun: false);
+        }
+        finally
+        {
+            _session.Transactions.MutationSemaphore.Release();
+        }
+    }
+
+    private void ValidateSqliteSidecars(string canonical)
+    {
+        foreach (string sidecar in (ReadOnlySpan<string>)["-wal", "-shm", "-journal"])
+        {
+            _ = _session.Workspace.ResolveWorkspaceFullPath(canonical + sidecar);
+        }
+    }
+
+    private AssetOperationResult<SqliteStageResult> ExecuteStageSqliteCore(string canonical, string fullPath, string sql, bool dryRun)
+    {
         string? tempDir = null;
         string targetPath = fullPath;
         if (dryRun)
@@ -308,7 +343,7 @@ public sealed partial class DataTableService
             File.Copy(fullPath, targetPath, overwrite: true);
             foreach (string sidecar in (ReadOnlySpan<string>)["-wal", "-shm", "-journal"])
             {
-                string srcSidecar = fullPath + sidecar;
+                string srcSidecar = _session.Workspace.ResolveWorkspaceFullPath(canonical + sidecar);
                 if (File.Exists(srcSidecar))
                 {
                     File.Copy(srcSidecar, targetPath + sidecar, overwrite: true);
@@ -322,7 +357,7 @@ public sealed partial class DataTableService
             {
                 DataSource = targetPath,
                 Mode = SqliteOpenMode.ReadWrite,
-                Pooling = !dryRun,
+                Pooling = false,
             };
 
             using var conn = new SqliteConnection(csb.ToString());

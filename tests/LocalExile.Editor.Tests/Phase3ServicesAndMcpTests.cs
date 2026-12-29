@@ -91,7 +91,12 @@ public sealed class Phase3ServicesAndMcpTests : IDisposable
     {
         using var ws = new EditorWorkspace(_workspaceDir, allowWrites: false);
         var log = new WorkspaceTransactionLog(ws);
-        log.StageTextEdit("zone.env", "{\"fog\": {}}\n");
+
+        EditorException stageEx = Assert.Throws<EditorException>(() => log.StageTextEdit("zone.env", "{\"fog\": {}}\n"));
+        Assert.Equal(EditorErrorCodes.ReadOnlyMode, stageEx.ErrorCode);
+
+        EditorException discardEx = Assert.Throws<EditorException>(() => log.DiscardAll());
+        Assert.Equal(EditorErrorCodes.ReadOnlyMode, discardEx.ErrorCode);
 
         EditorException ex = Assert.Throws<EditorException>(() => log.CommitAll());
         Assert.Equal(EditorErrorCodes.ReadOnlyMode, ex.ErrorCode);

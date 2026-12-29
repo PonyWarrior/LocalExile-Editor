@@ -3,6 +3,8 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Windows.Input;
+using Avalonia;
+using Avalonia.Threading;
 using LocalExile.Editor.Core.Diagnostics;
 using LocalExile.Editor.LiveMcp;
 
@@ -13,12 +15,19 @@ namespace LocalExile.Editor.App.ViewModels;
 /// Connects to LECE <c>OverlayControlServer</c> and <c>GameServer.Gateway</c> <c>LiveEditorRpcServer</c>
 /// over loopback HTTP/1.1 + SSE using <see cref="LiveBridgeClient"/>.
 /// </summary>
-public sealed class LiveBridgeViewModel : ViewModelBase
+public sealed class LiveBridgeViewModel : ViewModelBase, IDisposable
 {
+    public const int MaxEventLogEntries = 500;
+
     private static readonly JsonSerializerOptions PrettyJson = new()
     {
         WriteIndented = true,
     };
+
+    private readonly object _ctsLock = new();
+    private CancellationTokenSource _sessionCts = new();
+    private long _sessionGeneration;
+    private bool _disposed;
 
     private LiveMcpOptions _liveOptions;
     private string _clientUrlText;
@@ -35,8 +44,9 @@ public sealed class LiveBridgeViewModel : ViewModelBase
     private string _liveDetailsText = "Configure loopback LECE and Gateway URLs, then click Connect.";
     private string _statusMessage = "Disconnected";
 
-    public LiveBridgeViewModel(LiveMcpOptions? liveOptions = null)
+    public LiveBridgeViewModel(LiveMcpOptions? liveOptions = null, bool allowWrites = false)
     {
+        AllowWrites = allowWrites;
         _liveOptions = liveOptions ?? new LiveMcpOptions();
         LiveEndpointConfig? clientEp = SafeResolve(() => LiveEndpointDiscovery.ResolveClientEndpoint(_liveOptions));
         LiveEndpointConfig? serverEp = SafeResolve(() => LiveEndpointDiscovery.ResolveServerEndpoint(_liveOptions));
@@ -46,16 +56,20 @@ public sealed class LiveBridgeViewModel : ViewModelBase
         _serverUrlText = serverEp?.BaseUri.ToString() ?? string.Empty;
         _serverTokenText = serverEp?.BearerToken ?? string.Empty;
 
-        ConnectCommand = new AsyncRelayCommand(() => ConnectAsync());
+        Action<Exception> reportError = ex => RunOnUiThread(() => StatusMessage = $"Live bridge error: {ex.Message}");
+
+        ConnectCommand = new AsyncRelayCommand(() => ConnectAsync(), onError: reportError);
         DisconnectCommand = new RelayCommand(Disconnect);
-        TailClientSseCommand = new AsyncRelayCommand(() => TailClientSseAsync());
-        TailServerPacketsCommand = new AsyncRelayCommand(() => TailServerPacketsAsync());
-        ClearEventLogCommand = new RelayCommand(() => SseEventLog.Clear());
-        PushMemoryFileCommand = new AsyncRelayCommand(() => PushMemoryFileAsync());
-        DeleteMemoryFileCommand = new AsyncRelayCommand(() => DeleteMemoryFileAsync());
-        HotReloadPathsCommand = new AsyncRelayCommand(() => TriggerHotReloadAsync(scopeAll: false));
-        HotReloadAllCommand = new AsyncRelayCommand(() => TriggerHotReloadAsync(scopeAll: true));
+        TailClientSseCommand = new AsyncRelayCommand(() => TailClientSseAsync(), onError: reportError);
+        TailServerPacketsCommand = new AsyncRelayCommand(() => TailServerPacketsAsync(), onError: reportError);
+        ClearEventLogCommand = new RelayCommand(() => RunOnUiThread(() => SseEventLog.Clear()));
+        PushMemoryFileCommand = new AsyncRelayCommand(() => PushMemoryFileAsync(), () => AllowWrites, reportError);
+        DeleteMemoryFileCommand = new AsyncRelayCommand(() => DeleteMemoryFileAsync(), () => AllowWrites, reportError);
+        HotReloadPathsCommand = new AsyncRelayCommand(() => TriggerHotReloadAsync(scopeAll: false), () => AllowWrites, reportError);
+        HotReloadAllCommand = new AsyncRelayCommand(() => TriggerHotReloadAsync(scopeAll: true), () => AllowWrites, reportError);
     }
+
+    public bool AllowWrites { get; }
 
     public ObservableCollection<string> SseEventLog { get; } = [];
 
@@ -85,244 +99,533 @@ public sealed class LiveBridgeViewModel : ViewModelBase
 
     public async Task ConnectAsync(CancellationToken ct = default)
     {
-        (LiveEndpointConfig? clientEp, LiveEndpointConfig? serverEp, StringBuilder sb) = ResolveCurrentEndpoints();
-        using var bridge = new LiveBridgeClient(clientEp, serverEp);
-
-        bool anyConnected = false;
-
-        if (clientEp is null)
+        (CancellationTokenSource linkedCts, long generation) = BeginOperation(ct);
+        using (linkedCts)
         {
-            if (!ClientStatus.StartsWith("Invalid", StringComparison.Ordinal))
+            CancellationToken token = linkedCts.Token;
+            if (token.IsCancellationRequested)
             {
-                ClientStatus = "Not Configured";
+                return;
             }
 
-            sb.AppendLine("LECE Client: not configured.");
+            (LiveEndpointConfig? clientEp, LiveEndpointConfig? serverEp, string? clientErrStatus, string? serverErrStatus, StringBuilder sb) =
+                ResolveCurrentEndpoints();
+            using var bridge = new LiveBridgeClient(clientEp, serverEp);
+
+            bool anyConnected = false;
+            string nextClientStatus = clientErrStatus ?? "Not Configured";
+            string nextServerStatus = serverErrStatus ?? "Not Configured";
+
+            if (clientEp is null)
+            {
+                sb.AppendLine("LECE Client: not configured.");
+            }
+            else
+            {
+                try
+                {
+                    JsonNode? health = await bridge.GetClientJsonAsync("/health", token).ConfigureAwait(false);
+                    nextClientStatus = $"Connected ({clientEp.BaseUri.Authority})";
+                    anyConnected = true;
+                    sb.AppendLine($"LECE Client ({clientEp.BaseUri}):");
+                    sb.AppendLine(health?.ToJsonString(PrettyJson) ?? "{}");
+                }
+                catch (OperationCanceledException) when (token.IsCancellationRequested)
+                {
+                    return;
+                }
+                catch (EditorException ex)
+                {
+                    nextClientStatus = $"Disconnected ({ex.ErrorCode})";
+                    sb.AppendLine($"LECE Client ({clientEp.BaseUri}): {ex.Message}");
+                }
+                catch (Exception ex)
+                {
+                    nextClientStatus = "Error";
+                    sb.AppendLine($"LECE Client ({clientEp.BaseUri}): {ex.Message}");
+                }
+            }
+
+            sb.AppendLine();
+
+            if (serverEp is null)
+            {
+                sb.AppendLine("Core Server: not configured.");
+            }
+            else
+            {
+                try
+                {
+                    JsonNode? health = await bridge.GetServerJsonAsync("/health", token).ConfigureAwait(false);
+                    nextServerStatus = $"Connected ({serverEp.BaseUri.Authority})";
+                    anyConnected = true;
+                    sb.AppendLine($"Core Server ({serverEp.BaseUri}):");
+                    sb.AppendLine(health?.ToJsonString(PrettyJson) ?? "{}");
+                }
+                catch (OperationCanceledException) when (token.IsCancellationRequested)
+                {
+                    return;
+                }
+                catch (EditorException ex)
+                {
+                    nextServerStatus = $"Disconnected ({ex.ErrorCode})";
+                    sb.AppendLine($"Core Server ({serverEp.BaseUri}): {ex.Message}");
+                }
+                catch (Exception ex)
+                {
+                    nextServerStatus = "Error";
+                    sb.AppendLine($"Core Server ({serverEp.BaseUri}): {ex.Message}");
+                }
+            }
+
+            if (!IsCurrentGeneration(generation) || token.IsCancellationRequested)
+            {
+                return;
+            }
+
+            string details = sb.ToString().TrimEnd();
+            RunOnUiThread(() =>
+            {
+                if (!IsCurrentGeneration(generation))
+                {
+                    return;
+                }
+
+                ClientStatus = nextClientStatus;
+                ServerStatus = nextServerStatus;
+                IsConnected = anyConnected;
+                LiveDetailsText = details;
+                StatusMessage = $"Live Bridge — LECE: {nextClientStatus} | Core: {nextServerStatus}";
+            });
         }
-        else
-        {
-            try
-            {
-                JsonNode? health = await bridge.GetClientJsonAsync("/health", ct);
-                ClientStatus = $"Connected ({clientEp.BaseUri.Authority})";
-                anyConnected = true;
-                sb.AppendLine($"LECE Client ({clientEp.BaseUri}):");
-                sb.AppendLine(health?.ToJsonString(PrettyJson) ?? "{}");
-            }
-            catch (EditorException ex)
-            {
-                ClientStatus = $"Disconnected ({ex.ErrorCode})";
-                sb.AppendLine($"LECE Client ({clientEp.BaseUri}): {ex.Message}");
-            }
-        }
-
-        sb.AppendLine();
-
-        if (serverEp is null)
-        {
-            if (!ServerStatus.StartsWith("Invalid", StringComparison.Ordinal))
-            {
-                ServerStatus = "Not Configured";
-            }
-
-            sb.AppendLine("Core Server: not configured.");
-        }
-        else
-        {
-            try
-            {
-                JsonNode? health = await bridge.GetServerJsonAsync("/health", ct);
-                ServerStatus = $"Connected ({serverEp.BaseUri.Authority})";
-                anyConnected = true;
-                sb.AppendLine($"Core Server ({serverEp.BaseUri}):");
-                sb.AppendLine(health?.ToJsonString(PrettyJson) ?? "{}");
-            }
-            catch (EditorException ex)
-            {
-                ServerStatus = $"Disconnected ({ex.ErrorCode})";
-                sb.AppendLine($"Core Server ({serverEp.BaseUri}): {ex.Message}");
-            }
-        }
-
-        IsConnected = anyConnected;
-        LiveDetailsText = sb.ToString().TrimEnd();
-        StatusMessage = $"Live Bridge — LECE: {ClientStatus} | Core: {ServerStatus}";
     }
 
     public void Disconnect()
     {
-        IsConnected = false;
-        ClientStatus = "Disconnected";
-        ServerStatus = "Disconnected";
-        StatusMessage = "Disconnected from live endpoints.";
+        RotateSessionCancellation(recreate: true);
+        RunOnUiThread(() =>
+        {
+            IsConnected = false;
+            ClientStatus = "Disconnected";
+            ServerStatus = "Disconnected";
+            StatusMessage = "Disconnected from live endpoints.";
+        });
     }
 
     public async Task TailClientSseAsync(int limit = 25, int timeoutMs = 400, CancellationToken ct = default)
     {
-        (LiveEndpointConfig? clientEp, _, _) = ResolveCurrentEndpoints();
-        if (clientEp is null)
+        (CancellationTokenSource linkedCts, long generation) = BeginOperation(ct);
+        using (linkedCts)
         {
-            StatusMessage = "Configure LECE client endpoint before tailing SSE.";
-            return;
-        }
-
-        try
-        {
-            using var bridge = new LiveBridgeClient(clientEp, null);
-            string path = string.IsNullOrWhiteSpace(SseTopicsFilter)
-                ? "/events/stream"
-                : $"/events/stream?topics={Uri.EscapeDataString(SseTopicsFilter.Trim())}";
-            IReadOnlyList<SseFrame> frames = await bridge.TailClientSseAsync(path, limit, timeoutMs, ct);
-            foreach (SseFrame f in frames)
+            CancellationToken token = linkedCts.Token;
+            if (token.IsCancellationRequested)
             {
-                SseEventLog.Add($"[LECE #{f.Id ?? "-"}] {f.EventType}: {f.Data}");
+                return;
             }
 
-            StatusMessage = $"Received {frames.Count} LECE SSE event(s).";
-        }
-        catch (Exception ex)
-        {
-            StatusMessage = $"LECE SSE tail failed: {ex.Message}";
+            (LiveEndpointConfig? clientEp, _, _, _, _) = ResolveCurrentEndpoints();
+            if (clientEp is null)
+            {
+                RunOnUiThread(() => StatusMessage = "Configure LECE client endpoint before tailing SSE.");
+                return;
+            }
+
+            try
+            {
+                using var bridge = new LiveBridgeClient(clientEp, null);
+                string path = string.IsNullOrWhiteSpace(SseTopicsFilter)
+                    ? "/events/stream"
+                    : $"/events/stream?topics={Uri.EscapeDataString(SseTopicsFilter.Trim())}";
+                IReadOnlyList<SseFrame> frames = await bridge.TailClientSseAsync(path, limit, timeoutMs, token).ConfigureAwait(false);
+                if (!IsCurrentGeneration(generation) || token.IsCancellationRequested)
+                {
+                    return;
+                }
+
+                RunOnUiThread(() =>
+                {
+                    if (!IsCurrentGeneration(generation))
+                    {
+                        return;
+                    }
+
+                    foreach (SseFrame f in frames)
+                    {
+                        AppendEventLogCore($"[LECE #{f.Id ?? "-"}] {f.EventType}: {f.Data}");
+                    }
+
+                    StatusMessage = $"Received {frames.Count} LECE SSE event(s).";
+                });
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+                // Cancelled by Disconnect/Dispose or caller.
+            }
+            catch (Exception ex)
+            {
+                if (IsCurrentGeneration(generation))
+                {
+                    RunOnUiThread(() => StatusMessage = $"LECE SSE tail failed: {ex.Message}");
+                }
+            }
         }
     }
 
     public async Task TailServerPacketsAsync(int limit = 20, int timeoutMs = 400, CancellationToken ct = default)
     {
-        (_, LiveEndpointConfig? serverEp, _) = ResolveCurrentEndpoints();
-        if (serverEp is null)
+        (CancellationTokenSource linkedCts, long generation) = BeginOperation(ct);
+        using (linkedCts)
         {
-            StatusMessage = "Configure Core RPC endpoint before tailing packets.";
-            return;
-        }
-
-        try
-        {
-            using var bridge = new LiveBridgeClient(null, serverEp);
-            IReadOnlyList<SseFrame> frames = await bridge.TailServerSseAsync("/packets/stream", limit, timeoutMs, ct);
-            foreach (SseFrame f in frames)
+            CancellationToken token = linkedCts.Token;
+            if (token.IsCancellationRequested)
             {
-                SseEventLog.Add($"[CORE {f.EventType}] {f.Data}");
+                return;
             }
 
-            StatusMessage = $"Received {frames.Count} Core packet event(s).";
-        }
-        catch (Exception ex)
-        {
-            StatusMessage = $"Core packet tail failed: {ex.Message}";
+            (_, LiveEndpointConfig? serverEp, _, _, _) = ResolveCurrentEndpoints();
+            if (serverEp is null)
+            {
+                RunOnUiThread(() => StatusMessage = "Configure Core RPC endpoint before tailing packets.");
+                return;
+            }
+
+            try
+            {
+                using var bridge = new LiveBridgeClient(null, serverEp);
+                IReadOnlyList<SseFrame> frames = await bridge.TailServerSseAsync("/packets/stream", limit, timeoutMs, token).ConfigureAwait(false);
+                if (!IsCurrentGeneration(generation) || token.IsCancellationRequested)
+                {
+                    return;
+                }
+
+                RunOnUiThread(() =>
+                {
+                    if (!IsCurrentGeneration(generation))
+                    {
+                        return;
+                    }
+
+                    foreach (SseFrame f in frames)
+                    {
+                        AppendEventLogCore($"[CORE {f.EventType}] {f.Data}");
+                    }
+
+                    StatusMessage = $"Received {frames.Count} Core packet event(s).";
+                });
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+                // Cancelled by Disconnect/Dispose or caller.
+            }
+            catch (Exception ex)
+            {
+                if (IsCurrentGeneration(generation))
+                {
+                    RunOnUiThread(() => StatusMessage = $"Core packet tail failed: {ex.Message}");
+                }
+            }
         }
     }
 
     public async Task PushMemoryFileAsync(CancellationToken ct = default)
     {
-        (LiveEndpointConfig? clientEp, _, _) = ResolveCurrentEndpoints();
-        if (clientEp is null)
+        if (!AllowWrites)
         {
-            StatusMessage = "Configure LECE client endpoint first.";
+            RunOnUiThread(() => StatusMessage = $"Write blocked ({EditorErrorCodes.ReadOnlyMode}): launch with --allow-writes to push memory overlays.");
             return;
         }
 
-        if (string.IsNullOrWhiteSpace(OverlayVirtualPath))
+        (CancellationTokenSource linkedCts, long generation) = BeginOperation(ct);
+        using (linkedCts)
         {
-            StatusMessage = "Enter a virtual path for memory-file overlay.";
-            return;
-        }
-
-        try
-        {
-            using var bridge = new LiveBridgeClient(clientEp, null);
-            var body = new JsonObject
+            CancellationToken token = linkedCts.Token;
+            if (token.IsCancellationRequested)
             {
-                ["virtualPath"] = OverlayVirtualPath.Trim(),
-                ["contentBase64"] = Convert.ToBase64String(Encoding.UTF8.GetBytes(OverlayContentText ?? string.Empty)),
-                ["invalidate"] = true,
-                ["clear"] = false,
-            };
-            JsonNode? resp = await bridge.PutClientJsonAsync("/overlay/memory-file", body, ct);
-            string json = resp?.ToJsonString(PrettyJson) ?? "{}";
-            LiveDetailsText = json;
-            SseEventLog.Add($"[OVERLAY PUSH] {OverlayVirtualPath.Trim()}");
-            StatusMessage = $"Pushed memory overlay '{OverlayVirtualPath.Trim()}'.";
-        }
-        catch (Exception ex)
-        {
-            StatusMessage = $"Push memory file failed: {ex.Message}";
+                return;
+            }
+
+            (LiveEndpointConfig? clientEp, _, _, _, _) = ResolveCurrentEndpoints();
+            if (clientEp is null)
+            {
+                RunOnUiThread(() => StatusMessage = "Configure LECE client endpoint first.");
+                return;
+            }
+
+            if (string.IsNullOrWhiteSpace(OverlayVirtualPath))
+            {
+                RunOnUiThread(() => StatusMessage = "Enter a virtual path for memory-file overlay.");
+                return;
+            }
+
+            try
+            {
+                string vp = OverlayVirtualPath.Trim();
+                using var bridge = new LiveBridgeClient(clientEp, null);
+                var body = new JsonObject
+                {
+                    ["virtualPath"] = vp,
+                    ["contentBase64"] = Convert.ToBase64String(Encoding.UTF8.GetBytes(OverlayContentText ?? string.Empty)),
+                    ["invalidate"] = true,
+                    ["clear"] = false,
+                };
+                JsonNode? resp = await bridge.PutClientJsonAsync("/overlay/memory-file", body, token).ConfigureAwait(false);
+                if (!IsCurrentGeneration(generation) || token.IsCancellationRequested)
+                {
+                    return;
+                }
+
+                string json = resp?.ToJsonString(PrettyJson) ?? "{}";
+                RunOnUiThread(() =>
+                {
+                    if (!IsCurrentGeneration(generation))
+                    {
+                        return;
+                    }
+
+                    LiveDetailsText = json;
+                    AppendEventLogCore($"[OVERLAY PUSH] {vp}");
+                    StatusMessage = $"Pushed memory overlay '{vp}'.";
+                });
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+                // Cancelled by Disconnect/Dispose or caller.
+            }
+            catch (Exception ex)
+            {
+                if (IsCurrentGeneration(generation))
+                {
+                    RunOnUiThread(() => StatusMessage = $"Push memory file failed: {ex.Message}");
+                }
+            }
         }
     }
 
     public async Task DeleteMemoryFileAsync(CancellationToken ct = default)
     {
-        (LiveEndpointConfig? clientEp, _, _) = ResolveCurrentEndpoints();
-        if (clientEp is null)
+        if (!AllowWrites)
         {
-            StatusMessage = "Configure LECE client endpoint first.";
+            RunOnUiThread(() => StatusMessage = $"Write blocked ({EditorErrorCodes.ReadOnlyMode}): launch with --allow-writes to clear memory overlays.");
             return;
         }
 
-        if (string.IsNullOrWhiteSpace(OverlayVirtualPath))
+        (CancellationTokenSource linkedCts, long generation) = BeginOperation(ct);
+        using (linkedCts)
         {
-            StatusMessage = "Enter a virtual path to clear.";
-            return;
-        }
+            CancellationToken token = linkedCts.Token;
+            if (token.IsCancellationRequested)
+            {
+                return;
+            }
 
-        try
-        {
-            using var bridge = new LiveBridgeClient(clientEp, null);
-            string vp = OverlayVirtualPath.Trim();
-            JsonNode? resp = await bridge.DeleteClientJsonAsync($"/overlay/memory-file?virtualPath={Uri.EscapeDataString(vp)}&invalidate=true", null, ct);
-            LiveDetailsText = resp?.ToJsonString(PrettyJson) ?? "{}";
-            SseEventLog.Add($"[OVERLAY CLEAR] {vp}");
-            StatusMessage = $"Cleared memory overlay '{vp}'.";
-        }
-        catch (Exception ex)
-        {
-            StatusMessage = $"Clear memory file failed: {ex.Message}";
+            (LiveEndpointConfig? clientEp, _, _, _, _) = ResolveCurrentEndpoints();
+            if (clientEp is null)
+            {
+                RunOnUiThread(() => StatusMessage = "Configure LECE client endpoint first.");
+                return;
+            }
+
+            if (string.IsNullOrWhiteSpace(OverlayVirtualPath))
+            {
+                RunOnUiThread(() => StatusMessage = "Enter a virtual path to clear.");
+                return;
+            }
+
+            try
+            {
+                using var bridge = new LiveBridgeClient(clientEp, null);
+                string vp = OverlayVirtualPath.Trim();
+                JsonNode? resp = await bridge.DeleteClientJsonAsync($"/overlay/memory-file?virtualPath={Uri.EscapeDataString(vp)}&invalidate=true", null, token).ConfigureAwait(false);
+                if (!IsCurrentGeneration(generation) || token.IsCancellationRequested)
+                {
+                    return;
+                }
+
+                string json = resp?.ToJsonString(PrettyJson) ?? "{}";
+                RunOnUiThread(() =>
+                {
+                    if (!IsCurrentGeneration(generation))
+                    {
+                        return;
+                    }
+
+                    LiveDetailsText = json;
+                    AppendEventLogCore($"[OVERLAY CLEAR] {vp}");
+                    StatusMessage = $"Cleared memory overlay '{vp}'.";
+                });
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+                // Cancelled by Disconnect/Dispose or caller.
+            }
+            catch (Exception ex)
+            {
+                if (IsCurrentGeneration(generation))
+                {
+                    RunOnUiThread(() => StatusMessage = $"Clear memory file failed: {ex.Message}");
+                }
+            }
         }
     }
 
     public async Task TriggerHotReloadAsync(bool scopeAll, CancellationToken ct = default)
     {
-        (LiveEndpointConfig? clientEp, _, _) = ResolveCurrentEndpoints();
-        if (clientEp is null)
+        if (!AllowWrites)
         {
-            StatusMessage = "Configure LECE client endpoint first.";
+            RunOnUiThread(() => StatusMessage = $"Write blocked ({EditorErrorCodes.ReadOnlyMode}): launch with --allow-writes to trigger hot-reload.");
             return;
         }
 
-        try
+        (CancellationTokenSource linkedCts, long generation) = BeginOperation(ct);
+        using (linkedCts)
         {
-            using var bridge = new LiveBridgeClient(clientEp, null);
-            var body = new JsonObject
+            CancellationToken token = linkedCts.Token;
+            if (token.IsCancellationRequested)
             {
-                ["scope"] = scopeAll ? "all" : "paths",
-            };
-
-            if (!scopeAll)
-            {
-                var pathsArr = new JsonArray();
-                foreach (string p in HotReloadPathsText.Split([',', ';', '\n', '\r'], StringSplitOptions.RemoveEmptyEntries))
-                {
-                    string trimmed = p.Trim();
-                    if (!string.IsNullOrEmpty(trimmed))
-                    {
-                        pathsArr.Add(trimmed);
-                    }
-                }
-
-                body["paths"] = pathsArr;
+                return;
             }
 
-            JsonNode? resp = await bridge.PostClientJsonAsync("/overlay/hot-reload", body, ct);
-            LiveDetailsText = resp?.ToJsonString(PrettyJson) ?? "{}";
-            SseEventLog.Add($"[HOT-RELOAD] scope={(scopeAll ? "all" : "paths")}");
-            StatusMessage = $"Triggered hot-reload (scope={(scopeAll ? "all" : "paths")}).";
-        }
-        catch (Exception ex)
-        {
-            StatusMessage = $"Hot-reload failed: {ex.Message}";
+            (LiveEndpointConfig? clientEp, _, _, _, _) = ResolveCurrentEndpoints();
+            if (clientEp is null)
+            {
+                RunOnUiThread(() => StatusMessage = "Configure LECE client endpoint first.");
+                return;
+            }
+
+            try
+            {
+                using var bridge = new LiveBridgeClient(clientEp, null);
+                var body = new JsonObject
+                {
+                    ["scope"] = scopeAll ? "all" : "paths",
+                };
+
+                if (!scopeAll)
+                {
+                    var pathsArr = new JsonArray();
+                    foreach (string p in HotReloadPathsText.Split([',', ';', '\n', '\r'], StringSplitOptions.RemoveEmptyEntries))
+                    {
+                        string trimmed = p.Trim();
+                        if (!string.IsNullOrEmpty(trimmed))
+                        {
+                            pathsArr.Add(trimmed);
+                        }
+                    }
+
+                    body["paths"] = pathsArr;
+                }
+
+                JsonNode? resp = await bridge.PostClientJsonAsync("/overlay/hot-reload", body, token).ConfigureAwait(false);
+                if (!IsCurrentGeneration(generation) || token.IsCancellationRequested)
+                {
+                    return;
+                }
+
+                string json = resp?.ToJsonString(PrettyJson) ?? "{}";
+                string scopeLabel = scopeAll ? "all" : "paths";
+                RunOnUiThread(() =>
+                {
+                    if (!IsCurrentGeneration(generation))
+                    {
+                        return;
+                    }
+
+                    LiveDetailsText = json;
+                    AppendEventLogCore($"[HOT-RELOAD] scope={scopeLabel}");
+                    StatusMessage = $"Triggered hot-reload (scope={scopeLabel}).";
+                });
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+                // Cancelled by Disconnect/Dispose or caller.
+            }
+            catch (Exception ex)
+            {
+                if (IsCurrentGeneration(generation))
+                {
+                    RunOnUiThread(() => StatusMessage = $"Hot-reload failed: {ex.Message}");
+                }
+            }
         }
     }
 
-    private (LiveEndpointConfig? Client, LiveEndpointConfig? Server, StringBuilder Log) ResolveCurrentEndpoints()
+    public void Dispose()
+    {
+        RotateSessionCancellation(recreate: false);
+    }
+
+    private (CancellationTokenSource LinkedCts, long Generation) BeginOperation(CancellationToken externalCt)
+    {
+        lock (_ctsLock)
+        {
+            if (_disposed)
+            {
+                var cancelled = new CancellationTokenSource();
+                cancelled.Cancel();
+                return (cancelled, _sessionGeneration);
+            }
+
+            return (CancellationTokenSource.CreateLinkedTokenSource(_sessionCts.Token, externalCt), _sessionGeneration);
+        }
+    }
+
+    private bool IsCurrentGeneration(long generation)
+    {
+        lock (_ctsLock)
+        {
+            return !_disposed && generation == _sessionGeneration;
+        }
+    }
+
+    private void RotateSessionCancellation(bool recreate)
+    {
+        CancellationTokenSource oldCts;
+        lock (_ctsLock)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _sessionGeneration++;
+            oldCts = _sessionCts;
+            if (recreate)
+            {
+                _sessionCts = new CancellationTokenSource();
+            }
+            else
+            {
+                _disposed = true;
+            }
+        }
+
+        try { oldCts.Cancel(); } catch { /* ignore */ }
+        oldCts.Dispose();
+    }
+
+    private void AppendEventLogCore(string entry)
+    {
+        while (SseEventLog.Count >= MaxEventLogEntries)
+        {
+            SseEventLog.RemoveAt(0);
+        }
+
+        SseEventLog.Add(entry);
+    }
+
+    private static void RunOnUiThread(Action action)
+    {
+        if (Application.Current is not null && !Dispatcher.UIThread.CheckAccess())
+        {
+            Dispatcher.UIThread.Post(action);
+        }
+        else
+        {
+            action();
+        }
+    }
+
+    private (LiveEndpointConfig? Client, LiveEndpointConfig? Server, string? ClientErrStatus, string? ServerErrStatus, StringBuilder Log) ResolveCurrentEndpoints()
     {
         var sb = new StringBuilder();
         var opts = _liveOptions with
@@ -335,13 +638,16 @@ public sealed class LiveBridgeViewModel : ViewModelBase
 
         LiveEndpointConfig? clientEp = null;
         LiveEndpointConfig? serverEp = null;
+        string? clientErrStatus = null;
+        string? serverErrStatus = null;
+
         try
         {
             clientEp = LiveEndpointDiscovery.ResolveClientEndpoint(opts);
         }
         catch (EditorException ex)
         {
-            ClientStatus = $"Invalid URL ({ex.ErrorCode})";
+            clientErrStatus = $"Invalid URL ({ex.ErrorCode})";
             sb.AppendLine($"Client URL error: {ex.Message}");
         }
 
@@ -351,11 +657,11 @@ public sealed class LiveBridgeViewModel : ViewModelBase
         }
         catch (EditorException ex)
         {
-            ServerStatus = $"Invalid URL ({ex.ErrorCode})";
+            serverErrStatus = $"Invalid URL ({ex.ErrorCode})";
             sb.AppendLine($"Server URL error: {ex.Message}");
         }
 
-        return (clientEp, serverEp, sb);
+        return (clientEp, serverEp, clientErrStatus, serverErrStatus, sb);
     }
 
     private static LiveEndpointConfig? SafeResolve(Func<LiveEndpointConfig?> resolver)

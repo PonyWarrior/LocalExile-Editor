@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using LocalExile.Client.AssetPipeline.Terrain;
@@ -6,6 +7,25 @@ using LocalExile.Editor.Core.Diff;
 using LocalExile.Editor.Core.Transactions;
 
 namespace LocalExile.Editor.Core.Services;
+
+public sealed record TerrainGraphNodeView(
+    int Index,
+    int X,
+    int Y,
+    IReadOnlyList<int> EdgeTargets,
+    string Tag);
+
+public sealed record TerrainGraphHeaderView(
+    string Key,
+    IReadOnlyList<string> Values);
+
+public sealed record TerrainGraphModelView(
+    int? Version,
+    IReadOnlyList<TerrainGraphHeaderView> Headers,
+    int NodeCount,
+    int EdgeCount,
+    IReadOnlyList<TerrainGraphNodeView> Nodes,
+    IReadOnlyList<string> Edges);
 
 public sealed record TerrainInspectResult(
     string VirtualPath,
@@ -65,15 +85,7 @@ public sealed class TerrainService
             {
                 TerrainGraphDocument doc = TerrainGraphCodec.Instance.Parse(bytes, canonical);
                 var diags = TerrainGraphCodec.Instance.Validate(doc, canonical).Select(d => EditorDiagnostic.FromAssetDiagnostic(d, canonical)).ToList();
-                return new TerrainInspectResult(canonical, source, ext.TrimStart('.'), new
-                {
-                    doc.Version,
-                    Headers = doc.Headers.Select(h => new { h.Key, Values = h.Values.Select(v => v.ToWireString()).ToList() }),
-                    NodeCount = doc.Nodes.Count,
-                    EdgeCount = doc.Edges.Count,
-                    Nodes = doc.Nodes.Select((n, i) => new { Index = i, n.X, n.Y, n.EdgeTargets, n.Tag }),
-                    Edges = doc.Edges.Select(e => TerrainTextTokenizer.FormatLine(e.Tokens)),
-                }, diags);
+                return new TerrainInspectResult(canonical, source, ext.TrimStart('.'), BuildTerrainGraphModelView(doc), diags);
             }
 
             case ".arm":
@@ -201,6 +213,7 @@ public sealed class TerrainService
         string beforeText = TerrainGraphCodec.Format(doc);
         var headers = doc.Headers.ToList();
         var nodes = doc.Nodes.ToList();
+        var edges = doc.Edges.ToList();
 
         switch (action)
         {
@@ -232,10 +245,24 @@ public sealed class TerrainService
             {
                 int a = RequireIndex(req.NodeIndex, nodes.Count, "nodeIndex");
                 int b = RequireIndex(req.TargetNodeIndex, nodes.Count, "targetNodeIndex");
-                if (!nodes[a].EdgeTargets.Contains(b))
+                int edgeIndex = FindEdgeIndex(edges, a, b);
+                if (edgeIndex < 0)
                 {
-                    nodes[a] = nodes[a] with { EdgeTargets = [.. nodes[a].EdgeTargets, b] };
+                    edges.Add(new TerrainGraphEdge([
+                        new TerrainToken(a.ToString(CultureInfo.InvariantCulture), Quoted: false),
+                        new TerrainToken(b.ToString(CultureInfo.InvariantCulture), Quoted: false),
+                        new TerrainToken("0", Quoted: false),
+                        new TerrainToken("0", Quoted: false),
+                    ]));
+                    edgeIndex = edges.Count - 1;
+                    SyncHeaderCount(headers, "Edges", edges.Count);
                 }
+
+                if (!nodes[a].EdgeTargets.Contains(edgeIndex))
+                {
+                    nodes[a] = nodes[a] with { EdgeTargets = [.. nodes[a].EdgeTargets, edgeIndex] };
+                }
+
                 break;
             }
 
@@ -243,7 +270,34 @@ public sealed class TerrainService
             {
                 int a = RequireIndex(req.NodeIndex, nodes.Count, "nodeIndex");
                 int b = RequireIndex(req.TargetNodeIndex, nodes.Count, "targetNodeIndex");
-                nodes[a] = nodes[a] with { EdgeTargets = nodes[a].EdgeTargets.Where(t => t != b).ToList() };
+                int removedIndex = FindEdgeIndex(edges, a, b);
+                if (removedIndex < 0)
+                {
+                    removedIndex = FindEdgeIndex(edges, b, a);
+                }
+
+                if (removedIndex >= 0)
+                {
+                    edges.RemoveAt(removedIndex);
+                    for (int i = 0; i < nodes.Count; i++)
+                    {
+                        var remapped = new List<int>(nodes[i].EdgeTargets.Count);
+                        foreach (int edgeIdx in nodes[i].EdgeTargets)
+                        {
+                            if (edgeIdx == removedIndex)
+                            {
+                                continue;
+                            }
+
+                            remapped.Add(edgeIdx > removedIndex ? edgeIdx - 1 : edgeIdx);
+                        }
+
+                        nodes[i] = nodes[i] with { EdgeTargets = remapped };
+                    }
+
+                    SyncHeaderCount(headers, "Edges", edges.Count);
+                }
+
                 break;
             }
 
@@ -251,19 +305,36 @@ public sealed class TerrainService
                 throw new EditorException(EditorErrorCodes.InvalidArgument, $"Unsupported {ext} action '{req.Action}'. Expected: move_node, set_node_tag, add_node, connect_nodes, disconnect_nodes.");
         }
 
-        TerrainGraphDocument updated = doc with { Headers = headers, Nodes = nodes };
+        TerrainGraphDocument updated = doc with { Headers = headers, Nodes = nodes, Edges = edges };
         IReadOnlyList<EditorDiagnostic> diags = TerrainGraphCodec.Instance.Validate(updated, canonical).Select(d => EditorDiagnostic.FromAssetDiagnostic(d, canonical)).ToList();
         string afterText = TerrainGraphCodec.Format(updated);
         SemanticDiff diff = SemanticDiffEngine.ComputeTextDiff(canonical, beforeText, afterText);
         byte[] newBytes = TerrainGraphCodec.Instance.Write(updated);
-        var view = new TerrainInspectResult(canonical, "workspace", ext.TrimStart('.'), new
-        {
-            updated.Version,
-            NodeCount = updated.Nodes.Count,
-            EdgeCount = updated.Edges.Count,
-            Nodes = updated.Nodes.Select((n, i) => new { Index = i, n.X, n.Y, n.EdgeTargets, n.Tag }),
-        }, diags);
+        var view = new TerrainInspectResult(canonical, "workspace", ext.TrimStart('.'), BuildTerrainGraphModelView(updated), diags);
         return _session.CommitSingleFile(canonical, newBytes, $"terrain_edit:{ext}:{action}", diff, diags, view, dryRun);
+    }
+
+    private static TerrainGraphModelView BuildTerrainGraphModelView(TerrainGraphDocument doc) => new(
+        doc.Version,
+        doc.Headers.Select(static h => new TerrainGraphHeaderView(h.Key, h.Values.Select(static v => v.ToWireString()).ToList())).ToList(),
+        doc.Nodes.Count,
+        doc.Edges.Count,
+        doc.Nodes.Select(static (n, i) => new TerrainGraphNodeView(i, n.X, n.Y, n.EdgeTargets, n.Tag)).ToList(),
+        doc.Edges.Select(static e => TerrainTextTokenizer.FormatLine(e.Tokens)).ToList());
+
+    private static int FindEdgeIndex(List<TerrainGraphEdge> edges, int sourceNode, int targetNode)
+    {
+        for (int i = 0; i < edges.Count; i++)
+        {
+            IReadOnlyList<TerrainToken> tokens = edges[i].Tokens;
+            if (tokens.Count >= 2 && tokens[0].IsInt && tokens[1].IsInt
+                && tokens[0].AsInt() == sourceNode && tokens[1].AsInt() == targetNode)
+            {
+                return i;
+            }
+        }
+
+        return -1;
     }
 
     private AssetOperationResult<TerrainInspectResult> EditArm(string canonical, byte[] beforeBytes, TerrainEditRequest req, string action, bool dryRun)

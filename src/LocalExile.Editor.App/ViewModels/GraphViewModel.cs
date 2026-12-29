@@ -338,6 +338,7 @@ public sealed class GraphViewModel : ViewModelBase
             return;
         }
 
+        string prevId = node.Id;
         try
         {
             AssetOperationResult<GraphDocumentResult> res = _assets.Graph.Edit(
@@ -346,7 +347,6 @@ public sealed class GraphViewModel : ViewModelBase
 
             if (res.Ok && res.Data is not null)
             {
-                string prevId = node.Id;
                 ApplyDocument(res.Data);
                 SelectNode(prevId);
                 _onTransactionChanged();
@@ -354,12 +354,18 @@ public sealed class GraphViewModel : ViewModelBase
             }
             else
             {
-                StatusMessage = $"Move node failed: {res.ErrorMessage}";
+                string err = $"Move node failed: {res.ErrorMessage}";
+                LoadSelectedGraph();
+                SelectNode(prevId);
+                StatusMessage = err;
             }
         }
         catch (Exception ex)
         {
-            StatusMessage = $"Move node error: {ex.Message}";
+            string err = $"Move node error: {ex.Message}";
+            LoadSelectedGraph();
+            SelectNode(prevId);
+            StatusMessage = err;
         }
     }
 

@@ -341,6 +341,21 @@ public sealed class ShaderEnvService
         {
             case "set_property":
             case "set_graph":
+                if (!value.HasValue && stringValue is null)
+                {
+                    throw new EditorException(EditorErrorCodes.InvalidArgument, $"'value' or 'stringValue' is required for mat_edit '{normAction}'.");
+                }
+
+                if (normAction == "set_graph" && !value.HasValue && string.IsNullOrWhiteSpace(stringValue))
+                {
+                    throw new EditorException(EditorErrorCodes.InvalidArgument, "'value' or non-empty 'stringValue' is required for mat_edit 'set_graph'.");
+                }
+
+                if (normAction == "set_graph" && value.HasValue && (value.Value.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(value.Value.GetString())))
+                {
+                    throw new EditorException(EditorErrorCodes.InvalidArgument, "'value' for mat_edit 'set_graph' must be a non-empty string.");
+                }
+
                 cursor[leaf] = value.HasValue
                     ? JsonNode.Parse(value.Value.GetRawText())
                     : JsonValue.Create(stringValue);

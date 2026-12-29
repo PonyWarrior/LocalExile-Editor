@@ -474,7 +474,7 @@ public sealed class Phase4ViewModelsAndE2ETests : IDisposable
         }
 
         // B. Headless LiveBridgeViewModel exercising the GUI Live Bridge Panel end-to-end
-        var liveVm = new LiveBridgeViewModel(new LiveMcpOptions())
+        using var liveVm = new LiveBridgeViewModel(new LiveMcpOptions(), allowWrites: true)
         {
             ClientUrlText = leceServer.BaseUrl,
             ClientTokenText = leceServer.BearerToken,
@@ -508,6 +508,376 @@ public sealed class Phase4ViewModelsAndE2ETests : IDisposable
 
         liveVm.Disconnect();
         Assert.False(liveVm.IsConnected);
+    }
+
+    // -------------------------------------------------------------------------
+    // 7. Phase 4 Diff + Hardening Regression Tests
+    // -------------------------------------------------------------------------
+
+    [Fact]
+    public void TerrainGraph_ConnectAndDisconnect_MaintainsEdgesHeaderAndPassesDgrValidation()
+    {
+        using var ws = new EditorWorkspace(_workspaceDir, allowWrites: true);
+        using var assets = new AssetService(ws);
+
+        // Initial zone.dgr has Nodes: 2, Edges: 1 (0 -> 1); must NOT report a bogus 0->0 self-loop.
+        GraphDocumentResult initial = assets.Graph.Inspect("zone.dgr");
+        Assert.Empty(initial.Diagnostics);
+        Assert.Equal(2, initial.Nodes.Count);
+        Assert.Single(initial.Edges);
+        Assert.Equal("0", initial.Edges[0].SourceId);
+        Assert.Equal("1", initial.Edges[0].TargetId);
+
+        // Add node 2 and connect 1 -> 2 (targetNodeIndex 2 >= old Edges.Count 1).
+        AssetOperationResult<GraphDocumentResult> added = assets.Graph.Edit(
+            "zone.dgr",
+            new GraphEditRequest("add_node", Label: "boss_room", X: 280.0, Y: 220.0));
+        Assert.True(added.Ok);
+        Assert.Empty(added.Diagnostics ?? []);
+
+        AssetOperationResult<GraphDocumentResult> connected = assets.Graph.Edit(
+            "zone.dgr",
+            new GraphEditRequest("connect_edge", NodeId: "1", TargetNodeId: "2"));
+        Assert.True(connected.Ok);
+        Assert.Empty(connected.Diagnostics ?? []);
+        Assert.Equal(2, connected.Data!.Edges.Count);
+        Assert.Contains(connected.Data.Edges, e => e.SourceId == "0" && e.TargetId == "1");
+        Assert.Contains(connected.Data.Edges, e => e.SourceId == "1" && e.TargetId == "2");
+
+        string diskText = AssetTextEncoding.Decode(File.ReadAllBytes(Path.Combine(_workspaceDir, "zone.dgr")));
+        Assert.Contains("Edges: 2", diskText);
+
+        // Disconnect 0 -> 1: remaining edge 1 -> 2 must be remapped cleanly and pass DGR003/DGR004.
+        AssetOperationResult<GraphDocumentResult> disconnected = assets.Graph.Edit(
+            "zone.dgr",
+            new GraphEditRequest("disconnect_edge", NodeId: "0", TargetNodeId: "1"));
+        Assert.True(disconnected.Ok);
+        Assert.Empty(disconnected.Diagnostics ?? []);
+        Assert.Single(disconnected.Data!.Edges);
+        Assert.Equal("1", disconnected.Data.Edges[0].SourceId);
+        Assert.Equal("2", disconnected.Data.Edges[0].TargetId);
+
+        string afterDisconnectText = AssetTextEncoding.Decode(File.ReadAllBytes(Path.Combine(_workspaceDir, "zone.dgr")));
+        Assert.Contains("Edges: 1", afterDisconnectText);
+    }
+
+    [Fact]
+    public void GraphEdit_DryRun_ReturnsEditedInMemoryGraphWithoutMutatingDisk()
+    {
+        using var ws = new EditorWorkspace(_workspaceDir, allowWrites: true);
+        using var assets = new AssetService(ws);
+
+        // .psg dryRun
+        byte[] psgBefore = File.ReadAllBytes(Path.Combine(_workspaceDir, "tree.psg"));
+        AssetOperationResult<GraphDocumentResult> psgDry = assets.Graph.Edit(
+            "tree.psg",
+            new GraphEditRequest("add_node", NodeId: "999", GroupIndex: 0),
+            dryRun: true);
+        Assert.True(psgDry.Ok);
+        Assert.True(psgDry.DryRun);
+        Assert.Contains(psgDry.Data!.Nodes, n => n.Id == "999");
+        Assert.Equal(psgBefore, File.ReadAllBytes(Path.Combine(_workspaceDir, "tree.psg")));
+
+        // .dgr dryRun
+        byte[] dgrBefore = File.ReadAllBytes(Path.Combine(_workspaceDir, "zone.dgr"));
+        AssetOperationResult<GraphDocumentResult> dgrDry = assets.Graph.Edit(
+            "zone.dgr",
+            new GraphEditRequest("add_node", Label: "dry_room", X: 420.0, Y: 330.0),
+            dryRun: true);
+        Assert.True(dgrDry.Ok);
+        Assert.True(dgrDry.DryRun);
+        Assert.Equal(3, dgrDry.Data!.Nodes.Count);
+        Assert.Contains(dgrDry.Data.Nodes, n => n.Label == "dry_room");
+        Assert.Equal(dgrBefore, File.ReadAllBytes(Path.Combine(_workspaceDir, "zone.dgr")));
+
+        // .mat dryRun
+        byte[] matBefore = File.ReadAllBytes(Path.Combine(_workspaceDir, "sample.mat"));
+        AssetOperationResult<GraphDocumentResult> matDry = assets.Graph.Edit(
+            "sample.mat",
+            new GraphEditRequest("set_node_property", NodeId: "mat:root", PropertyKey: "defaultgraphinstance.parent", PropertyValue: "Art/Shaders/dry.fxgraph"),
+            dryRun: true);
+        Assert.True(matDry.Ok);
+        Assert.True(matDry.DryRun);
+        Assert.Contains(matDry.Data!.Nodes, n => n.Properties.TryGetValue("path", out string? p) && p == "Art/Shaders/dry.fxgraph");
+        Assert.Equal(matBefore, File.ReadAllBytes(Path.Combine(_workspaceDir, "sample.mat")));
+    }
+
+    [Fact]
+    public void GraphEdit_FxGraphTypeRenameUpdatesLinks_AndTerrainRejectsInvalidNumbers()
+    {
+        using var ws = new EditorWorkspace(_workspaceDir, allowWrites: true);
+        using var assets = new AssetService(ws);
+
+        // Reject empty type on .fxgraph
+        Assert.Throws<EditorException>(() => assets.Graph.Edit(
+            "sample.fxgraph",
+            new GraphEditRequest("set_node_property", NodeId: "ConstantFloat4:0", PropertyKey: "type", PropertyValue: "   ")));
+
+        // Rename type on linked .fxgraph node updates incident links with 0 errors
+        AssetOperationResult<GraphDocumentResult> renamed = assets.Graph.Edit(
+            "sample.fxgraph",
+            new GraphEditRequest("set_node_property", NodeId: "ConstantFloat4:0", PropertyKey: "type", PropertyValue: "ConstantFloat3"));
+        Assert.True(renamed.Ok);
+        Assert.DoesNotContain(renamed.Diagnostics ?? [], d => d.Severity == "error");
+        Assert.Contains(renamed.Data!.Nodes, n => n.Id == "ConstantFloat3:0");
+        Assert.Contains(renamed.Data.Edges, e => e.SourceId == "ConstantFloat3:0" && e.TargetId == "AlbedoColor:1");
+
+        // Reject NaN, Infinity, and int overflow in EditTerrainGraph
+        foreach (double bad in new[] { double.NaN, double.PositiveInfinity, 1e15 })
+        {
+            EditorException exAdd = Assert.Throws<EditorException>(() => assets.Graph.Edit(
+                "zone.dgr",
+                new GraphEditRequest("add_node", Label: "bad", X: bad, Y: 0.0)));
+            Assert.Equal(EditorErrorCodes.InvalidArgument, exAdd.ErrorCode);
+
+            EditorException exMove = Assert.Throws<EditorException>(() => assets.Graph.Edit(
+                "zone.dgr",
+                new GraphEditRequest("move_node", NodeId: "0", X: bad, Y: 0.0)));
+            Assert.Equal(EditorErrorCodes.InvalidArgument, exMove.ErrorCode);
+        }
+    }
+
+    [Fact]
+    public async Task ReadOnlyMode_BlocksTransactionLogLiveBridgeAndRollsBackFailedGuiActions()
+    {
+        using var ws = new EditorWorkspace(_workspaceDir, allowWrites: false);
+        using var assets = new AssetService(ws);
+        using var vm = new MainWindowViewModel(assets, new LiveMcpOptions());
+
+        // WorkspaceTransactionLog blocks StageEdit, StageTextEdit, DiscardAll
+        Assert.Equal(EditorErrorCodes.ReadOnlyMode, Assert.Throws<EditorException>(() => assets.TransactionLog.StageEdit("zone.env", [1, 2])).ErrorCode);
+        Assert.Equal(EditorErrorCodes.ReadOnlyMode, Assert.Throws<EditorException>(() => assets.TransactionLog.StageTextEdit("zone.env", "{}")).ErrorCode);
+        Assert.Equal(EditorErrorCodes.ReadOnlyMode, Assert.Throws<EditorException>(() => assets.TransactionLog.DiscardAll()).ErrorCode);
+
+        // LiveBridgeViewModel refuses live mutations in --read-only mode without sending HTTP requests
+        using var leceServer = new MockLoopbackLiveServer("ro-test-token-0123456789abcdef");
+        vm.LiveBridge.ClientUrlText = leceServer.BaseUrl;
+        vm.LiveBridge.ClientTokenText = leceServer.BearerToken;
+        Assert.False(vm.LiveBridge.AllowWrites);
+        Assert.False(vm.LiveBridge.PushMemoryFileCommand.CanExecute(null));
+        Assert.False(vm.LiveBridge.DeleteMemoryFileCommand.CanExecute(null));
+        Assert.False(vm.LiveBridge.HotReloadAllCommand.CanExecute(null));
+
+        await vm.LiveBridge.PushMemoryFileAsync();
+        Assert.Contains(EditorErrorCodes.ReadOnlyMode, vm.LiveBridge.StatusMessage);
+        await vm.LiveBridge.DeleteMemoryFileAsync();
+        Assert.Contains(EditorErrorCodes.ReadOnlyMode, vm.LiveBridge.StatusMessage);
+        await vm.LiveBridge.TriggerHotReloadAsync(scopeAll: true);
+        Assert.Contains(EditorErrorCodes.ReadOnlyMode, vm.LiveBridge.StatusMessage);
+        Assert.Empty(leceServer.Requests);
+
+        // GraphViewModel.CommitNodeMove rolls back coordinates when edit fails in read-only mode
+        vm.GraphEditor.LoadGraphByPath("zone.dgr");
+        GraphNodeViewModel node0 = vm.GraphEditor.Nodes[0];
+        double origX = node0.X;
+        double origY = node0.Y;
+        vm.GraphEditor.DragNodeTo(node0, origX + 300.0, origY + 200.0);
+        vm.GraphEditor.CommitNodeMove(node0);
+        Assert.Equal(origX, vm.GraphEditor.Nodes[0].X);
+        Assert.Equal(origY, vm.GraphEditor.Nodes[0].Y);
+        Assert.Contains("Move node error", vm.GraphEditor.StatusMessage);
+
+        // StructuredAssetInspectorViewModel resets TargetScopeInput when selecting a top-level field
+        vm.StructuredInspector.LoadAssetByPath("sample.mat");
+        StructuredFieldItem nested = vm.StructuredInspector.FilteredFields.First(f => f.Path.Contains('.'));
+        StructuredFieldItem topLevel = vm.StructuredInspector.FilteredFields.First(f => !f.Path.Contains('.'));
+        vm.StructuredInspector.SelectedField = nested;
+        Assert.NotEmpty(vm.StructuredInspector.TargetScopeInput);
+        vm.StructuredInspector.SelectedField = topLevel;
+        Assert.Equal(string.Empty, vm.StructuredInspector.TargetScopeInput);
+
+        // DataTableEditorViewModel.StageSelectedRowEdit catches read-only error cleanly without throwing
+        vm.DataTableEditor.SelectedTable = vm.DataTableEditor.FilteredTables[0];
+        vm.DataTableEditor.SelectedRow = vm.DataTableEditor.FilteredRows[0];
+        vm.DataTableEditor.EditColumnName = "name";
+        vm.DataTableEditor.EditColumnValue = "Blocked";
+        vm.DataTableEditor.StageSelectedRowEdit();
+        Assert.Contains("Stage row edit error", vm.DataTableEditor.StatusMessage);
+    }
+
+    [Fact]
+    public void SqliteStage_RejectsEscapingSidecarSymlink_AndReleasesHandleForAtomicWrite()
+    {
+        using var ws = new EditorWorkspace(_workspaceDir, allowWrites: true);
+        using var assets = new AssetService(ws);
+
+        // StageSqlite(dryRun: false) must not keep a pooled OS handle blocking WriteAtomic
+        AssetOperationResult<SqliteStageResult> applied = assets.Data.StageSqlite(
+            "world.db",
+            "UPDATE items SET name='Vaal Orb' WHERE id=1;",
+            dryRun: false);
+        Assert.True(applied.Ok);
+
+        byte[] dbBytes = File.ReadAllBytes(Path.Combine(_workspaceDir, "world.db"));
+        ws.WriteAtomic("world.db", dbBytes);
+
+        // Hostile symlink at world.db-wal pointing outside workspace must be rejected in both dryRun and apply
+        string outsideDir = Path.Combine(Path.GetTempPath(), "le-editor-outside-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(outsideDir);
+        string outsideTarget = Path.Combine(outsideDir, "secret.txt");
+        File.WriteAllText(outsideTarget, "outside");
+        string walSymlink = Path.Combine(_workspaceDir, "world.db-wal");
+
+        try
+        {
+            bool symlinkCreated = false;
+            try
+            {
+                File.CreateSymbolicLink(walSymlink, outsideTarget);
+                symlinkCreated = true;
+            }
+            catch (IOException)
+            {
+                // Windows without Developer Mode / admin privilege cannot create file symlinks; skip symlink sub-check.
+            }
+            catch (UnauthorizedAccessException)
+            {
+                // Same as above.
+            }
+
+            if (symlinkCreated)
+            {
+                EditorException dryEx = Assert.Throws<EditorException>(() => assets.Data.StageSqlite(
+                    "world.db",
+                    "UPDATE items SET name='X' WHERE id=1;",
+                    dryRun: true));
+                Assert.Equal(EditorErrorCodes.PathOutsideWorkspace, dryEx.ErrorCode);
+
+                EditorException applyEx = Assert.Throws<EditorException>(() => assets.Data.StageSqlite(
+                    "world.db",
+                    "UPDATE items SET name='X' WHERE id=1;",
+                    dryRun: false));
+                Assert.Equal(EditorErrorCodes.PathOutsideWorkspace, applyEx.ErrorCode);
+            }
+        }
+        finally
+        {
+            if (File.Exists(walSymlink))
+            {
+                try { File.Delete(walSymlink); } catch { /* ignore */ }
+            }
+
+            if (Directory.Exists(outsideDir))
+            {
+                try { Directory.Delete(outsideDir, recursive: true); } catch { /* ignore */ }
+            }
+        }
+    }
+
+    [Fact]
+    public async Task LiveBridgeClient_HandlesNonObjectJsonErrorBodies_And401BeforeLargeBody()
+    {
+        using var handler = new StubHttpHandler(req =>
+        {
+            if (req.RequestUri!.AbsolutePath == "/array-err")
+            {
+                return new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.BadRequest)
+                {
+                    Content = new StringContent("[\"bad request\"]", Encoding.UTF8, "application/json"),
+                };
+            }
+
+            if (req.RequestUri.AbsolutePath == "/string-err")
+            {
+                return new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.InternalServerError)
+                {
+                    Content = new StringContent("\"boom\"", Encoding.UTF8, "application/json"),
+                };
+            }
+
+            if (req.RequestUri.AbsolutePath == "/unauth-huge")
+            {
+                return new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.Unauthorized)
+                {
+                    Content = new StringContent(new string('A', LiveBridgeClient.MaxErrorBodyBytes + 1024), Encoding.UTF8, "text/plain"),
+                };
+            }
+
+            return new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            {
+                Content = new StringContent("{}", Encoding.UTF8, "application/json"),
+            };
+        });
+
+        using var http = new HttpClient(handler);
+        var ep = new LiveEndpointConfig(new Uri("http://127.0.0.1:18999"), "tok");
+        using var client = new LiveBridgeClient(ep, null, httpClient: http);
+
+        EditorException exArray = await Assert.ThrowsAsync<EditorException>(() =>
+            client.PutClientJsonAsync("/array-err", new JsonObject { ["virtualPath"] = "a.mat" }));
+        Assert.Equal(LiveErrorCodes.LiveRemoteError, exArray.ErrorCode);
+        Assert.Contains("bad request", exArray.Message);
+
+        EditorException exStr = await Assert.ThrowsAsync<EditorException>(() =>
+            client.PutClientJsonAsync("/string-err", new JsonObject { ["virtualPath"] = "a.mat" }));
+        Assert.Equal(LiveErrorCodes.LiveRemoteError, exStr.ErrorCode);
+        Assert.Contains("boom", exStr.Message);
+
+        EditorException ex401 = await Assert.ThrowsAsync<EditorException>(() =>
+            client.GetClientJsonAsync("/unauth-huge"));
+        Assert.Equal(LiveErrorCodes.LiveUnauthorized, ex401.ErrorCode);
+    }
+
+    [Fact]
+    public async Task LiveBridgeViewModel_ClearsStaleInvalidUrl_AndCapsEventLog()
+    {
+        using var liveVm = new LiveBridgeViewModel(new LiveMcpOptions(), allowWrites: true)
+        {
+            ClientUrlText = "http://example.com:8080",
+        };
+
+        await liveVm.ConnectAsync();
+        Assert.StartsWith("Invalid URL", liveVm.ClientStatus);
+
+        // Clearing URL must transition away from stale "Invalid URL"
+        liveVm.ClientUrlText = string.Empty;
+        await liveVm.ConnectAsync();
+        Assert.Equal("Not Configured", liveVm.ClientStatus);
+    }
+
+    [Fact]
+    public void InputValidation_EditMaterial_WorkspaceStageEmptyBase64_AndLiveCatalogVerb()
+    {
+        using var ws = new EditorWorkspace(_workspaceDir, allowWrites: true);
+        using var assets = new AssetService(ws);
+        var mcp = new McpServer(assets);
+
+        // EditMaterial rejects omitted value & stringValue
+        EditorException matEx = Assert.Throws<EditorException>(() =>
+            assets.ShaderEnv.EditMaterial("sample.mat", "set_graph"));
+        Assert.Equal(EditorErrorCodes.InvalidArgument, matEx.ErrorCode);
+
+        // workspace_stage allows empty base64 "" -> 0-byte file
+        JsonObject emptyBin = CallMcpTool(mcp, "workspace_stage", new JsonObject
+        {
+            ["path"] = "empty.bin",
+            ["base64"] = "",
+        });
+        Assert.True(emptyBin["ok"]!.GetValue<bool>());
+        Assert.Equal(1, emptyBin["data"]!["stagedCount"]!.GetValue<int>());
+
+        // workspace_stage rejects supplying both text and base64
+        JsonObject bothErr = CallMcpTool(mcp, "workspace_stage", new JsonObject
+        {
+            ["path"] = "both.bin",
+            ["text"] = "hi",
+            ["base64"] = "aGk=",
+        }, expectError: true);
+        Assert.Equal(EditorErrorCodes.InvalidArgument, bothErr["errorCode"]!.GetValue<string>());
+
+        // LiveMcpToolCatalog advertises PUT /overlay/memory-file
+        LiveMcpToolDefinition putTool = LiveMcpToolCatalog.All.Single(t => t.Name == "live_client_memory_file_put");
+        Assert.Contains("PUT /overlay/memory-file", putTool.Description);
+    }
+
+    private sealed class StubHttpHandler : HttpMessageHandler
+    {
+        private readonly Func<HttpRequestMessage, HttpResponseMessage> _responder;
+
+        public StubHttpHandler(Func<HttpRequestMessage, HttpResponseMessage> responder) => _responder = responder;
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            => Task.FromResult(_responder(request));
     }
 
     private static JsonObject CallMcp(McpServer server, string method, JsonObject @params)
@@ -587,7 +957,7 @@ public sealed class Phase4ViewModelsAndE2ETests : IDisposable
         File.WriteAllBytes(Path.Combine(dir, "sample.fxgraph"), AssetTextEncoding.EncodeUtf16LeCrlf(fxGraphJson + "\n", includeBom: true));
 
         string dbPath = Path.Combine(dir, "world.db");
-        using var conn = new SqliteConnection($"Data Source={dbPath}");
+        using var conn = new SqliteConnection($"Data Source={dbPath};Pooling=False");
         conn.Open();
         using var cmd = conn.CreateCommand();
         cmd.CommandText = """

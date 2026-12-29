@@ -150,6 +150,38 @@ public sealed class HardeningRegressionTests : IDisposable
         Assert.Equal(7, redoResults.Count(r => !r.Ok && r.ErrorCode == EditorErrorCodes.NotFound));
         Assert.Equal(1, log.UndoCount);
         Assert.Equal(0, log.RedoCount);
+
+        // Concurrent CommitAll + DiscardAll + GetStatus: serialized under MutationSemaphore.
+        log.StageTextEdit("notes2.txt", "version-2\n", "commit-2");
+        using var mixStart = new ManualResetEventSlim(false);
+        Task<bool>[] mixTasks = Enumerable.Range(0, 6)
+            .Select(i => Task.Run(() =>
+            {
+                mixStart.Wait();
+                if (i == 0)
+                {
+                    WorkspaceCommitResult c = log.CommitAll("mix-commit");
+                    return c.TransactionId is not null;
+                }
+
+                if (i == 1)
+                {
+                    IReadOnlyList<string> d = log.DiscardAll();
+                    return d.Count > 0;
+                }
+
+                WorkspaceTransactionStatus st = log.GetStatus();
+                Assert.Equal(st.UndoCount, st.History.Count);
+                Assert.Equal(st.StagedCount, st.StagedPaths.Count);
+                return false;
+            }))
+            .ToArray();
+
+        mixStart.Set();
+        bool[] mixWinners = await Task.WhenAll(mixTasks);
+        // Exactly one of CommitAll or DiscardAll won the staged edit, never both.
+        Assert.Equal(1, mixWinners.Count(w => w));
+        Assert.Equal(0, log.StagedCount);
     }
 
     // 3. Symlink / junction traversal & forbidden metadata target rejection

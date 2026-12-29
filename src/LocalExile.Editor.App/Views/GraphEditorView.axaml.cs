@@ -56,6 +56,11 @@ public sealed partial class GraphEditorView : UserControl
         }
     }
 
+    private void OnViewportPointerCaptureLost(object? sender, PointerCaptureLostEventArgs e)
+    {
+        _isPanning = false;
+    }
+
     private void OnViewportPointerWheelChanged(object? sender, PointerWheelEventArgs e)
     {
         if (Vm is null)
@@ -120,6 +125,21 @@ public sealed partial class GraphEditorView : UserControl
             Vm.CommitNodeMove(node);
         }
 
+        _nodeMoved = false;
         e.Handled = true;
+    }
+
+    private void OnNodePointerCaptureLost(object? sender, PointerCaptureLostEventArgs e)
+    {
+        if (_draggingNode is not null)
+        {
+            if (_nodeMoved && Vm is not null)
+            {
+                Vm.DragNodeTo(_draggingNode, _dragStartNodeX, _dragStartNodeY);
+            }
+
+            _draggingNode = null;
+            _nodeMoved = false;
+        }
     }
 }

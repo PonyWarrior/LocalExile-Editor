@@ -80,23 +80,33 @@ public sealed class WorkspaceTransactionLog
 
     public WorkspaceTransactionStatus GetStatus()
     {
-        IReadOnlyList<string> stagedPaths = GetStagedPaths();
-        int undoCount = UndoCount;
-        int redoCount = RedoCount;
-        return new WorkspaceTransactionStatus(
-            AllowWrites: _workspace.AllowWrites,
-            StagedCount: stagedPaths.Count,
-            StagedPaths: stagedPaths,
-            UndoCount: undoCount,
-            RedoCount: redoCount,
-            CanUndo: undoCount > 0,
-            CanRedo: redoCount > 0,
-            HasStagedChanges: stagedPaths.Count > 0,
-            History: GetHistory());
+        _transactions.MutationSemaphore.Wait();
+        try
+        {
+            IReadOnlyList<string> stagedPaths = GetStagedPaths();
+            int undoCount = UndoCount;
+            int redoCount = RedoCount;
+            IReadOnlyList<TransactionSummary> history = GetHistory();
+            return new WorkspaceTransactionStatus(
+                AllowWrites: _workspace.AllowWrites,
+                StagedCount: stagedPaths.Count,
+                StagedPaths: stagedPaths,
+                UndoCount: undoCount,
+                RedoCount: redoCount,
+                CanUndo: undoCount > 0,
+                CanRedo: redoCount > 0,
+                HasStagedChanges: stagedPaths.Count > 0,
+                History: history);
+        }
+        finally
+        {
+            _transactions.MutationSemaphore.Release();
+        }
     }
 
     public void StageEdit(string virtualPath, byte[] newBytes, string description = "staged_edit")
     {
+        _workspace.EnsureWritesAllowed();
         ArgumentNullException.ThrowIfNull(newBytes);
         string canonical = _workspace.NormalizeVirtualPath(virtualPath);
         byte[] copy = new byte[newBytes.Length];
@@ -110,6 +120,7 @@ public sealed class WorkspaceTransactionLog
 
     public void StageTextEdit(string virtualPath, string newText, string description = "staged_edit")
     {
+        _workspace.EnsureWritesAllowed();
         ArgumentNullException.ThrowIfNull(newText);
         string canonical = _workspace.NormalizeVirtualPath(virtualPath);
         byte[] bytes = AssetTextEncoding.EncodeForPath(canonical, newText);
@@ -317,11 +328,21 @@ public sealed class WorkspaceTransactionLog
     /// <summary>Discards all uncommitted staged edits without touching files on disk.</summary>
     public IReadOnlyList<string> DiscardAll()
     {
-        lock (_gate)
+        _workspace.EnsureWritesAllowed();
+
+        _transactions.MutationSemaphore.Wait();
+        try
         {
-            var paths = _staged.Keys.OrderBy(static k => k, StringComparer.OrdinalIgnoreCase).ToList();
-            _staged.Clear();
-            return paths;
+            lock (_gate)
+            {
+                var paths = _staged.Keys.OrderBy(static k => k, StringComparer.OrdinalIgnoreCase).ToList();
+                _staged.Clear();
+                return paths;
+            }
+        }
+        finally
+        {
+            _transactions.MutationSemaphore.Release();
         }
     }
 

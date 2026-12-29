@@ -308,10 +308,30 @@ public sealed class DataTableEditorViewModel : ViewModelBase
         string sql = $"UPDATE {tableQuoted} SET {colQuoted} = '{escapedVal}' WHERE {pkQuoted} = {pkLiteral};";
         StagedSqlText = sql;
 
-        string migrationPath = $"migrations/staged_{SelectedTable.Name}.sql";
-        _assets.TransactionLog.StageTextEdit(migrationPath, sql + "\n", $"stage_sql:{SelectedTable.Name}.{EditColumnName.Trim()}");
-        _onTransactionChanged();
-        StatusMessage = $"Staged SQL update into '{migrationPath}' (ready to dry-run or commit).";
+        try
+        {
+            string safeTableSlug = SanitizeFileNameSlug(SelectedTable.Name);
+            string migrationPath = $"migrations/staged_{safeTableSlug}.sql";
+            _assets.TransactionLog.StageTextEdit(migrationPath, sql + "\n", $"stage_sql:{SelectedTable.Name}.{EditColumnName.Trim()}");
+            _onTransactionChanged();
+            StatusMessage = $"Staged SQL update into '{migrationPath}' (ready to dry-run or commit).";
+        }
+        catch (Exception ex)
+        {
+            StatusMessage = $"Stage row edit error: {ex.Message}";
+        }
+    }
+
+    private static string SanitizeFileNameSlug(string raw)
+    {
+        var sb = new StringBuilder(raw.Length);
+        foreach (char ch in raw)
+        {
+            sb.Append(char.IsLetterOrDigit(ch) || ch is '_' or '-' ? ch : '_');
+        }
+
+        string result = sb.ToString().Trim('_');
+        return string.IsNullOrEmpty(result) ? "table" : result;
     }
 
     public void ExecuteStageSql(bool dryRun)

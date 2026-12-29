@@ -611,12 +611,17 @@ public sealed class McpServer
         string? base64 = GetString(args, "base64");
         string desc = GetString(args, "description") ?? "staged_edit";
 
-        if (!string.IsNullOrEmpty(base64))
+        if (base64 is not null && text is not null)
+        {
+            throw new EditorException(EditorErrorCodes.InvalidArgument, "workspace_stage accepts either 'text' or 'base64', not both.");
+        }
+
+        if (base64 is not null)
         {
             byte[] raw;
             try
             {
-                raw = Convert.FromBase64String(base64);
+                raw = base64.Length == 0 ? Array.Empty<byte>() : Convert.FromBase64String(base64);
             }
             catch (FormatException ex)
             {

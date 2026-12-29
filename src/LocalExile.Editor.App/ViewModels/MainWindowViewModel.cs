@@ -115,7 +115,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
         DataTableEditor = new DataTableEditorViewModel(_assets, RefreshTransactionState);
         GraphEditor = new GraphViewModel(_assets, RefreshTransactionState);
         StructuredInspector = new StructuredAssetInspectorViewModel(_assets, RefreshTransactionState);
-        LiveBridge = new LiveBridgeViewModel(_liveOptions);
+        LiveBridge = new LiveBridgeViewModel(_liveOptions, allowWrites: _assets.Workspace.AllowWrites);
 
         SelectSectionCommand = new RelayCommand(p =>
         {
@@ -1146,11 +1146,18 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
 
     public void ExecuteDiscardStaged()
     {
-        IReadOnlyList<string> discarded = _assets.TransactionLog.DiscardAll();
-        RefreshTransactionState();
-        StatusMessage = discarded.Count > 0
-            ? $"Discarded {discarded.Count} staged edit(s)."
-            : "No staged edits to discard.";
+        try
+        {
+            IReadOnlyList<string> discarded = _assets.TransactionLog.DiscardAll();
+            RefreshTransactionState();
+            StatusMessage = discarded.Count > 0
+                ? $"Discarded {discarded.Count} staged edit(s)."
+                : "No staged edits to discard.";
+        }
+        catch (Exception ex)
+        {
+            StatusMessage = $"Discard error: {ex.Message}";
+        }
     }
 
     public void RefreshExternalTools()
@@ -1318,6 +1325,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
 
     public void Dispose()
     {
+        LiveBridge.Dispose();
         if (_ownsAssetService)
         {
             _assets.Dispose();

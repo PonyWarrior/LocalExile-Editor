@@ -120,15 +120,11 @@ public sealed class LiveBridgeClient : IDisposable
         timeoutCts.CancelAfter(_requestTimeoutMs);
 
         HttpResponseMessage resp;
-        string body;
         try
         {
             resp = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, timeoutCts.Token).ConfigureAwait(false);
             using (resp)
             {
-                body = await ReadBoundedStringAsync(resp.Content, MaxResponseBytes, timeoutCts.Token).ConfigureAwait(false);
-                JsonNode? parsed = TryParseJson(body);
-
                 if (resp.StatusCode == HttpStatusCode.Unauthorized)
                 {
                     throw new EditorException(
@@ -138,12 +134,20 @@ public sealed class LiveBridgeClient : IDisposable
 
                 if (!resp.IsSuccessStatusCode)
                 {
-                    string detail = parsed?["error"]?.ToString() ?? body;
+                    string errBody = await ReadBoundedStringAsync(resp.Content, MaxErrorBodyBytes, timeoutCts.Token).ConfigureAwait(false);
+                    JsonNode? errParsed = TryParseJson(errBody);
+                    string detail = errParsed is JsonObject errObj
+                        && errObj.TryGetPropertyValue("error", out JsonNode? errNode)
+                        && errNode is not null
+                        ? errNode.ToString()
+                        : errBody;
                     throw new EditorException(
                         LiveErrorCodes.LiveRemoteError,
                         $"Live endpoint {method} {relativePath} returned {(int)resp.StatusCode}: {detail}");
                 }
 
+                string body = await ReadBoundedStringAsync(resp.Content, MaxResponseBytes, timeoutCts.Token).ConfigureAwait(false);
+                JsonNode? parsed = TryParseJson(body);
                 return parsed ?? JsonValue.Create(body);
             }
         }

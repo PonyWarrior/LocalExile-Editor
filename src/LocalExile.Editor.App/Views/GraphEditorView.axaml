@@ -34,8 +34,9 @@
             PointerPressed="OnViewportPointerPressed"
             PointerMoved="OnViewportPointerMoved"
             PointerReleased="OnViewportPointerReleased"
+            PointerCaptureLost="OnViewportPointerCaptureLost"
             PointerWheelChanged="OnViewportPointerWheelChanged">
-      <Canvas x:Name="GraphCanvas" Width="4000" Height="4000" Background="Transparent">
+      <Canvas x:Name="GraphCanvas" Width="4000" Height="4000" Background="Transparent" RenderTransformOrigin="0,0">
         <Canvas.RenderTransform>
           <TransformGroup>
             <ScaleTransform ScaleX="{Binding Zoom}" ScaleY="{Binding Zoom}" />
@@ -78,7 +79,8 @@
                       BorderThickness="1.5"
                       PointerPressed="OnNodePointerPressed"
                       PointerMoved="OnNodePointerMoved"
-                      PointerReleased="OnNodePointerReleased">
+                      PointerReleased="OnNodePointerReleased"
+                      PointerCaptureLost="OnNodePointerCaptureLost">
                 <StackPanel Spacing="2">
                   <TextBlock Text="{Binding Label}" FontWeight="SemiBold" FontSize="12" Foreground="#F0F6FC" TextTrimming="CharacterEllipsis" />
                   <TextBlock Text="{Binding Kind}" FontSize="10" Foreground="#8B949E" />

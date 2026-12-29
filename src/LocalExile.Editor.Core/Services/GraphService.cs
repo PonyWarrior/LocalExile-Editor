@@ -177,7 +177,7 @@ public sealed class GraphService
             .ToList();
 
         var nodes = new List<GraphNodeDto>(doc.Nodes.Count);
-        var edges = new List<GraphEdgeDto>();
+        var edges = new List<GraphEdgeDto>(doc.Edges.Count);
 
         for (int i = 0; i < doc.Nodes.Count; i++)
         {
@@ -194,11 +194,16 @@ public sealed class GraphService
             };
 
             nodes.Add(new GraphNodeDto(id, tag, ext.TrimStart('.'), n.X * 140.0, n.Y * 110.0, props));
+        }
 
-            foreach (int target in n.EdgeTargets)
+        for (int eIdx = 0; eIdx < doc.Edges.Count; eIdx++)
+        {
+            TerrainGraphEdge edge = doc.Edges[eIdx];
+            if (edge.Tokens.Count >= 2 && edge.Tokens[0].IsInt && edge.Tokens[1].IsInt)
             {
-                string targetId = target.ToString(CultureInfo.InvariantCulture);
-                edges.Add(new GraphEdgeDto($"{id}->{targetId}", id, targetId));
+                string srcId = edge.Tokens[0].AsInt().ToString(CultureInfo.InvariantCulture);
+                string dstId = edge.Tokens[1].AsInt().ToString(CultureInfo.InvariantCulture);
+                edges.Add(new GraphEdgeDto($"{srcId}->{dstId}", srcId, dstId));
             }
         }
 
@@ -250,8 +255,10 @@ public sealed class GraphService
     }
 
     private GraphDocumentResult InspectMaterialGraph(string canonical)
+        => BuildMaterialGraphDocumentResult(canonical, _shaderEnv.InspectMaterial(canonical));
+
+    private static GraphDocumentResult BuildMaterialGraphDocumentResult(string canonical, MaterialInspectResult mat)
     {
-        MaterialInspectResult mat = _shaderEnv.InspectMaterial(canonical);
         var nodes = new List<GraphNodeDto>();
         var edges = new List<GraphEdgeDto>();
 
@@ -315,7 +322,7 @@ public sealed class GraphService
                 $"Unsupported .psg graph action '{req.Action}'. Expected: move_node, add_node, remove_node, connect_edge, disconnect_edge."),
         };
 
-        return WrapGraphResult(canonical, op, dryRun);
+        return WrapGraphResult(canonical, op, dryRun, data => BuildPsgGraphDocumentResult(canonical, data));
     }
 
     private AssetOperationResult<PsgInspectResult> MovePsgNode(string canonical, GraphEditRequest req, bool dryRun)
@@ -385,12 +392,12 @@ public sealed class GraphService
             "move_node" => new TerrainEditRequest(
                 "move_node",
                 NodeIndex: ParseIntId(req.NodeId, "nodeId"),
-                X: (int)Math.Round(RequireFinite(req.X, "x") / 140.0),
-                Y: (int)Math.Round(RequireFinite(req.Y, "y") / 110.0)),
+                X: ScaleCoordinateToInt(req.X, 140.0, "x", required: true),
+                Y: ScaleCoordinateToInt(req.Y, 110.0, "y", required: true)),
             "add_node" => new TerrainEditRequest(
                 "add_node",
-                X: req.X.HasValue ? (int)Math.Round(req.X.Value / 140.0) : 0,
-                Y: req.Y.HasValue ? (int)Math.Round(req.Y.Value / 110.0) : 0,
+                X: ScaleCoordinateToInt(req.X, 140.0, "x", required: false),
+                Y: ScaleCoordinateToInt(req.Y, 110.0, "y", required: false),
                 Tag: req.Label ?? req.PropertyValue ?? "room"),
             "connect_edge" => new TerrainEditRequest(
                 "connect_nodes",
@@ -410,7 +417,7 @@ public sealed class GraphService
         };
 
         AssetOperationResult<TerrainInspectResult> op = _terrain.Edit(canonical, terrainReq, dryRun);
-        return WrapGraphResult(canonical, op, dryRun);
+        return WrapGraphResult(canonical, op, dryRun, data => BuildTerrainGraphDocumentResult(canonical, data));
     }
 
     private AssetOperationResult<GraphDocumentResult> EditFxGraph(string canonical, GraphEditRequest req, string action, bool dryRun)
@@ -498,12 +505,52 @@ public sealed class GraphService
                 int idx = FindFxNodeIndex(nodes, req.NodeId);
                 string key = (req.PropertyKey ?? string.Empty).Trim().ToLowerInvariant();
                 string val = req.PropertyValue ?? throw new EditorException(EditorErrorCodes.InvalidArgument, "'propertyValue' is required.");
-                nodes[idx] = key switch
+                if (string.IsNullOrWhiteSpace(val))
                 {
-                    "stage" => nodes[idx] with { Stage = val },
-                    "type" => nodes[idx] with { Type = val },
-                    _ => throw new EditorException(EditorErrorCodes.InvalidArgument, $"Unsupported .fxgraph node property '{req.PropertyKey}'. Expected: stage, type."),
-                };
+                    throw new EditorException(EditorErrorCodes.InvalidArgument, "'propertyValue' must not be empty or whitespace.");
+                }
+
+                string trimmedVal = val.Trim();
+                FxGraphNode oldNode = nodes[idx];
+                switch (key)
+                {
+                    case "stage":
+                        nodes[idx] = oldNode with { Stage = trimmedVal };
+                        break;
+
+                    case "type":
+                        nodes[idx] = oldNode with { Type = trimmedVal };
+                        for (int li = 0; li < links.Count; li++)
+                        {
+                            FxGraphLink l = links[li];
+                            FxGraphEndpoint src = l.Src;
+                            FxGraphEndpoint dst = l.Dst;
+                            bool changed = false;
+
+                            if (string.Equals(src.Type, oldNode.Type, StringComparison.OrdinalIgnoreCase) && src.Index == oldNode.Index)
+                            {
+                                src = src with { Type = trimmedVal };
+                                changed = true;
+                            }
+
+                            if (string.Equals(dst.Type, oldNode.Type, StringComparison.OrdinalIgnoreCase) && dst.Index == oldNode.Index)
+                            {
+                                dst = dst with { Type = trimmedVal };
+                                changed = true;
+                            }
+
+                            if (changed)
+                            {
+                                links[li] = l with { Src = src, Dst = dst };
+                            }
+                        }
+
+                        break;
+
+                    default:
+                        throw new EditorException(EditorErrorCodes.InvalidArgument, $"Unsupported .fxgraph node property '{req.PropertyKey}'. Expected: stage, type.");
+                }
+
                 break;
             }
 
@@ -543,13 +590,14 @@ public sealed class GraphService
             stringValue: req.PropertyValue,
             dryRun: dryRun);
 
-        return WrapGraphResult(canonical, op, dryRun);
+        return WrapGraphResult(canonical, op, dryRun, data => BuildMaterialGraphDocumentResult(canonical, data));
     }
 
     private AssetOperationResult<GraphDocumentResult> WrapGraphResult<T>(
         string canonical,
         AssetOperationResult<T> op,
-        bool dryRun)
+        bool dryRun,
+        Func<T, GraphDocumentResult> buildPreview)
     {
         if (!op.Ok)
         {
@@ -561,7 +609,9 @@ public sealed class GraphService
                 diff: op.Diff);
         }
 
-        GraphDocumentResult graph = Inspect(canonical);
+        GraphDocumentResult graph = dryRun && op.Data is not null
+            ? buildPreview(op.Data)
+            : Inspect(canonical);
         return AssetOperationResult<GraphDocumentResult>.Success(
             graph,
             transactionId: op.TransactionId,
@@ -569,6 +619,88 @@ public sealed class GraphService
             mutated: op.Mutated,
             diff: op.Diff,
             diagnostics: op.Diagnostics);
+    }
+
+    private static GraphDocumentResult BuildPsgGraphDocumentResult(string canonical, PsgInspectResult psg)
+    {
+        var nodes = new List<GraphNodeDto>();
+        var edges = new List<GraphEdgeDto>();
+        var rootSet = psg.Roots.ToHashSet();
+
+        foreach (PsgGroupView g in psg.Groups)
+        {
+            foreach (PassiveSkillGraphNode n in g.Nodes)
+            {
+                (double nx, double ny) = ComputePsgNodePosition(psg.Orbits, g.X, g.Y, n);
+                string id = n.Id.ToString(CultureInfo.InvariantCulture);
+                bool isRoot = rootSet.Contains(n.Id);
+                var props = new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    ["nodeId"] = id,
+                    ["groupIndex"] = g.Index.ToString(CultureInfo.InvariantCulture),
+                    ["orbit"] = n.Orbit.ToString(CultureInfo.InvariantCulture),
+                    ["orbitIndex"] = n.OrbitIndex.ToString(CultureInfo.InvariantCulture),
+                    ["groupX"] = g.X.ToString("0.##", CultureInfo.InvariantCulture),
+                    ["groupY"] = g.Y.ToString("0.##", CultureInfo.InvariantCulture),
+                    ["isRoot"] = isRoot ? "true" : "false",
+                };
+
+                nodes.Add(new GraphNodeDto(
+                    id,
+                    isRoot ? $"Root #{id}" : $"Node #{id}",
+                    isRoot ? "psg_root" : "psg_node",
+                    nx,
+                    ny,
+                    props));
+
+                foreach (uint target in n.Connections)
+                {
+                    string targetId = target.ToString(CultureInfo.InvariantCulture);
+                    edges.Add(new GraphEdgeDto($"{id}->{targetId}", id, targetId));
+                }
+            }
+        }
+
+        return new GraphDocumentResult(canonical, psg.Source, "psg", nodes, edges, psg.Diagnostics);
+    }
+
+    private static GraphDocumentResult BuildTerrainGraphDocumentResult(string canonical, TerrainInspectResult terrain)
+    {
+        if (terrain.Model is not TerrainGraphModelView model)
+        {
+            return new GraphDocumentResult(canonical, terrain.Source, terrain.Format, [], [], terrain.Diagnostics);
+        }
+
+        var nodes = new List<GraphNodeDto>(model.Nodes.Count);
+        foreach (TerrainGraphNodeView n in model.Nodes)
+        {
+            string id = n.Index.ToString(CultureInfo.InvariantCulture);
+            string tag = string.IsNullOrWhiteSpace(n.Tag) ? $"Room {n.Index}" : n.Tag;
+            var props = new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["nodeIndex"] = id,
+                ["tag"] = n.Tag ?? string.Empty,
+                ["x"] = n.X.ToString(CultureInfo.InvariantCulture),
+                ["y"] = n.Y.ToString(CultureInfo.InvariantCulture),
+                ["edgeCount"] = n.EdgeTargets.Count.ToString(CultureInfo.InvariantCulture),
+            };
+
+            nodes.Add(new GraphNodeDto(id, tag, terrain.Format, n.X * 140.0, n.Y * 110.0, props));
+        }
+
+        var edges = new List<GraphEdgeDto>(model.Edges.Count);
+        foreach (string edgeLine in model.Edges)
+        {
+            List<TerrainToken> tokens = TerrainTextTokenizer.TokenizeLine(edgeLine);
+            if (tokens.Count >= 2 && tokens[0].IsInt && tokens[1].IsInt)
+            {
+                string srcId = tokens[0].AsInt().ToString(CultureInfo.InvariantCulture);
+                string dstId = tokens[1].AsInt().ToString(CultureInfo.InvariantCulture);
+                edges.Add(new GraphEdgeDto($"{srcId}->{dstId}", srcId, dstId));
+            }
+        }
+
+        return new GraphDocumentResult(canonical, terrain.Source, terrain.Format, nodes, edges, terrain.Diagnostics);
     }
 
     private static GraphDocumentResult BuildFxGraphDocumentResult(
@@ -639,17 +771,20 @@ public sealed class GraphService
         => $"{node.Type}:{node.Index.ToString(CultureInfo.InvariantCulture)}";
 
     private static (double X, double Y) ComputePsgNodePosition(PassiveSkillGraphDocument doc, PassiveSkillGraphGroup group, PassiveSkillGraphNode node)
+        => ComputePsgNodePosition(doc.Orbits, group.X, group.Y, node);
+
+    private static (double X, double Y) ComputePsgNodePosition(IReadOnlyList<byte> orbits, float groupX, float groupY, PassiveSkillGraphNode node)
     {
         int orbit = (int)node.Orbit;
         double radius = orbit >= 0 && orbit < PsgOrbitRadii.Length ? PsgOrbitRadii[orbit] : orbit * 56.0;
         if (radius <= 0.01)
         {
-            return (group.X, group.Y);
+            return (groupX, groupY);
         }
 
-        int slots = orbit < doc.Orbits.Count && doc.Orbits[orbit] > 0 ? doc.Orbits[orbit] : 12;
+        int slots = orbit < orbits.Count && orbits[orbit] > 0 ? orbits[orbit] : 12;
         double angle = (2.0 * Math.PI * (node.OrbitIndex % (uint)slots)) / slots - Math.PI / 2.0;
-        return (Math.Round(group.X + radius * Math.Cos(angle), 2), Math.Round(group.Y + radius * Math.Sin(angle), 2));
+        return (Math.Round(groupX + radius * Math.Cos(angle), 2), Math.Round(groupY + radius * Math.Sin(angle), 2));
     }
 
     private static IReadOnlyList<EditorDiagnostic> BuildFxGraphDiags(FxGraphValidationResult val, string canonical)
@@ -696,6 +831,32 @@ public sealed class GraphService
         }
 
         return value.Value;
+    }
+
+    private static int ScaleCoordinateToInt(double? value, double divisor, string name, bool required)
+    {
+        if (!value.HasValue)
+        {
+            if (required)
+            {
+                throw new EditorException(EditorErrorCodes.InvalidArgument, $"Parameter '{name}' must be a finite number.");
+            }
+
+            return 0;
+        }
+
+        if (!double.IsFinite(value.Value))
+        {
+            throw new EditorException(EditorErrorCodes.InvalidArgument, $"Parameter '{name}' must be a finite number.");
+        }
+
+        double scaled = Math.Round(value.Value / divisor);
+        if (!double.IsFinite(scaled) || scaled < int.MinValue || scaled > int.MaxValue)
+        {
+            throw new EditorException(EditorErrorCodes.InvalidArgument, $"Parameter '{name}' is out of 32-bit integer range.");
+        }
+
+        return (int)scaled;
     }
 
     private static JsonElement? TryParseJsonLiteral(string? raw)

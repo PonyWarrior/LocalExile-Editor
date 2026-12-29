@@ -96,6 +96,7 @@ public sealed class StructuredAssetInspectorViewModel : ViewModelBase
                 }
                 else
                 {
+                    TargetScopeInput = string.Empty;
                     EditKeyInput = value.Path;
                 }
 
