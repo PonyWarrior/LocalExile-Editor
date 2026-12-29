@@ -33,6 +33,41 @@ public sealed record ObjEditRequest(
     string? ScriptSource = null,
     string? ParentPath = null);
 
+public sealed record ObjInheritanceStep(
+    string VirtualPath,
+    bool Loaded,
+    IReadOnlyList<string> DirectExtends);
+
+public sealed record ObjInheritanceChainResult(
+    string VirtualPath,
+    IReadOnlyList<ObjInheritanceStep> Chain,
+    bool CycleDetected,
+    IReadOnlyList<string> MissingParents,
+    ObjInspectResult EffectiveDocument,
+    IReadOnlyList<EditorDiagnostic> Diagnostics);
+
+public sealed record GealScriptView(
+    string Section,
+    string Key,
+    int StatementCount,
+    int TokenCount,
+    IReadOnlyList<string> StatementKinds,
+    string FormattedSource,
+    IReadOnlyList<EditorDiagnostic> Diagnostics);
+
+public sealed record GealInspectResult(
+    string? VirtualPath,
+    int ScriptCount,
+    IReadOnlyList<GealScriptView> Scripts,
+    IReadOnlyList<EditorDiagnostic> Diagnostics);
+
+public sealed record GealValidateResult(
+    string? VirtualPath,
+    bool Valid,
+    int ScriptCount,
+    string? FormattedSource,
+    IReadOnlyList<EditorDiagnostic> Diagnostics);
+
 public sealed class ObjFileService
 {
     private readonly DocumentSession _session;
@@ -88,6 +123,192 @@ public sealed class ObjFileService
             ToDtos(effective.Entries),
             resolveInheritance,
             diags);
+    }
+
+    public ObjInheritanceChainResult ResolveInheritanceChain(string virtualPath)
+    {
+        string canonical = _session.Workspace.NormalizeVirtualPath(virtualPath);
+        _ = _session.Workspace.ReadBytes(canonical, out _);
+
+        var chain = new List<ObjInheritanceStep>();
+        var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var missing = new List<string>();
+        bool cycleDetected = false;
+
+        void Walk(string path, HashSet<string> visiting)
+        {
+            string norm = path.Replace('\\', '/').TrimStart('/');
+            if (!visiting.Add(norm))
+            {
+                cycleDetected = true;
+                return;
+            }
+
+            if (!visited.Add(norm))
+            {
+                visiting.Remove(norm);
+                return;
+            }
+
+            ObjFileDocument? doc = TryLoadObj(norm);
+            if (doc is null)
+            {
+                missing.Add(norm);
+                chain.Add(new ObjInheritanceStep(norm, Loaded: false, []));
+                visiting.Remove(norm);
+                return;
+            }
+
+            foreach (string parent in doc.Extends)
+            {
+                string parentPath = ResolveParentPath(norm, parent);
+                Walk(parentPath, visiting);
+            }
+
+            chain.Add(new ObjInheritanceStep(norm, Loaded: true, doc.Extends));
+            visiting.Remove(norm);
+        }
+
+        Walk(canonical, new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+
+        ObjInspectResult effective = Inspect(canonical, resolveInheritance: true);
+        if (effective.Diagnostics.Any(static d => d.Code == "OBJ002"))
+        {
+            cycleDetected = true;
+        }
+
+        return new ObjInheritanceChainResult(
+            canonical,
+            chain,
+            cycleDetected,
+            missing,
+            effective,
+            effective.Diagnostics);
+    }
+
+    public GealInspectResult InspectGeal(string? virtualPath = null, string? scriptSource = null)
+    {
+        if (string.IsNullOrWhiteSpace(virtualPath) && scriptSource is null)
+        {
+            throw new EditorException(EditorErrorCodes.InvalidArgument, "Either 'path' or 'scriptSource' is required.");
+        }
+
+        if (scriptSource is not null)
+        {
+            GealScriptView single = ParseAndAnalyzeGealScript("inline", "script", scriptSource, virtualPath ?? "<inline>");
+            return new GealInspectResult(virtualPath, 1, [single], single.Diagnostics);
+        }
+
+        string canonical = _session.Workspace.NormalizeVirtualPath(virtualPath!);
+        byte[] bytes = _session.Workspace.ReadBytes(canonical, out _);
+        string ext = Path.GetExtension(canonical).ToLowerInvariant();
+
+        if (ext == ".geal")
+        {
+            string text = AssetTextEncoding.NormalizeToLf(AssetTextEncoding.Decode(bytes));
+            GealScriptView single = ParseAndAnalyzeGealScript("root", Path.GetFileNameWithoutExtension(canonical), text, canonical);
+            return new GealInspectResult(canonical, 1, [single], single.Diagnostics);
+        }
+
+        ObjFileDocument doc = ObjFileCodec.Instance.Parse(bytes, canonical);
+        var scripts = new List<GealScriptView>();
+        var allDiags = new List<EditorDiagnostic>();
+        CollectObjScripts(doc.Entries, "root", canonical, scripts, allDiags);
+        return new GealInspectResult(canonical, scripts.Count, scripts, allDiags);
+    }
+
+    public GealValidateResult ValidateGeal(string? virtualPath = null, string? scriptSource = null)
+    {
+        GealInspectResult inspected = InspectGeal(virtualPath, scriptSource);
+        bool valid = !inspected.Diagnostics.Any(static d => d.Severity == "error");
+        string? formatted = inspected.Scripts.Count == 1
+            ? inspected.Scripts[0].FormattedSource
+            : inspected.Scripts.Count > 1
+                ? string.Join("\n\n", inspected.Scripts.Select(s => $"// {s.Section}.{s.Key}\n{s.FormattedSource}"))
+                : null;
+        return new GealValidateResult(inspected.VirtualPath, valid, inspected.ScriptCount, formatted, inspected.Diagnostics);
+    }
+
+    private ObjFileDocument? TryLoadObj(string path)
+    {
+        try
+        {
+            if (_session.Workspace.TryReadBytes(path, out byte[] raw, out _))
+            {
+                return ObjFileCodec.Instance.Parse(raw, path);
+            }
+        }
+        catch
+        {
+            return null;
+        }
+
+        return null;
+    }
+
+    private static string ResolveParentPath(string childPath, string parentRef)
+    {
+        string normalized = parentRef.Replace('\\', '/').Trim().TrimStart('/');
+        if (!Path.HasExtension(normalized))
+        {
+            string childExt = Path.GetExtension(childPath);
+            if (!string.IsNullOrEmpty(childExt))
+            {
+                normalized += childExt;
+            }
+        }
+
+        return normalized;
+    }
+
+    private static GealScriptView ParseAndAnalyzeGealScript(string section, string key, string source, string assetPath)
+    {
+        var diags = new List<EditorDiagnostic>();
+        try
+        {
+            IReadOnlyList<GealToken> tokens = GealAstCodec.Tokenize(source);
+            GealScript script = GealAstCodec.Parse(source);
+            diags.AddRange(GealAstCodec.Validate(script, assetPath).Select(d => EditorDiagnostic.FromAssetDiagnostic(d, assetPath)));
+            string formatted = GealAstCodec.Format(script).TrimEnd();
+            IReadOnlyList<string> kinds = script.Statements.Select(static s => s.GetType().Name).ToList();
+            return new GealScriptView(section, key, script.Statements.Count, tokens.Count, kinds, formatted, diags);
+        }
+        catch (InvalidDataException ex)
+        {
+            diags.Add(new EditorDiagnostic("GEAL000", "error", assetPath, $"{section}.{key}", ex.Message));
+            return new GealScriptView(section, key, 0, 0, [], source.TrimEnd(), diags);
+        }
+    }
+
+    private static void CollectObjScripts(
+        IReadOnlyList<ObjEntry> entries,
+        string section,
+        string assetPath,
+        List<GealScriptView> scripts,
+        List<EditorDiagnostic> allDiags)
+    {
+        foreach (ObjEntry entry in entries)
+        {
+            switch (entry)
+            {
+                case ObjSectionEntry sec:
+                    CollectObjScripts(sec.Entries, sec.Name, assetPath, scripts, allDiags);
+                    break;
+
+                case ObjScriptEntry sc:
+                {
+                    string formatted = GealAstCodec.Format(sc.Script).TrimEnd();
+                    IReadOnlyList<GealToken> tokens = GealAstCodec.Tokenize(formatted);
+                    var scriptDiags = GealAstCodec.Validate(sc.Script, assetPath)
+                        .Select(d => EditorDiagnostic.FromAssetDiagnostic(d, assetPath))
+                        .ToList();
+                    allDiags.AddRange(scriptDiags);
+                    IReadOnlyList<string> kinds = sc.Script.Statements.Select(static s => s.GetType().Name).ToList();
+                    scripts.Add(new GealScriptView(section, sc.Key, sc.Script.Statements.Count, tokens.Count, kinds, formatted, scriptDiags));
+                    break;
+                }
+            }
+        }
     }
 
     public AssetOperationResult<ObjInspectResult> Edit(string virtualPath, ObjEditRequest req, bool dryRun = false)

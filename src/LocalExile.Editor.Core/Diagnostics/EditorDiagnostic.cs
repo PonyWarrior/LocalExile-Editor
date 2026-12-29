@@ -62,6 +62,11 @@ public sealed record SemanticDiff(
     string Summary,
     IReadOnlyList<SemanticDiffEntry> Changes);
 
+public interface IAssetOperationResult
+{
+    bool Ok { get; }
+}
+
 public sealed record AssetOperationResult<T>(
     bool Ok,
     T? Data = default,
@@ -71,7 +76,7 @@ public sealed record AssetOperationResult<T>(
     bool DryRun = false,
     IReadOnlyList<string>? Mutated = null,
     SemanticDiff? Diff = null,
-    IReadOnlyList<EditorDiagnostic>? Diagnostics = null)
+    IReadOnlyList<EditorDiagnostic>? Diagnostics = null) : IAssetOperationResult
 {
     [JsonIgnore]
     public bool HasErrors => Diagnostics is not null && Diagnostics.Any(static d => d.Severity == "error");

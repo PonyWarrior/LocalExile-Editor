@@ -40,6 +40,15 @@ public sealed record PsgEditRequest(
     uint? BackgroundOverride = null,
     byte? JewelPositionReference = null);
 
+public sealed record PsgValidateResult(
+    string VirtualPath,
+    bool Valid,
+    int GroupCount,
+    int NodeCount,
+    int EdgeCount,
+    int RootCount,
+    IReadOnlyList<EditorDiagnostic> Diagnostics);
+
 public sealed class PsgService
 {
     private readonly DocumentSession _session;
@@ -98,6 +107,189 @@ public sealed class PsgService
             groups,
             adj,
             diags);
+    }
+
+    public PsgValidateResult Validate(string virtualPath)
+    {
+        string canonical = _session.Workspace.NormalizeVirtualPath(virtualPath);
+        byte[] bytes = _session.Workspace.ReadBytes(canonical, out _);
+        PassiveSkillGraphDocument doc = PassiveSkillGraphCodec.Instance.Parse(bytes, canonical);
+        IReadOnlyList<EditorDiagnostic> diags = ValidateWithEdgeIntegrity(doc, canonical);
+        int nodeCount = doc.Groups.Sum(static g => g.Nodes.Count);
+        int edgeCount = doc.Groups.Sum(static g => g.Nodes.Sum(static n => n.Connections.Count));
+
+        return new PsgValidateResult(
+            canonical,
+            Valid: !diags.Any(static d => d.Severity == "error"),
+            doc.Groups.Count,
+            nodeCount,
+            edgeCount,
+            doc.Roots.Count,
+            diags);
+    }
+
+    public AssetOperationResult<PsgInspectResult> AddNode(
+        string virtualPath,
+        uint nodeId,
+        int groupIndex,
+        uint orbit = 0,
+        uint orbitIndex = 0,
+        bool dryRun = false)
+    {
+        string canonical = _session.Workspace.NormalizeVirtualPath(virtualPath);
+        byte[] beforeBytes = _session.Workspace.ReadBytes(canonical, out _);
+        PassiveSkillGraphDocument doc = PassiveSkillGraphCodec.Instance.Parse(beforeBytes, canonical);
+
+        if (doc.Groups.Any(g => g.Nodes.Any(n => n.Id == nodeId)))
+        {
+            return AssetOperationResult<PsgInspectResult>.Failure(
+                EditorErrorCodes.ValidationFailed,
+                $"Duplicate node ID {nodeId} already exists in '{canonical}'.",
+                [new EditorDiagnostic("PSG_DUP_NODE", "error", canonical, $"node:{nodeId}", $"Node {nodeId} already exists.")],
+                dryRun: dryRun);
+        }
+
+        int idx = RequireGroupIndex(groupIndex, doc.Groups.Count);
+        var groups = doc.Groups.ToList();
+        PassiveSkillGraphGroup g = groups[idx];
+        var added = new PassiveSkillGraphNode(nodeId, orbit, orbitIndex, []);
+        groups[idx] = g with { Nodes = [.. g.Nodes, added] };
+
+        PassiveSkillGraphDocument updated = doc with { Groups = groups };
+        var diff = new SemanticDiff(
+            $"Added node {nodeId} to group {idx} in {canonical}.",
+            [new SemanticDiffEntry("added", $"groups[{idx}].node:{nodeId}", null, $"orbit={orbit}, idx={orbitIndex}")]);
+        return Save(canonical, updated, "psg_add_node", diff, dryRun);
+    }
+
+    public AssetOperationResult<PsgInspectResult> ConnectNodes(
+        string virtualPath,
+        uint fromNodeId,
+        uint toNodeId,
+        bool bidirectional = false,
+        bool dryRun = false)
+    {
+        string canonical = _session.Workspace.NormalizeVirtualPath(virtualPath);
+        byte[] beforeBytes = _session.Workspace.ReadBytes(canonical, out _);
+        PassiveSkillGraphDocument doc = PassiveSkillGraphCodec.Instance.Parse(beforeBytes, canonical);
+
+        if (fromNodeId == toNodeId)
+        {
+            return AssetOperationResult<PsgInspectResult>.Failure(
+                EditorErrorCodes.ValidationFailed,
+                $"Self-loop edge {fromNodeId}->{toNodeId} is not allowed in '{canonical}'.",
+                [new EditorDiagnostic("PSG_SELF_LOOP", "error", canonical, $"edge:{fromNodeId}->{toNodeId}", "Cannot connect a node to itself.")],
+                dryRun: dryRun);
+        }
+
+        var existingIds = doc.Groups.SelectMany(static g => g.Nodes).Select(static n => n.Id).ToHashSet();
+        if (!existingIds.Contains(fromNodeId))
+        {
+            throw new EditorException(EditorErrorCodes.NotFound, $"Source node {fromNodeId} not found in '{canonical}'.");
+        }
+
+        if (!existingIds.Contains(toNodeId))
+        {
+            throw new EditorException(EditorErrorCodes.NotFound, $"Target node {toNodeId} not found in '{canonical}'.");
+        }
+
+        var groups = doc.Groups.ToList();
+        var changes = new List<SemanticDiffEntry>();
+
+        UpdateNode(groups, fromNodeId, n => n.Connections.Contains(toNodeId) ? n : n with { Connections = [.. n.Connections, toNodeId] });
+        changes.Add(new SemanticDiffEntry("added", $"edge:{fromNodeId}->{toNodeId}", null, $"{fromNodeId}->{toNodeId}"));
+
+        if (bidirectional)
+        {
+            UpdateNode(groups, toNodeId, n => n.Connections.Contains(fromNodeId) ? n : n with { Connections = [.. n.Connections, fromNodeId] });
+            changes.Add(new SemanticDiffEntry("added", $"edge:{toNodeId}->{fromNodeId}", null, $"{toNodeId}->{fromNodeId}"));
+        }
+
+        PassiveSkillGraphDocument updated = doc with { Groups = groups };
+        var diff = new SemanticDiff(
+            $"Connected {fromNodeId} {(bidirectional ? "<->" : "->")} {toNodeId} in {canonical}.",
+            changes);
+        return Save(canonical, updated, "psg_connect_nodes", diff, dryRun);
+    }
+
+    public AssetOperationResult<PsgInspectResult> Save(
+        string virtualPath,
+        PassiveSkillGraphDocument document,
+        string description = "psg_save",
+        SemanticDiff? diff = null,
+        bool dryRun = false)
+    {
+        ArgumentNullException.ThrowIfNull(document);
+        string canonical = _session.Workspace.NormalizeVirtualPath(virtualPath);
+        IReadOnlyList<EditorDiagnostic> diags = ValidateWithEdgeIntegrity(document, canonical);
+        byte[] newBytes = diags.Any(static d => d.Severity == "error")
+            ? []
+            : PassiveSkillGraphCodec.Instance.Write(document);
+
+        var effectiveDiff = diff ?? new SemanticDiff($"Saved .psg '{canonical}'.", []);
+        var view = new PsgInspectResult(
+            canonical,
+            "workspace",
+            document.Version,
+            document.Kind,
+            document.Orbits,
+            document.Roots,
+            document.Groups.Count,
+            document.Groups.Sum(static g => g.Nodes.Count),
+            document.Groups.Take(50).Select((g, i) => new PsgGroupView(i, g.X, g.Y, g.Association, g.BackgroundOverride, g.JewelPositionReference, g.Nodes)).ToList(),
+            null,
+            diags);
+
+        return _session.CommitSingleFile(canonical, newBytes, description, effectiveDiff, diags, view, dryRun);
+    }
+
+    private static IReadOnlyList<EditorDiagnostic> ValidateWithEdgeIntegrity(PassiveSkillGraphDocument doc, string canonical)
+    {
+        var diags = PassiveSkillGraphCodec.Instance
+            .Validate(doc, canonical)
+            .Select(d => EditorDiagnostic.FromAssetDiagnostic(d, canonical))
+            .ToList();
+
+        var existing = new HashSet<uint>();
+        var duplicates = new HashSet<uint>();
+        foreach (PassiveSkillGraphGroup g in doc.Groups)
+        {
+            foreach (PassiveSkillGraphNode n in g.Nodes)
+            {
+                if (!existing.Add(n.Id))
+                {
+                    duplicates.Add(n.Id);
+                }
+            }
+        }
+
+        foreach (uint dup in duplicates)
+        {
+            if (!diags.Any(d => d.Location.Contains(dup.ToString(), StringComparison.Ordinal) && d.Severity == "error"))
+            {
+                diags.Add(new EditorDiagnostic("PSG_DUP_NODE", "error", canonical, $"node:{dup}", $"Duplicate node ID {dup}."));
+            }
+        }
+
+        foreach (PassiveSkillGraphGroup g in doc.Groups)
+        {
+            foreach (PassiveSkillGraphNode n in g.Nodes)
+            {
+                foreach (uint target in n.Connections)
+                {
+                    if (target == n.Id && !diags.Any(d => d.Code == "PSG_SELF_LOOP" && d.Location == $"edge:{n.Id}->{target}"))
+                    {
+                        diags.Add(new EditorDiagnostic("PSG_SELF_LOOP", "error", canonical, $"edge:{n.Id}->{target}", $"Self-loop edge on node {n.Id}."));
+                    }
+                    else if (!existing.Contains(target) && !diags.Any(d => d.Severity == "error" && d.Message.Contains(target.ToString(), StringComparison.Ordinal)))
+                    {
+                        diags.Add(new EditorDiagnostic("PSG_DANGLING_EDGE", "error", canonical, $"edge:{n.Id}->{target}", $"Dangling edge from node {n.Id} to missing node {target}."));
+                    }
+                }
+            }
+        }
+
+        return diags;
     }
 
     public AssetOperationResult<PsgInspectResult> Edit(string virtualPath, PsgEditRequest req, bool dryRun = false)

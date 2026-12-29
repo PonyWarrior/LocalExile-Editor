@@ -7,6 +7,8 @@ using System.Text.Json.Nodes;
 using System.Windows.Input;
 using LocalExile.Editor.Core.Diagnostics;
 using LocalExile.Editor.Core.Services;
+using LocalExile.Editor.Core.Tools;
+using LocalExile.Editor.Core.Transactions;
 using LocalExile.Editor.Core.Workspace;
 using LocalExile.Editor.LiveMcp;
 using LocalExile.Editor.Mcp;
@@ -18,12 +20,15 @@ public enum EditorWorkspaceSection
     AssetsVfs,
     DataSqlite,
     GraphsLayouts,
+    ObjectsGeal,
+    ShaderEnv,
+    UndoDiff,
     LiveInspector,
     McpStatus,
 }
 
 /// <summary>
-/// Headless-verifiable shell ViewModel driving all 5 LocalExile Editor Suite workspaces
+/// Headless-verifiable shell ViewModel driving all LocalExile Editor Suite workspaces
 /// backed by <see cref="IAssetService"/> and <see cref="LiveBridgeClient"/>.
 /// </summary>
 public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
@@ -37,6 +42,16 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
     private static readonly HashSet<string> GraphExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
         ".ui", ".dgr", ".tgr", ".psg",
+    };
+
+    private static readonly HashSet<string> ObjectExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".ao", ".aoc", ".ot", ".otc", ".it", ".itc", ".geal",
+    };
+
+    private static readonly HashSet<string> ShaderEnvExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".mat", ".fxgraph", ".ffx", ".env",
     };
 
     private readonly IAssetService _assets;
@@ -57,6 +72,21 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
 
     private WorkspaceFileEntry? _selectedGraphAsset;
     private string _graphInspectionText = "Select a .ui, .dgr, .tgr, or .psg asset to inspect its graph/layout structure.";
+    private string _psgNodeIdInput = string.Empty;
+    private string _psgTargetNodeIdInput = string.Empty;
+    private string _psgGroupIndexInput = "0";
+
+    private WorkspaceFileEntry? _selectedObjectAsset;
+    private bool _resolveObjectInheritance = true;
+    private string _objectInspectionText = "Select an .ao, .ot, .aoc, .it, or .geal asset to inspect inheritance and GEAL AST.";
+    private string _gealValidationSummary = string.Empty;
+
+    private WorkspaceFileEntry? _selectedShaderEnvAsset;
+    private string _shaderEnvInspectionText = "Select a .mat, .fxgraph, .ffx, or .env asset to inspect or patch.";
+    private string _envPatchJsonPath = string.Empty;
+    private string _envPatchValue = string.Empty;
+
+    private string _unifiedDiffText = "No pending or session diffs.";
 
     private string _clientUrlText = string.Empty;
     private string _serverUrlText = string.Empty;
@@ -96,11 +126,28 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
         RefreshAssetsCommand = new RelayCommand(RefreshAssets);
         ValidateSelectedAssetCommand = new RelayCommand(ValidateSelectedAsset);
         RunSqlQueryCommand = new RelayCommand(ExecuteSqlQuery);
+        ValidateSelectedGraphCommand = new RelayCommand(ValidateSelectedGraph);
+        AddPsgNodeCommand = new RelayCommand(AddPsgNode);
+        ConnectPsgNodesCommand = new RelayCommand(ConnectPsgNodes);
+        InspectSelectedObjectCommand = new RelayCommand(InspectSelectedObject);
+        ValidateSelectedGealCommand = new RelayCommand(ValidateSelectedGeal);
+        InspectSelectedShaderEnvCommand = new RelayCommand(InspectSelectedShaderEnv);
+        PatchSelectedEnvCommand = new RelayCommand(PatchSelectedEnv);
+        RefreshDiffCommand = new RelayCommand(RefreshTransactionState);
+        UndoCommand = new RelayCommand(ExecuteUndo);
+        RedoCommand = new RelayCommand(ExecuteRedo);
+        CommitStagedCommand = new RelayCommand(ExecuteCommitStaged);
+        DiscardStagedCommand = new RelayCommand(ExecuteDiscardStaged);
+        RefreshExternalToolsCommand = new RelayCommand(RefreshExternalTools);
         RefreshLiveStatusCommand = new AsyncRelayCommand(() => RefreshLiveStatusAsync());
 
         RefreshAssets();
         RefreshSqliteDatabases();
         RefreshGraphAssets();
+        RefreshObjectAssets();
+        RefreshShaderEnvAssets();
+        RefreshTransactionState();
+        RefreshExternalTools();
     }
 
     public static MainWindowViewModel CreateDefault(string workspaceRoot, string? bundlesRoot = null, bool allowWrites = false)
@@ -115,6 +162,10 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
     public bool LiveAllowWrites => _liveOptions.AllowWrites;
     public int OfflineToolCount => McpToolCatalog.All.Count;
     public int LiveToolCount => LiveMcpToolCatalog.All.Count;
+
+    public int UndoCount => _assets.TransactionLog.UndoCount;
+    public int RedoCount => _assets.TransactionLog.RedoCount;
+    public int StagedCount => _assets.TransactionLog.StagedCount;
 
     public string OfflineMcpCommand =>
         $"le-editor-mcp --workspace \"{WorkspaceRoot}\" {(AllowWrites ? "--allow-writes" : "--read-only")}";
@@ -150,6 +201,9 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
                 OnPropertyChanged(nameof(IsAssetsVfsSelected));
                 OnPropertyChanged(nameof(IsDataSqliteSelected));
                 OnPropertyChanged(nameof(IsGraphsLayoutsSelected));
+                OnPropertyChanged(nameof(IsObjectsGealSelected));
+                OnPropertyChanged(nameof(IsShaderEnvSelected));
+                OnPropertyChanged(nameof(IsUndoDiffSelected));
                 OnPropertyChanged(nameof(IsLiveInspectorSelected));
                 OnPropertyChanged(nameof(IsMcpStatusSelected));
             }
@@ -161,14 +215,20 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
         EditorWorkspaceSection.AssetsVfs => "Assets & VFS Browser",
         EditorWorkspaceSection.DataSqlite => "Data / SQLite Tables",
         EditorWorkspaceSection.GraphsLayouts => "Graphs & Layouts (.ui, .dgr/.tgr, .psg)",
+        EditorWorkspaceSection.ObjectsGeal => "Objects & GEAL (.ao, .ot, .it, .geal)",
+        EditorWorkspaceSection.ShaderEnv => "Shaders, Materials & Env (.mat, .fxgraph, .env)",
+        EditorWorkspaceSection.UndoDiff => "Undo / Redo & Unified Diff",
         EditorWorkspaceSection.LiveInspector => "Live Client / Server Inspector",
-        EditorWorkspaceSection.McpStatus => "MCP Agent Status",
+        EditorWorkspaceSection.McpStatus => "MCP Agent & External Tools Status",
         _ => "LocalExile Editor",
     };
 
     public bool IsAssetsVfsSelected => ActiveSection == EditorWorkspaceSection.AssetsVfs;
     public bool IsDataSqliteSelected => ActiveSection == EditorWorkspaceSection.DataSqlite;
     public bool IsGraphsLayoutsSelected => ActiveSection == EditorWorkspaceSection.GraphsLayouts;
+    public bool IsObjectsGealSelected => ActiveSection == EditorWorkspaceSection.ObjectsGeal;
+    public bool IsShaderEnvSelected => ActiveSection == EditorWorkspaceSection.ShaderEnv;
+    public bool IsUndoDiffSelected => ActiveSection == EditorWorkspaceSection.UndoDiff;
     public bool IsLiveInspectorSelected => ActiveSection == EditorWorkspaceSection.LiveInspector;
     public bool IsMcpStatusSelected => ActiveSection == EditorWorkspaceSection.McpStatus;
 
@@ -176,6 +236,10 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
     public ObservableCollection<string> SqliteDatabases { get; } = [];
     public ObservableCollection<SqliteTableInfo> SqliteTables { get; } = [];
     public ObservableCollection<WorkspaceFileEntry> GraphAssets { get; } = [];
+    public ObservableCollection<WorkspaceFileEntry> ObjectAssets { get; } = [];
+    public ObservableCollection<WorkspaceFileEntry> ShaderEnvAssets { get; } = [];
+    public ObservableCollection<TransactionSummary> TransactionHistory { get; } = [];
+    public ObservableCollection<ExternalToolStatus> ExternalTools { get; } = [];
 
     public string SearchQuery
     {
@@ -280,6 +344,96 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
         private set => SetField(ref _graphInspectionText, value);
     }
 
+    public string PsgNodeIdInput
+    {
+        get => _psgNodeIdInput;
+        set => SetField(ref _psgNodeIdInput, value);
+    }
+
+    public string PsgTargetNodeIdInput
+    {
+        get => _psgTargetNodeIdInput;
+        set => SetField(ref _psgTargetNodeIdInput, value);
+    }
+
+    public string PsgGroupIndexInput
+    {
+        get => _psgGroupIndexInput;
+        set => SetField(ref _psgGroupIndexInput, value);
+    }
+
+    public WorkspaceFileEntry? SelectedObjectAsset
+    {
+        get => _selectedObjectAsset;
+        set
+        {
+            if (SetField(ref _selectedObjectAsset, value))
+            {
+                InspectSelectedObject();
+            }
+        }
+    }
+
+    public bool ResolveObjectInheritance
+    {
+        get => _resolveObjectInheritance;
+        set
+        {
+            if (SetField(ref _resolveObjectInheritance, value))
+            {
+                InspectSelectedObject();
+            }
+        }
+    }
+
+    public string ObjectInspectionText
+    {
+        get => _objectInspectionText;
+        private set => SetField(ref _objectInspectionText, value);
+    }
+
+    public string GealValidationSummary
+    {
+        get => _gealValidationSummary;
+        private set => SetField(ref _gealValidationSummary, value);
+    }
+
+    public WorkspaceFileEntry? SelectedShaderEnvAsset
+    {
+        get => _selectedShaderEnvAsset;
+        set
+        {
+            if (SetField(ref _selectedShaderEnvAsset, value))
+            {
+                InspectSelectedShaderEnv();
+            }
+        }
+    }
+
+    public string ShaderEnvInspectionText
+    {
+        get => _shaderEnvInspectionText;
+        private set => SetField(ref _shaderEnvInspectionText, value);
+    }
+
+    public string EnvPatchJsonPath
+    {
+        get => _envPatchJsonPath;
+        set => SetField(ref _envPatchJsonPath, value);
+    }
+
+    public string EnvPatchValue
+    {
+        get => _envPatchValue;
+        set => SetField(ref _envPatchValue, value);
+    }
+
+    public string UnifiedDiffText
+    {
+        get => _unifiedDiffText;
+        private set => SetField(ref _unifiedDiffText, value);
+    }
+
     public string ClientUrlText
     {
         get => _clientUrlText;
@@ -332,6 +486,19 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
     public ICommand RefreshAssetsCommand { get; }
     public ICommand ValidateSelectedAssetCommand { get; }
     public ICommand RunSqlQueryCommand { get; }
+    public ICommand ValidateSelectedGraphCommand { get; }
+    public ICommand AddPsgNodeCommand { get; }
+    public ICommand ConnectPsgNodesCommand { get; }
+    public ICommand InspectSelectedObjectCommand { get; }
+    public ICommand ValidateSelectedGealCommand { get; }
+    public ICommand InspectSelectedShaderEnvCommand { get; }
+    public ICommand PatchSelectedEnvCommand { get; }
+    public ICommand RefreshDiffCommand { get; }
+    public ICommand UndoCommand { get; }
+    public ICommand RedoCommand { get; }
+    public ICommand CommitStagedCommand { get; }
+    public ICommand DiscardStagedCommand { get; }
+    public ICommand RefreshExternalToolsCommand { get; }
     public ICommand RefreshLiveStatusCommand { get; }
 
     public void RefreshAssets()
@@ -505,6 +672,310 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
         {
             GraphInspectionText = $"Inspection failed: {ex.Message}";
             StatusMessage = GraphInspectionText;
+        }
+    }
+
+    public void ValidateSelectedGraph()
+    {
+        if (SelectedGraphAsset is null)
+        {
+            StatusMessage = "No graph asset selected.";
+            return;
+        }
+
+        try
+        {
+            string path = SelectedGraphAsset.VirtualPath;
+            object result = Path.GetExtension(path).Equals(".psg", StringComparison.OrdinalIgnoreCase)
+                ? _assets.Psg.Validate(path)
+                : _assets.ValidateAsset(path);
+            GraphInspectionText = JsonSerializer.Serialize(result, PrettyJson);
+            StatusMessage = $"Validated '{path}'.";
+        }
+        catch (Exception ex)
+        {
+            GraphInspectionText = $"Graph validation failed: {ex.Message}";
+            StatusMessage = GraphInspectionText;
+        }
+    }
+
+    public void AddPsgNode()
+    {
+        if (SelectedGraphAsset is null || !SelectedGraphAsset.Extension.Equals(".psg", StringComparison.OrdinalIgnoreCase))
+        {
+            StatusMessage = "Select a .psg file to add a node.";
+            return;
+        }
+
+        if (!uint.TryParse(PsgNodeIdInput, out uint nodeId) || !int.TryParse(PsgGroupIndexInput, out int groupIdx))
+        {
+            StatusMessage = "Enter numeric Node ID and Group Index.";
+            return;
+        }
+
+        try
+        {
+            AssetOperationResult<PsgInspectResult> res = _assets.Psg.AddNode(SelectedGraphAsset.VirtualPath, nodeId, groupIdx);
+            GraphInspectionText = JsonSerializer.Serialize(res, PrettyJson);
+            RefreshTransactionState();
+            StatusMessage = res.Ok
+                ? $"Added node {nodeId} to '{SelectedGraphAsset.VirtualPath}'."
+                : $"Add node failed: {res.ErrorMessage}";
+        }
+        catch (Exception ex)
+        {
+            StatusMessage = $"Add node error: {ex.Message}";
+        }
+    }
+
+    public void ConnectPsgNodes()
+    {
+        if (SelectedGraphAsset is null || !SelectedGraphAsset.Extension.Equals(".psg", StringComparison.OrdinalIgnoreCase))
+        {
+            StatusMessage = "Select a .psg file to connect nodes.";
+            return;
+        }
+
+        if (!uint.TryParse(PsgNodeIdInput, out uint fromId) || !uint.TryParse(PsgTargetNodeIdInput, out uint toId))
+        {
+            StatusMessage = "Enter numeric From Node ID and Target Node ID.";
+            return;
+        }
+
+        try
+        {
+            AssetOperationResult<PsgInspectResult> res = _assets.Psg.ConnectNodes(SelectedGraphAsset.VirtualPath, fromId, toId);
+            GraphInspectionText = JsonSerializer.Serialize(res, PrettyJson);
+            RefreshTransactionState();
+            StatusMessage = res.Ok
+                ? $"Connected {fromId} -> {toId} in '{SelectedGraphAsset.VirtualPath}'."
+                : $"Connect nodes failed: {res.ErrorMessage}";
+        }
+        catch (Exception ex)
+        {
+            StatusMessage = $"Connect nodes error: {ex.Message}";
+        }
+    }
+
+    public void RefreshObjectAssets()
+    {
+        ObjectAssets.Clear();
+        foreach (WorkspaceFileEntry entry in _assets.Workspace.ListFiles(limit: 500))
+        {
+            if (ObjectExtensions.Contains(entry.Extension))
+            {
+                ObjectAssets.Add(entry);
+            }
+        }
+    }
+
+    public void InspectSelectedObject()
+    {
+        GealValidationSummary = string.Empty;
+        if (SelectedObjectAsset is null)
+        {
+            ObjectInspectionText = "Select an .ao, .ot, .aoc, .it, or .geal asset to inspect.";
+            return;
+        }
+
+        try
+        {
+            string path = SelectedObjectAsset.VirtualPath;
+            string ext = Path.GetExtension(path).ToLowerInvariant();
+            object inspected = ext == ".geal"
+                ? _assets.Obj.InspectGeal(path)
+                : ResolveObjectInheritance
+                    ? _assets.Obj.ResolveInheritanceChain(path)
+                    : _assets.Obj.Inspect(path, resolveInheritance: false);
+            ObjectInspectionText = JsonSerializer.Serialize(inspected, PrettyJson);
+            StatusMessage = $"Inspected object/GEAL '{path}'.";
+        }
+        catch (Exception ex)
+        {
+            ObjectInspectionText = $"Object/GEAL inspection failed: {ex.Message}";
+            StatusMessage = ObjectInspectionText;
+        }
+    }
+
+    public void ValidateSelectedGeal()
+    {
+        if (SelectedObjectAsset is null)
+        {
+            GealValidationSummary = "No object/GEAL asset selected.";
+            return;
+        }
+
+        try
+        {
+            GealValidateResult res = _assets.Obj.ValidateGeal(SelectedObjectAsset.VirtualPath);
+            GealValidationSummary = res.Valid
+                ? $"GEAL VALID — {res.ScriptCount} script(s), 0 error(s)."
+                : $"GEAL INVALID — {res.Diagnostics.Count} diagnostic(s).";
+            ObjectInspectionText = JsonSerializer.Serialize(res, PrettyJson);
+            StatusMessage = GealValidationSummary;
+        }
+        catch (Exception ex)
+        {
+            GealValidationSummary = $"GEAL validation error: {ex.Message}";
+            StatusMessage = GealValidationSummary;
+        }
+    }
+
+    public void RefreshShaderEnvAssets()
+    {
+        ShaderEnvAssets.Clear();
+        foreach (WorkspaceFileEntry entry in _assets.Workspace.ListFiles(limit: 500))
+        {
+            if (ShaderEnvExtensions.Contains(entry.Extension))
+            {
+                ShaderEnvAssets.Add(entry);
+            }
+        }
+    }
+
+    public void InspectSelectedShaderEnv()
+    {
+        if (SelectedShaderEnvAsset is null)
+        {
+            ShaderEnvInspectionText = "Select a .mat, .fxgraph, .ffx, or .env asset to inspect.";
+            return;
+        }
+
+        try
+        {
+            string path = SelectedShaderEnvAsset.VirtualPath;
+            string ext = Path.GetExtension(path).ToLowerInvariant();
+            object inspected = ext switch
+            {
+                ".mat" => _assets.ShaderEnv.InspectMaterial(path),
+                ".fxgraph" => _assets.ShaderEnv.InspectFxGraph(path),
+                ".env" => _assets.ShaderEnv.InspectEnv(path),
+                _ => _assets.ReadAsset(path),
+            };
+            ShaderEnvInspectionText = JsonSerializer.Serialize(inspected, PrettyJson);
+            StatusMessage = $"Inspected '{path}'.";
+        }
+        catch (Exception ex)
+        {
+            ShaderEnvInspectionText = $"Inspection failed: {ex.Message}";
+            StatusMessage = ShaderEnvInspectionText;
+        }
+    }
+
+    public void PatchSelectedEnv()
+    {
+        if (SelectedShaderEnvAsset is null || !SelectedShaderEnvAsset.Extension.Equals(".env", StringComparison.OrdinalIgnoreCase))
+        {
+            StatusMessage = "Select an .env asset to patch.";
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(EnvPatchJsonPath))
+        {
+            StatusMessage = "Enter a JSON path (e.g. fog.density) to patch.";
+            return;
+        }
+
+        try
+        {
+            AssetOperationResult<EnvInspectResult> res = _assets.ShaderEnv.PatchEnv(
+                SelectedShaderEnvAsset.VirtualPath,
+                EnvPatchJsonPath.Trim(),
+                stringValue: EnvPatchValue);
+            ShaderEnvInspectionText = JsonSerializer.Serialize(res, PrettyJson);
+            RefreshTransactionState();
+            StatusMessage = res.Ok
+                ? $"Patched '{EnvPatchJsonPath}' in '{SelectedShaderEnvAsset.VirtualPath}'."
+                : $"Env patch failed: {res.ErrorMessage}";
+        }
+        catch (Exception ex)
+        {
+            StatusMessage = $"Env patch error: {ex.Message}";
+        }
+    }
+
+    public void RefreshTransactionState()
+    {
+        TransactionHistory.Clear();
+        foreach (TransactionSummary item in _assets.TransactionLog.GetHistory())
+        {
+            TransactionHistory.Add(item);
+        }
+
+        WorkspaceDiffResult diff = _assets.TransactionLog.GetWorkspaceDiff();
+        UnifiedDiffText = string.IsNullOrWhiteSpace(diff.UnifiedDiff)
+            ? $"No pending or session diffs. (Staged: {diff.StagedCount}, Undo: {diff.UndoCount}, Redo: {diff.RedoCount})"
+            : diff.UnifiedDiff;
+
+        OnPropertyChanged(nameof(UndoCount));
+        OnPropertyChanged(nameof(RedoCount));
+        OnPropertyChanged(nameof(StagedCount));
+    }
+
+    public void ExecuteUndo()
+    {
+        try
+        {
+            AssetOperationResult<UndoRedoResult> res = _assets.Undo();
+            RefreshTransactionState();
+            StatusMessage = res.Ok && res.Data is not null
+                ? $"Undid {res.Data.TransactionId} ({res.Data.Description})."
+                : $"Undo failed: {res.ErrorMessage}";
+        }
+        catch (Exception ex)
+        {
+            StatusMessage = $"Undo error: {ex.Message}";
+        }
+    }
+
+    public void ExecuteRedo()
+    {
+        try
+        {
+            AssetOperationResult<UndoRedoResult> res = _assets.Redo();
+            RefreshTransactionState();
+            StatusMessage = res.Ok && res.Data is not null
+                ? $"Redid {res.Data.TransactionId} ({res.Data.Description})."
+                : $"Redo failed: {res.ErrorMessage}";
+        }
+        catch (Exception ex)
+        {
+            StatusMessage = $"Redo error: {ex.Message}";
+        }
+    }
+
+    public void ExecuteCommitStaged()
+    {
+        try
+        {
+            WorkspaceCommitResult res = _assets.TransactionLog.CommitAll();
+            RefreshTransactionState();
+            StatusMessage = res.CommittedPaths.Count > 0
+                ? $"Committed {res.CommittedPaths.Count} staged file(s) ({res.TransactionId})."
+                : "No staged files to commit.";
+        }
+        catch (Exception ex)
+        {
+            StatusMessage = $"Commit error: {ex.Message}";
+        }
+    }
+
+    public void ExecuteDiscardStaged()
+    {
+        IReadOnlyList<string> discarded = _assets.TransactionLog.DiscardAll();
+        RefreshTransactionState();
+        StatusMessage = discarded.Count > 0
+            ? $"Discarded {discarded.Count} staged edit(s)."
+            : "No staged edits to discard.";
+    }
+
+    public void RefreshExternalTools()
+    {
+        ExternalTools.Clear();
+        ExternalToolsReport report = _assets.ExternalTools.DetectAll();
+        foreach (ExternalToolStatus tool in report.Tools)
+        {
+            ExternalTools.Add(tool);
         }
     }
 

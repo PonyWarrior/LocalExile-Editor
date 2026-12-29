@@ -143,10 +143,12 @@ public sealed class DocumentSession : IDisposable
 {
     public EditorWorkspace Workspace { get; }
     public TransactionLog Transactions { get; } = new();
+    public WorkspaceTransactionLog WorkspaceLog { get; }
 
     public DocumentSession(EditorWorkspace workspace)
     {
         Workspace = workspace ?? throw new ArgumentNullException(nameof(workspace));
+        WorkspaceLog = new WorkspaceTransactionLog(Workspace, Transactions);
     }
 
     public AssetOperationResult<T> CommitSingleFile<T>(

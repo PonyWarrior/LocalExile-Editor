@@ -45,13 +45,23 @@ public sealed class MainWindowViewModelTests : IDisposable
         vm.SelectSectionCommand.Execute(EditorWorkspaceSection.GraphsLayouts);
         Assert.True(vm.IsGraphsLayoutsSelected);
 
+        vm.SelectSectionCommand.Execute("ObjectsGeal");
+        Assert.True(vm.IsObjectsGealSelected);
+
+        vm.SelectSectionCommand.Execute("ShaderEnv");
+        Assert.True(vm.IsShaderEnvSelected);
+
+        vm.SelectSectionCommand.Execute("UndoDiff");
+        Assert.True(vm.IsUndoDiffSelected);
+
         vm.SelectSectionCommand.Execute("LiveInspector");
         Assert.True(vm.IsLiveInspectorSelected);
 
         vm.SelectSectionCommand.Execute("McpStatus");
         Assert.True(vm.IsMcpStatusSelected);
-        Assert.Equal(19, vm.OfflineToolCount);
+        Assert.Equal(33, vm.OfflineToolCount);
         Assert.Equal(15, vm.LiveToolCount);
+        Assert.Equal(4, vm.ExternalTools.Count);
         Assert.Contains("le-editor-mcp", vm.OfflineMcpCommand);
         Assert.Contains("le-live-mcp", vm.LiveMcpCommand);
     }
@@ -85,6 +95,41 @@ public sealed class MainWindowViewModelTests : IDisposable
         Assert.Single(vm.SqliteTables);
         Assert.Equal("items", vm.SqliteTables[0].Name);
         Assert.Contains("Chaos Orb", vm.SqlQueryResultText);
+
+        // Objects/GEAL panel inspects .ao + validates GEAL
+        Assert.Contains(vm.ObjectAssets, a => a.VirtualPath == "hero.ao");
+        vm.SelectedObjectAsset = vm.ObjectAssets.First(a => a.VirtualPath == "hero.ao");
+        Assert.Contains("effectiveDocument", vm.ObjectInspectionText);
+        vm.ValidateSelectedGealCommand.Execute(null);
+        Assert.StartsWith("GEAL VALID", vm.GealValidationSummary);
+
+        // Shader/Env panel inspects .env and .mat
+        Assert.Contains(vm.ShaderEnvAssets, a => a.VirtualPath == "zone.env");
+        vm.SelectedShaderEnvAsset = vm.ShaderEnvAssets.First(a => a.VirtualPath == "zone.env");
+        Assert.Contains("fog", vm.ShaderEnvInspectionText);
+    }
+
+    [Fact]
+    public void Phase3Panels_EnvPatchAndUndoRedoDiffUpdateLive()
+    {
+        using var vm = MainWindowViewModel.CreateDefault(_workspaceDir, allowWrites: true);
+
+        vm.SelectedShaderEnvAsset = vm.ShaderEnvAssets.First(a => a.VirtualPath == "zone.env");
+        vm.EnvPatchJsonPath = "fog.density";
+        vm.EnvPatchValue = "0.55";
+        vm.PatchSelectedEnvCommand.Execute(null);
+
+        Assert.Equal(1, vm.UndoCount);
+        Assert.Equal(0, vm.RedoCount);
+        Assert.Single(vm.TransactionHistory);
+
+        vm.UndoCommand.Execute(null);
+        Assert.Equal(0, vm.UndoCount);
+        Assert.Equal(1, vm.RedoCount);
+
+        vm.RedoCommand.Execute(null);
+        Assert.Equal(1, vm.UndoCount);
+        Assert.Equal(0, vm.RedoCount);
     }
 
     [Fact]
@@ -116,6 +161,8 @@ public sealed class MainWindowViewModelTests : IDisposable
         File.WriteAllBytes(Path.Combine(dir, "tree.psg"), EditorCoreTests.BuildSamplePsg());
         File.WriteAllBytes(Path.Combine(dir, "hud.ui"), AssetTextEncoding.EncodeUtf16LeCrlf("<LAYOUT>\nbegin Standard::Frame\n\tid = \"HudRoot\";\n\twidth = 320;\nend\n", includeBom: true));
         File.WriteAllBytes(Path.Combine(dir, "zone.dgr"), AssetTextEncoding.EncodeUtf16LeCrlf("version 19\nSize: 4 4\nNodes: 2\nEdges: 1\n0 0 1 0 \"start\"\n1 1 0 \"end\"\n0 1 0 0\n", includeBom: true));
+        File.WriteAllBytes(Path.Combine(dir, "hero.ao"), AssetTextEncoding.EncodeUtf16LeCrlf("version 2\nBase\n{\n\tlife = 100\n}\nGEAL\n{\n\ton_hit = {\n\t\tplay_effect(\"spark\");\n\t}\n}\n", includeBom: true));
+        File.WriteAllBytes(Path.Combine(dir, "zone.env"), AssetTextEncoding.EncodeUtf16LeCrlf("{\"fog\": {\"density\": 0.1}}\n", includeBom: true));
 
         string dbPath = Path.Combine(dir, "world.db");
         using var conn = new SqliteConnection($"Data Source={dbPath}");

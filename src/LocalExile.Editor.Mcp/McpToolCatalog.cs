@@ -85,6 +85,56 @@ public static class McpToolCatalog
         Tool("dat_inspect", "Inspect a .datc64/.datcl64 binary table using the embedded PoE 3.29 schema registry.", true, false,
             Props(("path", "string", "Virtual path to .datc64/.datcl64 file."), ("tableName", "string", "Optional table name override."), ("offset", "integer", "Row offset (default 0)."), ("limit", "integer", "Max rows to return (default 50)."), ("filter", "string", "Optional case-insensitive row filter substring.")),
             "path"),
+
+        Tool("obj_resolve_inheritance", "Resolve the full extends inheritance chain for a .ot/.ao/.aoc/.it object template and return the merged effective document and diagnostics.", true, false,
+            Props(("path", "string", "Virtual path to .ot/.ao/.aoc/.it file.")),
+            "path"),
+
+        Tool("geal_inspect", "Parse and inspect GEAL AST scripts from a .geal file, embedded scripts in .ot/.ao/.it, or raw scriptSource.", true, false,
+            Props(("path", "string", "Optional virtual path to .geal or .ot/.ao/.it file."), ("scriptSource", "string", "Optional raw GEAL script body to inspect."))),
+
+        Tool("geal_validate", "Validate GEAL script syntax and AST rules, returning canonical formatted source and diagnostics.", true, false,
+            Props(("path", "string", "Optional virtual path to .geal or .ot/.ao/.it file."), ("scriptSource", "string", "Optional raw GEAL script body to validate."))),
+
+        Tool("psg_validate", "Validate a binary v3 .psg passive/atlas skill graph including graph-edge integrity checks.", true, false,
+            Props(("path", "string", "Virtual path to .psg file.")),
+            "path"),
+
+        Tool("psg_add_node", "Add a node to a .psg passive/atlas skill graph with duplicate-ID validation and lossless binary save (requires --allow-writes).", false, false,
+            Props(("path", "string", "Virtual path to .psg file."), ("nodeId", "integer", "Unique node ID to add."), ("groupIndex", "integer", "Zero-based group index."), ("orbit", "integer", "Orbit index (default 0)."), ("orbitIndex", "integer", "Position on orbit (default 0)."), ("dryRun", "boolean", "Dry-run without writing.")),
+            "path", "nodeId", "groupIndex"),
+
+        Tool("psg_connect_nodes", "Connect two existing nodes in a .psg passive/atlas skill graph with edge integrity checks (requires --allow-writes).", false, false,
+            Props(("path", "string", "Virtual path to .psg file."), ("fromNodeId", "integer", "Source node ID."), ("toNodeId", "integer", "Target node ID."), ("bidirectional", "boolean", "Add edge in both directions (default false)."), ("dryRun", "boolean", "Dry-run without writing.")),
+            "path", "fromNodeId", "toNodeId"),
+
+        Tool("mat_inspect", "Inspect a .mat material asset, extracting referenced .fxgraph shaders, .dds textures, and validation diagnostics.", true, false,
+            Props(("path", "string", "Virtual path to .mat file.")),
+            "path"),
+
+        Tool("fxgraph_inspect", "Inspect and validate a .fxgraph shader graph (nodes, links, shader group, referenced materials/textures, diagnostics).", true, false,
+            Props(("path", "string", "Virtual path to .fxgraph file.")),
+            "path"),
+
+        Tool("env_inspect", "Inspect a .env environment JSON asset with top-level keys and validation diagnostics.", true, false,
+            Props(("path", "string", "Virtual path to .env file.")),
+            "path"),
+
+        Tool("env_patch", "Patch or remove a JSON path inside a .env environment asset with UTF-16LE BOM+CRLF validation and undo recording (requires --allow-writes).", false, false,
+            Props(("path", "string", "Virtual path to .env file."), ("jsonPath", "string", "Dot-separated JSON path (e.g. fog.density)."), ("value", "object", "JSON value to set."), ("stringValue", "string", "String value to set if value is omitted."), ("remove", "boolean", "Remove the key at jsonPath (default false)."), ("dryRun", "boolean", "Dry-run without writing.")),
+            "path", "jsonPath"),
+
+        Tool("workspace_diff", "Preview unified diff for staged or committed edits in the active workspace.", true, false,
+            Props(("path", "string", "Optional virtual asset path filter."))),
+
+        Tool("workspace_undo", "Undo the most recent committed workspace transaction (requires --allow-writes).", false, false,
+            Props()),
+
+        Tool("workspace_redo", "Redo the most recently undone workspace transaction (requires --allow-writes).", false, false,
+            Props()),
+
+        Tool("external_tools_status", "Report detected zero-GPL external CLI tools on PATH (blender, vgmstream-cli, ffmpeg, ffprobe) and supported asset workflows.", true, false,
+            Props(("toolId", "string", "Optional tool ID filter (blender, vgmstream-cli, ffmpeg, ffprobe)."))),
     ];
 
     private static McpToolDefinition Tool(string name, string description, bool readOnly, bool destructive, JsonObject properties, params string[] required)

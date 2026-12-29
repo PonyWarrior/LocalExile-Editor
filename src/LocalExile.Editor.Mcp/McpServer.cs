@@ -251,13 +251,7 @@ public sealed class McpServer
         try
         {
             object payload = DispatchTool(name, args);
-            bool isError = payload is AssetOperationResult<AssetReadResult> r1 && !r1.Ok
-                        || payload is AssetOperationResult<PsgInspectResult> r2 && !r2.Ok
-                        || payload is AssetOperationResult<ObjInspectResult> r3 && !r3.Ok
-                        || payload is AssetOperationResult<UiInspectResult> r4 && !r4.Ok
-                        || payload is AssetOperationResult<TerrainInspectResult> r5 && !r5.Ok
-                        || payload is AssetOperationResult<UndoRedoResult> r6 && !r6.Ok
-                        || payload is AssetOperationResult<SqliteStageResult> r7 && !r7.Ok;
+            bool isError = payload is IAssetOperationResult op && !op.Ok;
 
             string json = JsonSerializer.Serialize(payload, JsonOptions);
             return BuildToolResult(json, isError);
@@ -396,8 +390,75 @@ public sealed class McpServer
                 GetInt(args, "limit") ?? 50,
                 GetString(args, "filter"))),
 
+            "obj_resolve_inheritance" => AssetOperationResult<ObjInheritanceChainResult>.Success(
+                _assets.Obj.ResolveInheritanceChain(RequireString(args, "path"))),
+
+            "geal_inspect" => AssetOperationResult<GealInspectResult>.Success(
+                _assets.Obj.InspectGeal(GetString(args, "path"), GetString(args, "scriptSource"))),
+
+            "geal_validate" => AssetOperationResult<GealValidateResult>.Success(
+                _assets.Obj.ValidateGeal(GetString(args, "path"), GetString(args, "scriptSource"))),
+
+            "psg_validate" => AssetOperationResult<PsgValidateResult>.Success(
+                _assets.Psg.Validate(RequireString(args, "path"))),
+
+            "psg_add_node" => _assets.Psg.AddNode(
+                RequireString(args, "path"),
+                RequireUInt(args, "nodeId"),
+                RequireInt(args, "groupIndex"),
+                GetUInt(args, "orbit") ?? 0u,
+                GetUInt(args, "orbitIndex") ?? 0u,
+                dryRun: GetBool(args, "dryRun") ?? false),
+
+            "psg_connect_nodes" => _assets.Psg.ConnectNodes(
+                RequireString(args, "path"),
+                RequireUInt(args, "fromNodeId"),
+                RequireUInt(args, "toNodeId"),
+                bidirectional: GetBool(args, "bidirectional") ?? false,
+                dryRun: GetBool(args, "dryRun") ?? false),
+
+            "mat_inspect" => AssetOperationResult<MaterialInspectResult>.Success(
+                _assets.ShaderEnv.InspectMaterial(RequireString(args, "path"))),
+
+            "fxgraph_inspect" => AssetOperationResult<FxGraphInspectResult>.Success(
+                _assets.ShaderEnv.InspectFxGraph(RequireString(args, "path"))),
+
+            "env_inspect" => AssetOperationResult<EnvInspectResult>.Success(
+                _assets.ShaderEnv.InspectEnv(RequireString(args, "path"))),
+
+            "env_patch" => _assets.ShaderEnv.PatchEnv(
+                RequireString(args, "path"),
+                RequireString(args, "jsonPath"),
+                value: GetJsonElement(args, "value"),
+                stringValue: GetString(args, "stringValue"),
+                remove: GetBool(args, "remove") ?? false,
+                dryRun: GetBool(args, "dryRun") ?? false),
+
+            "workspace_diff" => AssetOperationResult<LocalExile.Editor.Core.Transactions.WorkspaceDiffResult>.Success(
+                _assets.TransactionLog.GetWorkspaceDiff(GetString(args, "path"))),
+
+            "workspace_undo" => _assets.Undo(),
+
+            "workspace_redo" => _assets.Redo(),
+
+            "external_tools_status" => HandleExternalToolsStatus(args),
+
             _ => throw new EditorException(EditorErrorCodes.NotFound, $"Unknown tool '{name}'."),
         };
+    }
+
+    private object HandleExternalToolsStatus(JsonObject args)
+    {
+        string? toolId = GetString(args, "toolId");
+        if (!string.IsNullOrWhiteSpace(toolId))
+        {
+            var single = _assets.ExternalTools.Detect(toolId)
+                ?? throw new EditorException(EditorErrorCodes.NotFound, $"Unknown external tool '{toolId}'.");
+            return AssetOperationResult<LocalExile.Editor.Core.Tools.ExternalToolStatus>.Success(single);
+        }
+
+        return AssetOperationResult<LocalExile.Editor.Core.Tools.ExternalToolsReport>.Success(
+            _assets.ExternalTools.DetectAll());
     }
 
     private static JsonObject BuildToolResult(string jsonText, bool isError) => new()
@@ -430,6 +491,12 @@ public sealed class McpServer
 
     private static string RequireString(JsonObject args, string key)
         => GetString(args, key) ?? throw new EditorException(EditorErrorCodes.InvalidArgument, $"Missing required parameter '{key}'.");
+
+    private static int RequireInt(JsonObject args, string key)
+        => GetInt(args, key) ?? throw new EditorException(EditorErrorCodes.InvalidArgument, $"Missing required integer parameter '{key}'.");
+
+    private static uint RequireUInt(JsonObject args, string key)
+        => GetUInt(args, key) ?? throw new EditorException(EditorErrorCodes.InvalidArgument, $"Missing required unsigned integer parameter '{key}'.");
 
     private static string? GetString(JsonObject args, string key)
         => args.TryGetPropertyValue(key, out JsonNode? n) && n is not null ? n.GetValue<string>() : null;

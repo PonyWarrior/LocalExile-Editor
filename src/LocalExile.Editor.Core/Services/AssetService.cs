@@ -8,6 +8,7 @@ using LocalExile.Client.AssetPipeline.UI;
 using LocalExile.Client.AssetPipeline.Vfx;
 using LocalExile.Editor.Core.Diagnostics;
 using LocalExile.Editor.Core.Diff;
+using LocalExile.Editor.Core.Tools;
 using LocalExile.Editor.Core.Transactions;
 using LocalExile.Editor.Core.Workspace;
 
@@ -47,11 +48,14 @@ public interface IAssetService : IDisposable
 {
     EditorWorkspace Workspace { get; }
     DocumentSession Session { get; }
+    WorkspaceTransactionLog TransactionLog { get; }
     PsgService Psg { get; }
     ObjFileService Obj { get; }
     UiService Ui { get; }
     TerrainService Terrain { get; }
     DataTableService Data { get; }
+    ShaderEnvService ShaderEnv { get; }
+    ExternalToolRegistry ExternalTools { get; }
 
     AssetReadResult ReadAsset(string virtualPath);
     AssetValidateResult ValidateAsset(string virtualPath);
@@ -65,18 +69,21 @@ public sealed class AssetService : IAssetService
 {
     public EditorWorkspace Workspace => Session.Workspace;
     public DocumentSession Session { get; }
+    public WorkspaceTransactionLog TransactionLog => Session.WorkspaceLog;
     public PsgService Psg { get; }
     public ObjFileService Obj { get; }
     public UiService Ui { get; }
     public TerrainService Terrain { get; }
     public DataTableService Data { get; }
+    public ShaderEnvService ShaderEnv { get; }
+    public ExternalToolRegistry ExternalTools { get; }
 
-    public AssetService(EditorWorkspace workspace)
-        : this(new DocumentSession(workspace))
+    public AssetService(EditorWorkspace workspace, ExternalToolRegistry? externalTools = null)
+        : this(new DocumentSession(workspace), externalTools)
     {
     }
 
-    public AssetService(DocumentSession session)
+    public AssetService(DocumentSession session, ExternalToolRegistry? externalTools = null)
     {
         Session = session ?? throw new ArgumentNullException(nameof(session));
         Psg = new PsgService(session);
@@ -84,6 +91,8 @@ public sealed class AssetService : IAssetService
         Ui = new UiService(session);
         Terrain = new TerrainService(session);
         Data = new DataTableService(session);
+        ShaderEnv = new ShaderEnvService(session);
+        ExternalTools = externalTools ?? new ExternalToolRegistry();
     }
 
     public AssetReadResult ReadAsset(string virtualPath)
@@ -119,6 +128,7 @@ public sealed class AssetService : IAssetService
         object? parsed = ext switch
         {
             ".ot" or ".otc" or ".ao" or ".aoc" or ".it" or ".itc" => Obj.Inspect(canonical),
+            ".geal" => Obj.InspectGeal(canonical),
             ".ui" => Ui.Inspect(canonical),
             _ when TerrainService.IsTerrainExtension(ext) => Terrain.Inspect(canonical),
             ".fxgraph" => FxGraphParser.ParseText(text),
@@ -293,6 +303,14 @@ public sealed class AssetService : IAssetService
                 {
                     ObjFileDocument doc = ObjFileCodec.Instance.Parse(bytes, canonical);
                     diags.AddRange(ObjFileCodec.Instance.Validate(doc, canonical).Select(d => EditorDiagnostic.FromAssetDiagnostic(d, canonical)));
+                    break;
+                }
+
+                case ".geal":
+                {
+                    string gealText = AssetTextEncoding.NormalizeToLf(AssetTextEncoding.Decode(bytes));
+                    GealScript script = GealAstCodec.Parse(gealText);
+                    diags.AddRange(GealAstCodec.Validate(script, canonical).Select(d => EditorDiagnostic.FromAssetDiagnostic(d, canonical)));
                     break;
                 }
 
