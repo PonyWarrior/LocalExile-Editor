@@ -1,0 +1,464 @@
+using System.Text.Encodings.Web;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
+using LocalExile.Editor.Core.Diagnostics;
+using LocalExile.Editor.Core.Services;
+
+namespace LocalExile.Editor.Mcp;
+
+public sealed record McpServerOptions(
+    string Workspace,
+    string? Bundles = null,
+    bool AllowWrites = false);
+
+/// <summary>
+/// Spec-compliant Offline MCP Server over stdio JSON-RPC 2.0 (<c>initialize</c>, <c>ping</c>,
+/// <c>tools/list</c>, <c>tools/call</c>, <c>resources/list</c>, <c>resources/read</c>).
+/// </summary>
+public sealed class McpServer
+{
+    public const string ProtocolVersion = "2024-11-05";
+    public const string ServerName = "le-editor-mcp";
+    public const string ServerVersion = "0.1.0";
+
+    private static readonly JsonSerializerOptions JsonOptions = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+        WriteIndented = false,
+    };
+
+    private readonly IAssetService _assets;
+
+    public McpServer(IAssetService assets)
+    {
+        _assets = assets ?? throw new ArgumentNullException(nameof(assets));
+    }
+
+    public async Task RunAsync(TextReader input, TextWriter output, CancellationToken cancellationToken = default)
+    {
+        while (!cancellationToken.IsCancellationRequested)
+        {
+            string? line = await input.ReadLineAsync(cancellationToken).ConfigureAwait(false);
+            if (line is null)
+            {
+                break;
+            }
+
+            if (string.IsNullOrWhiteSpace(line))
+            {
+                continue;
+            }
+
+            string? response = HandleLine(line);
+            if (response is not null)
+            {
+                await output.WriteLineAsync(response.AsMemory(), cancellationToken).ConfigureAwait(false);
+                await output.FlushAsync(cancellationToken).ConfigureAwait(false);
+            }
+        }
+    }
+
+    public string? HandleLine(string jsonLine)
+    {
+        JsonNode? rootNode;
+        try
+        {
+            rootNode = JsonNode.Parse(jsonLine);
+        }
+        catch (JsonException ex)
+        {
+            return BuildErrorResponse(null, -32700, $"Parse error: {ex.Message}");
+        }
+
+        if (rootNode is not JsonObject req)
+        {
+            return BuildErrorResponse(null, -32600, "Invalid Request: expected JSON object.");
+        }
+
+        JsonNode? id = req["id"]?.DeepClone();
+        string? method = req["method"]?.GetValue<string>();
+        if (string.IsNullOrWhiteSpace(method))
+        {
+            return BuildErrorResponse(id, -32600, "Invalid Request: missing 'method'.");
+        }
+
+        // JSON-RPC notifications (no id) require no response.
+        if (id is null && method.StartsWith("notifications/", StringComparison.Ordinal))
+        {
+            return null;
+        }
+
+        JsonObject? @params = req["params"] as JsonObject;
+
+        try
+        {
+            JsonNode result = method switch
+            {
+                "initialize" => HandleInitialize(),
+                "ping" => new JsonObject(),
+                "tools/list" => HandleToolsList(),
+                "tools/call" => HandleToolsCall(@params),
+                "resources/list" => HandleResourcesList(),
+                "resources/read" => HandleResourcesRead(@params),
+                _ => throw new JsonRpcMethodNotFoundException(method),
+            };
+
+            if (id is null)
+            {
+                return null;
+            }
+
+            var response = new JsonObject
+            {
+                ["jsonrpc"] = "2.0",
+                ["id"] = id,
+                ["result"] = result,
+            };
+            return response.ToJsonString(JsonOptions);
+        }
+        catch (JsonRpcMethodNotFoundException ex)
+        {
+            return id is null ? null : BuildErrorResponse(id, -32601, $"Method not found: '{ex.Method}'.");
+        }
+        catch (EditorException ex)
+        {
+            return id is null ? null : BuildErrorResponse(id, -32602, $"{ex.ErrorCode}: {ex.Message}");
+        }
+        catch (Exception ex)
+        {
+            return id is null ? null : BuildErrorResponse(id, -32603, $"Internal error: {ex.Message}");
+        }
+    }
+
+    private static JsonObject HandleInitialize() => new()
+    {
+        ["protocolVersion"] = ProtocolVersion,
+        ["capabilities"] = new JsonObject
+        {
+            ["tools"] = new JsonObject { ["listChanged"] = false },
+            ["resources"] = new JsonObject { ["subscribe"] = false, ["listChanged"] = false },
+        },
+        ["serverInfo"] = new JsonObject
+        {
+            ["name"] = ServerName,
+            ["version"] = ServerVersion,
+        },
+    };
+
+    private static JsonObject HandleToolsList()
+    {
+        var arr = new JsonArray();
+        foreach (McpToolDefinition tool in McpToolCatalog.All)
+        {
+            arr.Add(new JsonObject
+            {
+                ["name"] = tool.Name,
+                ["description"] = tool.Description,
+                ["inputSchema"] = tool.InputSchema.DeepClone(),
+                ["annotations"] = new JsonObject
+                {
+                    ["readOnlyHint"] = tool.ReadOnlyHint,
+                    ["destructiveHint"] = tool.DestructiveHint,
+                },
+            });
+        }
+
+        return new JsonObject { ["tools"] = arr };
+    }
+
+    private JsonObject HandleResourcesList() => new()
+    {
+        ["resources"] = new JsonArray
+        {
+            new JsonObject
+            {
+                ["uri"] = "le://workspace/status",
+                ["name"] = "Workspace Status",
+                ["description"] = "Current workspace root, bundles archive status, write mode, and transaction counts.",
+                ["mimeType"] = "application/json",
+            },
+            new JsonObject
+            {
+                ["uri"] = "le://transactions/history",
+                ["name"] = "Transaction History",
+                ["description"] = "Undo/redo transaction log for the active editor session.",
+                ["mimeType"] = "application/json",
+            },
+        },
+    };
+
+    private JsonObject HandleResourcesRead(JsonObject? @params)
+    {
+        string uri = @params?["uri"]?.GetValue<string>()
+            ?? throw new EditorException(EditorErrorCodes.InvalidArgument, "Missing required 'uri'.");
+
+        string text;
+        if (uri == "le://workspace/status")
+        {
+            text = JsonSerializer.Serialize(new
+            {
+                workspaceRoot = _assets.Workspace.WorkspaceRoot,
+                bundlesRoot = _assets.Workspace.BundlesRoot,
+                hasStockArchive = _assets.Workspace.HasStockArchive,
+                allowWrites = _assets.Workspace.AllowWrites,
+                undoCount = _assets.Session.Transactions.UndoCount,
+                redoCount = _assets.Session.Transactions.RedoCount,
+            }, JsonOptions);
+        }
+        else if (uri == "le://transactions/history")
+        {
+            text = JsonSerializer.Serialize(new
+            {
+                undoCount = _assets.Session.Transactions.UndoCount,
+                redoCount = _assets.Session.Transactions.RedoCount,
+                history = _assets.Session.Transactions.GetHistory(),
+            }, JsonOptions);
+        }
+        else if (uri.StartsWith("le://asset/", StringComparison.OrdinalIgnoreCase))
+        {
+            string virtualPath = uri["le://asset/".Length..];
+            AssetReadResult read = _assets.ReadAsset(virtualPath);
+            text = JsonSerializer.Serialize(read, JsonOptions);
+        }
+        else
+        {
+            throw new EditorException(EditorErrorCodes.NotFound, $"Unknown resource URI: '{uri}'.");
+        }
+
+        return new JsonObject
+        {
+            ["contents"] = new JsonArray
+            {
+                new JsonObject
+                {
+                    ["uri"] = uri,
+                    ["mimeType"] = "application/json",
+                    ["text"] = text,
+                },
+            },
+        };
+    }
+
+    private JsonObject HandleToolsCall(JsonObject? @params)
+    {
+        string name = @params?["name"]?.GetValue<string>()
+            ?? throw new EditorException(EditorErrorCodes.InvalidArgument, "Missing tool 'name'.");
+        JsonObject args = @params?["arguments"] as JsonObject ?? new JsonObject();
+
+        try
+        {
+            object payload = DispatchTool(name, args);
+            bool isError = payload is AssetOperationResult<AssetReadResult> r1 && !r1.Ok
+                        || payload is AssetOperationResult<PsgInspectResult> r2 && !r2.Ok
+                        || payload is AssetOperationResult<ObjInspectResult> r3 && !r3.Ok
+                        || payload is AssetOperationResult<UiInspectResult> r4 && !r4.Ok
+                        || payload is AssetOperationResult<TerrainInspectResult> r5 && !r5.Ok
+                        || payload is AssetOperationResult<UndoRedoResult> r6 && !r6.Ok
+                        || payload is AssetOperationResult<SqliteStageResult> r7 && !r7.Ok;
+
+            string json = JsonSerializer.Serialize(payload, JsonOptions);
+            return BuildToolResult(json, isError);
+        }
+        catch (EditorException ex)
+        {
+            var errPayload = AssetOperationResult<object>.Failure(ex.ErrorCode, ex.Message, ex.Diagnostics);
+            return BuildToolResult(JsonSerializer.Serialize(errPayload, JsonOptions), isError: true);
+        }
+        catch (Exception ex)
+        {
+            var errPayload = AssetOperationResult<object>.Failure(EditorErrorCodes.InternalError, ex.Message);
+            return BuildToolResult(JsonSerializer.Serialize(errPayload, JsonOptions), isError: true);
+        }
+    }
+
+    private object DispatchTool(string name, JsonObject args)
+    {
+        return name switch
+        {
+            "workspace_list" => AssetOperationResult<object>.Success(_assets.Workspace.ListFiles(
+                GetString(args, "prefix"),
+                GetString(args, "extension"),
+                GetInt(args, "limit") ?? 200,
+                GetBool(args, "includeStock") ?? true)),
+
+            "workspace_search" => AssetOperationResult<object>.Success(_assets.Workspace.Search(
+                RequireString(args, "query"),
+                GetString(args, "prefix"),
+                GetString(args, "extension"),
+                GetInt(args, "limit") ?? 100,
+                GetBool(args, "searchContent") ?? false)),
+
+            "asset_read" => AssetOperationResult<AssetReadResult>.Success(_assets.ReadAsset(RequireString(args, "path"))),
+
+            "asset_validate" => AssetOperationResult<AssetValidateResult>.Success(_assets.ValidateAsset(RequireString(args, "path"))),
+
+            "asset_diff" => AssetOperationResult<SemanticDiff>.Success(_assets.DiffAsset(
+                RequireString(args, "path"),
+                GetString(args, "proposedText"))),
+
+            "asset_patch" => _assets.PatchAsset(
+                RequireString(args, "path"),
+                new AssetPatchRequest(
+                    Text: GetString(args, "text"),
+                    Base64: GetString(args, "base64"),
+                    Find: GetString(args, "find"),
+                    Replace: GetString(args, "replace")),
+                dryRun: GetBool(args, "dryRun") ?? false),
+
+            "asset_undo" => _assets.Undo(),
+
+            "asset_redo" => _assets.Redo(),
+
+            "psg_inspect" => AssetOperationResult<PsgInspectResult>.Success(_assets.Psg.Inspect(
+                RequireString(args, "path"),
+                GetUInt(args, "nodeId"),
+                GetInt(args, "groupIndex"),
+                GetInt(args, "limit") ?? 100)),
+
+            "psg_edit" => _assets.Psg.Edit(
+                RequireString(args, "path"),
+                new PsgEditRequest(
+                    Action: RequireString(args, "action"),
+                    NodeId: GetUInt(args, "nodeId"),
+                    TargetNodeId: GetUInt(args, "targetNodeId"),
+                    GroupIndex: GetInt(args, "groupIndex"),
+                    X: GetFloat(args, "x"),
+                    Y: GetFloat(args, "y"),
+                    Orbit: GetUInt(args, "orbit"),
+                    OrbitIndex: GetUInt(args, "orbitIndex")),
+                dryRun: GetBool(args, "dryRun") ?? false),
+
+            "obj_inspect" => AssetOperationResult<ObjInspectResult>.Success(_assets.Obj.Inspect(
+                RequireString(args, "path"),
+                GetBool(args, "resolveInheritance") ?? false)),
+
+            "obj_edit" => _assets.Obj.Edit(
+                RequireString(args, "path"),
+                new ObjEditRequest(
+                    Action: RequireString(args, "action"),
+                    Section: GetString(args, "section"),
+                    Key: GetString(args, "key"),
+                    Value: GetString(args, "value"),
+                    ScriptSource: GetString(args, "scriptSource"),
+                    ParentPath: GetString(args, "parentPath")),
+                dryRun: GetBool(args, "dryRun") ?? false),
+
+            "ui_inspect" => AssetOperationResult<UiInspectResult>.Success(_assets.Ui.Inspect(RequireString(args, "path"))),
+
+            "ui_edit" => _assets.Ui.Edit(
+                RequireString(args, "path"),
+                new UiEditRequest(
+                    Action: RequireString(args, "action"),
+                    ControlId: GetString(args, "controlId"),
+                    ControlType: GetString(args, "controlType"),
+                    ParentControlId: GetString(args, "parentControlId"),
+                    Key: GetString(args, "key"),
+                    Value: GetString(args, "value"),
+                    ConstName: GetString(args, "constName")),
+                dryRun: GetBool(args, "dryRun") ?? false),
+
+            "terrain_inspect" => AssetOperationResult<TerrainInspectResult>.Success(_assets.Terrain.Inspect(RequireString(args, "path"))),
+
+            "terrain_edit" => _assets.Terrain.Edit(
+                RequireString(args, "path"),
+                new TerrainEditRequest(
+                    Action: RequireString(args, "action"),
+                    Key: GetString(args, "key"),
+                    JsonPath: GetString(args, "jsonPath"),
+                    Value: GetJsonElement(args, "value"),
+                    StringValue: GetString(args, "stringValue"),
+                    NodeIndex: GetInt(args, "nodeIndex"),
+                    TargetNodeIndex: GetInt(args, "targetNodeIndex"),
+                    X: GetInt(args, "x"),
+                    Y: GetInt(args, "y"),
+                    Tag: GetString(args, "tag"),
+                    Row: GetInt(args, "row"),
+                    Col: GetInt(args, "col"),
+                    CellKind: GetString(args, "cellKind"),
+                    TagIndex: GetInt(args, "tagIndex"),
+                    LineIndex: GetInt(args, "lineIndex")),
+                dryRun: GetBool(args, "dryRun") ?? false),
+
+            "sqlite_schema" => AssetOperationResult<SqliteSchemaResult>.Success(_assets.Data.GetSqliteSchema(RequireString(args, "path"))),
+
+            "sqlite_query" => AssetOperationResult<SqliteQueryResult>.Success(_assets.Data.QuerySqlite(
+                RequireString(args, "path"),
+                RequireString(args, "sql"),
+                GetInt(args, "limit") ?? 200)),
+
+            "dat_inspect" => AssetOperationResult<DatInspectResult>.Success(_assets.Data.InspectDat(
+                RequireString(args, "path"),
+                GetString(args, "tableName"),
+                GetInt(args, "offset") ?? 0,
+                GetInt(args, "limit") ?? 50,
+                GetString(args, "filter"))),
+
+            _ => throw new EditorException(EditorErrorCodes.NotFound, $"Unknown tool '{name}'."),
+        };
+    }
+
+    private static JsonObject BuildToolResult(string jsonText, bool isError) => new()
+    {
+        ["content"] = new JsonArray
+        {
+            new JsonObject
+            {
+                ["type"] = "text",
+                ["text"] = jsonText,
+            },
+        },
+        ["isError"] = isError,
+    };
+
+    private static string BuildErrorResponse(JsonNode? id, int code, string message)
+    {
+        var obj = new JsonObject
+        {
+            ["jsonrpc"] = "2.0",
+            ["id"] = id,
+            ["error"] = new JsonObject
+            {
+                ["code"] = code,
+                ["message"] = message,
+            },
+        };
+        return obj.ToJsonString(JsonOptions);
+    }
+
+    private static string RequireString(JsonObject args, string key)
+        => GetString(args, key) ?? throw new EditorException(EditorErrorCodes.InvalidArgument, $"Missing required parameter '{key}'.");
+
+    private static string? GetString(JsonObject args, string key)
+        => args.TryGetPropertyValue(key, out JsonNode? n) && n is not null ? n.GetValue<string>() : null;
+
+    private static int? GetInt(JsonObject args, string key)
+        => args.TryGetPropertyValue(key, out JsonNode? n) && n is not null ? n.GetValue<int>() : null;
+
+    private static uint? GetUInt(JsonObject args, string key)
+        => args.TryGetPropertyValue(key, out JsonNode? n) && n is not null ? n.GetValue<uint>() : null;
+
+    private static float? GetFloat(JsonObject args, string key)
+        => args.TryGetPropertyValue(key, out JsonNode? n) && n is not null ? n.GetValue<float>() : null;
+
+    private static bool? GetBool(JsonObject args, string key)
+        => args.TryGetPropertyValue(key, out JsonNode? n) && n is not null ? n.GetValue<bool>() : null;
+
+    private static JsonElement? GetJsonElement(JsonObject args, string key)
+    {
+        if (!args.TryGetPropertyValue(key, out JsonNode? n) || n is null)
+        {
+            return null;
+        }
+
+        using JsonDocument doc = JsonDocument.Parse(n.ToJsonString());
+        return doc.RootElement.Clone();
+    }
+
+    private sealed class JsonRpcMethodNotFoundException(string method) : Exception
+    {
+        public string Method { get; } = method;
+    }
+}

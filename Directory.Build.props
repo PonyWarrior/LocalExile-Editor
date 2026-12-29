@@ -1,0 +1,12 @@
+<Project>
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <Deterministic>true</Deterministic>
+    <LeceRepoRoot Condition="'$(LeceRepoRoot)' == ''">$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)..\wt-lece-codecs'))</LeceRepoRoot>
+    <AssetPipelineProject>$(LeceRepoRoot)\src\LocalExile.Client.AssetPipeline\LocalExile.Client.AssetPipeline.csproj</AssetPipelineProject>
+  </PropertyGroup>
+</Project>

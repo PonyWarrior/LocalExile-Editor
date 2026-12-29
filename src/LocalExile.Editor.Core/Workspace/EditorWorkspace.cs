@@ -1,0 +1,404 @@
+using System.Text;
+using LocalExile.Client.AssetPipeline.Codecs;
+using LocalExile.Client.AssetPipeline.Dat64;
+using LocalExile.Editor.Core.Diagnostics;
+
+namespace LocalExile.Editor.Core.Workspace;
+
+public sealed record WorkspaceFileEntry(
+    string VirtualPath,
+    string Source,
+    long SizeBytes,
+    string Extension);
+
+public sealed record WorkspaceSearchHit(
+    string VirtualPath,
+    string Source,
+    string MatchKind,
+    int? LineNumber = null,
+    string? Snippet = null);
+
+/// <summary>
+/// Layered workspace VFS: writable mod/project directory overlaid over an optional read-only stock
+/// <c>Bundles2</c> / <c>Content.ggpk</c> archive, enforcing strict path confinement and atomic writes with <c>.bak</c> rollback.
+/// </summary>
+public sealed class EditorWorkspace : IDisposable
+{
+    private readonly IGameArchiveReader? _stockArchive;
+    private readonly string _rootWithSeparator;
+
+    public string WorkspaceRoot { get; }
+    public string? BundlesRoot { get; }
+    public bool AllowWrites { get; }
+    public bool HasStockArchive => _stockArchive is not null;
+
+    public EditorWorkspace(string workspaceRoot, string? bundlesRoot = null, bool allowWrites = false)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(workspaceRoot);
+        WorkspaceRoot = Path.GetFullPath(workspaceRoot);
+        Directory.CreateDirectory(WorkspaceRoot);
+        _rootWithSeparator = WorkspaceRoot.EndsWith(Path.DirectorySeparatorChar)
+            ? WorkspaceRoot
+            : WorkspaceRoot + Path.DirectorySeparatorChar;
+        AllowWrites = allowWrites;
+
+        if (!string.IsNullOrWhiteSpace(bundlesRoot))
+        {
+            BundlesRoot = Path.GetFullPath(bundlesRoot);
+            _stockArchive = GameArchiveReader.Open(BundlesRoot);
+        }
+    }
+
+    /// <summary>
+    /// Validates and canonicalizes a virtual path, rejecting traversal (<c>..</c>), drive letters,
+    /// absolute paths, NUL/control chars, and symlinks escaping <see cref="WorkspaceRoot"/>.
+    /// </summary>
+    public string NormalizeVirtualPath(string virtualPath)
+    {
+        if (string.IsNullOrWhiteSpace(virtualPath))
+        {
+            throw new EditorException(EditorErrorCodes.PathOutsideWorkspace, "Asset path must not be empty.");
+        }
+
+        if (virtualPath.IndexOf('\0') >= 0 || virtualPath.Any(char.IsControl))
+        {
+            throw new EditorException(EditorErrorCodes.PathOutsideWorkspace, $"Asset path contains invalid control characters: '{virtualPath}'.");
+        }
+
+        string normalized = virtualPath.Replace('\\', '/').Trim();
+        if (normalized.StartsWith('/') || normalized.Contains(':') || Path.IsPathRooted(virtualPath))
+        {
+            throw new EditorException(EditorErrorCodes.PathOutsideWorkspace, $"Absolute or rooted path is forbidden: '{virtualPath}'.");
+        }
+
+        string[] segments = normalized.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        if (segments.Length == 0)
+        {
+            throw new EditorException(EditorErrorCodes.PathOutsideWorkspace, "Asset path must not be empty.");
+        }
+
+        foreach (string seg in segments)
+        {
+            if (seg is "." or "..")
+            {
+                throw new EditorException(EditorErrorCodes.PathOutsideWorkspace, $"Path traversal segment '{seg}' is forbidden: '{virtualPath}'.");
+            }
+        }
+
+        string canonical = string.Join('/', segments);
+        _ = ResolveWorkspaceFullPath(canonical);
+        return canonical;
+    }
+
+    public string ResolveWorkspaceFullPath(string canonicalVirtualPath)
+    {
+        string combined = Path.Combine(WorkspaceRoot, canonicalVirtualPath.Replace('/', Path.DirectorySeparatorChar));
+        string full = Path.GetFullPath(combined);
+
+        if (!full.StartsWith(_rootWithSeparator, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new EditorException(
+                EditorErrorCodes.PathOutsideWorkspace,
+                $"Resolved path escapes workspace root: '{canonicalVirtualPath}'.");
+        }
+
+        // Reject reparse points / symlinks escaping the workspace root.
+        string? cursor = File.Exists(full) ? full : Path.GetDirectoryName(full);
+        while (!string.IsNullOrEmpty(cursor) && cursor.StartsWith(WorkspaceRoot, StringComparison.OrdinalIgnoreCase))
+        {
+            if (File.Exists(cursor) || Directory.Exists(cursor))
+            {
+                FileSystemInfo fsi = Directory.Exists(cursor) ? new DirectoryInfo(cursor) : new FileInfo(cursor);
+                if (fsi.LinkTarget is not null)
+                {
+                    string target = Path.GetFullPath(fsi.ResolveLinkTarget(returnFinalTarget: true)?.FullName ?? fsi.LinkTarget);
+                    if (!target.StartsWith(_rootWithSeparator, StringComparison.OrdinalIgnoreCase)
+                        && !string.Equals(target, WorkspaceRoot, StringComparison.OrdinalIgnoreCase))
+                    {
+                        throw new EditorException(
+                            EditorErrorCodes.PathOutsideWorkspace,
+                            $"Symlink target escapes workspace root: '{canonicalVirtualPath}'.");
+                    }
+                }
+            }
+
+            if (string.Equals(cursor, WorkspaceRoot, StringComparison.OrdinalIgnoreCase))
+            {
+                break;
+            }
+
+            cursor = Path.GetDirectoryName(cursor);
+        }
+
+        return full;
+    }
+
+    public bool WorkspaceFileExists(string virtualPath)
+    {
+        string canonical = NormalizeVirtualPath(virtualPath);
+        return File.Exists(ResolveWorkspaceFullPath(canonical));
+    }
+
+    public bool Exists(string virtualPath)
+    {
+        string canonical = NormalizeVirtualPath(virtualPath);
+        if (File.Exists(ResolveWorkspaceFullPath(canonical)))
+        {
+            return true;
+        }
+
+        return _stockArchive?.FileExists(canonical) ?? false;
+    }
+
+    public bool TryReadBytes(string virtualPath, out byte[] data, out string source)
+    {
+        string canonical = NormalizeVirtualPath(virtualPath);
+        string full = ResolveWorkspaceFullPath(canonical);
+        if (File.Exists(full))
+        {
+            data = File.ReadAllBytes(full);
+            source = "workspace";
+            return true;
+        }
+
+        if (_stockArchive is not null && _stockArchive.TryReadFile(canonical, out byte[] stockData))
+        {
+            data = stockData;
+            source = "stock";
+            return true;
+        }
+
+        data = [];
+        source = "none";
+        return false;
+    }
+
+    public byte[] ReadBytes(string virtualPath, out string source)
+    {
+        if (!TryReadBytes(virtualPath, out byte[] data, out source))
+        {
+            throw new EditorException(EditorErrorCodes.NotFound, $"Asset not found: '{virtualPath}'.");
+        }
+
+        return data;
+    }
+
+    public bool TryReadStockBytes(string virtualPath, out byte[] data)
+    {
+        string canonical = NormalizeVirtualPath(virtualPath);
+        if (_stockArchive is not null && _stockArchive.TryReadFile(canonical, out byte[] stockData))
+        {
+            data = stockData;
+            return true;
+        }
+
+        data = [];
+        return false;
+    }
+
+    public void EnsureWritesAllowed()
+    {
+        if (!AllowWrites)
+        {
+            throw new EditorException(
+                EditorErrorCodes.ReadOnlyMode,
+                "Workspace is open in read-only mode. Pass --allow-writes to enable mutations.");
+        }
+    }
+
+    /// <summary>Atomically writes <paramref name="bytes"/> into the workspace overlay with a <c>.bak</c> backup.</summary>
+    public void WriteAtomic(string virtualPath, byte[] bytes)
+    {
+        EnsureWritesAllowed();
+        string canonical = NormalizeVirtualPath(virtualPath);
+        string full = ResolveWorkspaceFullPath(canonical);
+        string? dir = Path.GetDirectoryName(full);
+        if (!string.IsNullOrEmpty(dir))
+        {
+            Directory.CreateDirectory(dir);
+        }
+
+        string tmpPath = $"{full}.le-tmp.{Guid.NewGuid():N}";
+        string bakPath = $"{full}.bak";
+        try
+        {
+            File.WriteAllBytes(tmpPath, bytes);
+            if (File.Exists(full))
+            {
+                File.Copy(full, bakPath, overwrite: true);
+            }
+
+            File.Move(tmpPath, full, overwrite: true);
+        }
+        finally
+        {
+            if (File.Exists(tmpPath))
+            {
+                try { File.Delete(tmpPath); } catch { /* best-effort cleanup */ }
+            }
+        }
+    }
+
+    public void DeleteAtomic(string virtualPath)
+    {
+        EnsureWritesAllowed();
+        string canonical = NormalizeVirtualPath(virtualPath);
+        string full = ResolveWorkspaceFullPath(canonical);
+        if (File.Exists(full))
+        {
+            File.Copy(full, $"{full}.bak", overwrite: true);
+            File.Delete(full);
+        }
+    }
+
+    public IReadOnlyList<WorkspaceFileEntry> ListFiles(
+        string? prefix = null,
+        string? extension = null,
+        int limit = 200,
+        bool includeStock = true)
+    {
+        string normPrefix = string.IsNullOrWhiteSpace(prefix)
+            ? string.Empty
+            : prefix.Replace('\\', '/').TrimStart('/');
+        string? normExt = string.IsNullOrWhiteSpace(extension)
+            ? null
+            : (extension.StartsWith('.') ? extension : "." + extension);
+
+        int max = Math.Clamp(limit, 1, 5000);
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var results = new List<WorkspaceFileEntry>();
+
+        if (Directory.Exists(WorkspaceRoot))
+        {
+            foreach (string file in Directory.EnumerateFiles(WorkspaceRoot, "*", SearchOption.AllDirectories))
+            {
+                string rel = Path.GetRelativePath(WorkspaceRoot, file).Replace('\\', '/');
+                if (IsInternalMetadataPath(rel))
+                {
+                    continue;
+                }
+
+                if (!MatchesFilter(rel, normPrefix, normExt))
+                {
+                    continue;
+                }
+
+                if (seen.Add(rel))
+                {
+                    var fi = new FileInfo(file);
+                    results.Add(new WorkspaceFileEntry(rel, "workspace", fi.Length, Path.GetExtension(rel)));
+                    if (results.Count >= max)
+                    {
+                        return results;
+                    }
+                }
+            }
+        }
+
+        if (includeStock && _stockArchive is not null)
+        {
+            foreach (string stockPath in _stockArchive.ListPaths(string.IsNullOrEmpty(normPrefix) ? null : normPrefix))
+            {
+                if (!MatchesFilter(stockPath, normPrefix, normExt))
+                {
+                    continue;
+                }
+
+                if (seen.Add(stockPath))
+                {
+                    results.Add(new WorkspaceFileEntry(stockPath, "stock", -1, Path.GetExtension(stockPath)));
+                    if (results.Count >= max)
+                    {
+                        return results;
+                    }
+                }
+            }
+        }
+
+        return results;
+    }
+
+    public IReadOnlyList<WorkspaceSearchHit> Search(
+        string query,
+        string? prefix = null,
+        string? extension = null,
+        int limit = 100,
+        bool searchContent = false)
+    {
+        if (string.IsNullOrWhiteSpace(query))
+        {
+            throw new EditorException(EditorErrorCodes.InvalidArgument, "Search query must not be empty.");
+        }
+
+        int max = Math.Clamp(limit, 1, 1000);
+        var hits = new List<WorkspaceSearchHit>();
+        IReadOnlyList<WorkspaceFileEntry> files = ListFiles(prefix, extension, limit: 2000, includeStock: !searchContent);
+
+        foreach (WorkspaceFileEntry entry in files)
+        {
+            if (hits.Count >= max)
+            {
+                break;
+            }
+
+            if (entry.VirtualPath.Contains(query, StringComparison.OrdinalIgnoreCase))
+            {
+                hits.Add(new WorkspaceSearchHit(entry.VirtualPath, entry.Source, "path"));
+                continue;
+            }
+
+            if (searchContent && entry.Source == "workspace" && entry.SizeBytes is >= 0 and <= 2 * 1024 * 1024)
+            {
+                if (!TryReadBytes(entry.VirtualPath, out byte[] raw, out _))
+                {
+                    continue;
+                }
+
+                string text = AssetTextEncoding.NormalizeToLf(AssetTextEncoding.Decode(raw));
+                string[] lines = text.Split('\n');
+                for (int i = 0; i < lines.Length && hits.Count < max; i++)
+                {
+                    if (lines[i].Contains(query, StringComparison.OrdinalIgnoreCase))
+                    {
+                        string snippet = lines[i].Trim();
+                        if (snippet.Length > 160)
+                        {
+                            snippet = snippet[..160] + "...";
+                        }
+
+                        hits.Add(new WorkspaceSearchHit(entry.VirtualPath, entry.Source, "content", i + 1, snippet));
+                        break;
+                    }
+                }
+            }
+        }
+
+        return hits;
+    }
+
+    private static bool IsInternalMetadataPath(string relPath)
+        => relPath.StartsWith(".git/", StringComparison.OrdinalIgnoreCase)
+           || relPath.StartsWith(".le-editor/", StringComparison.OrdinalIgnoreCase)
+           || relPath.EndsWith(".bak", StringComparison.OrdinalIgnoreCase)
+           || relPath.Contains(".le-tmp.", StringComparison.OrdinalIgnoreCase);
+
+    private static bool MatchesFilter(string relPath, string prefix, string? ext)
+    {
+        if (!string.IsNullOrEmpty(prefix) && !relPath.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        if (ext is not null && !relPath.EndsWith(ext, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        return true;
+    }
+
+    public void Dispose()
+    {
+        _stockArchive?.Dispose();
+    }
+}

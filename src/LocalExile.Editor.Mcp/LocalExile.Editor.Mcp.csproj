@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>le-editor-mcp</AssemblyName>
+    <RootNamespace>LocalExile.Editor.Mcp</RootNamespace>
+    <Description>LocalExile Offline Editor MCP Server over stdio JSON-RPC 2.0.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\LocalExile.Editor.Core\LocalExile.Editor.Core.csproj" />
+  </ItemGroup>
+</Project>

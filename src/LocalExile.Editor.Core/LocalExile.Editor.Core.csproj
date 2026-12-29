@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <AssemblyName>LocalExile.Editor.Core</AssemblyName>
+    <RootNamespace>LocalExile.Editor.Core</RootNamespace>
+    <Description>Shared headless editor engine for LocalExile (VFS, transactions, undo/redo, diagnostics, semantic diff, and F1-F9 asset services).</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="$(AssetPipelineProject)" />
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.12" />
+    <PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" Version="2.1.12" />
+  </ItemGroup>
+</Project>

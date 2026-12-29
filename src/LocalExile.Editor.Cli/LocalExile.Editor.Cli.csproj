@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>le-editor</AssemblyName>
+    <RootNamespace>LocalExile.Editor.Cli</RootNamespace>
+    <Description>LocalExile Headless Editor CLI driving LocalExile.Editor.Core.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\LocalExile.Editor.Core\LocalExile.Editor.Core.csproj" />
+    <ProjectReference Include="..\LocalExile.Editor.Mcp\LocalExile.Editor.Mcp.csproj" />
+  </ItemGroup>
+</Project>
