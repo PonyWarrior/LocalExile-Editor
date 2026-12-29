@@ -37,6 +37,8 @@ public sealed class TransactionLog
     private long _undoBytes;
     private int _sequence;
 
+    internal SemaphoreSlim MutationSemaphore { get; } = new(1, 1);
+
     public TransactionLog(int maxHistoryCount = DefaultMaxHistoryCount, long maxHistoryBytes = DefaultMaxHistoryBytes)
     {
         _maxHistoryCount = Math.Max(1, maxHistoryCount);
@@ -69,146 +71,160 @@ public sealed class TransactionLog
     public TransactionRecord Undo(EditorWorkspace workspace)
     {
         workspace.EnsureWritesAllowed();
-        TransactionRecord record;
-        lock (_gate)
-        {
-            if (_undoStack.Last is null)
-            {
-                throw new EditorException(EditorErrorCodes.NotFound, "Nothing to undo.");
-            }
-
-            record = _undoStack.Last.Value;
-        }
-
-        // Apply inverse in reverse order; roll back already-applied changes on failure.
-        var applied = new List<FileChangeRecord>(record.Changes.Count);
+        MutationSemaphore.Wait();
         try
         {
-            for (int i = record.Changes.Count - 1; i >= 0; i--)
+            TransactionRecord record;
+            lock (_gate)
             {
-                FileChangeRecord change = record.Changes[i];
-                if (change.ExistedBefore && change.BeforeBytes is not null)
+                if (_undoStack.Last is null)
                 {
-                    workspace.WriteAtomic(change.VirtualPath, change.BeforeBytes);
-                }
-                else
-                {
-                    workspace.DeleteAtomic(change.VirtualPath);
+                    throw new EditorException(EditorErrorCodes.NotFound, "Nothing to undo.");
                 }
 
-                applied.Add(change);
+                record = _undoStack.Last.Value;
             }
-        }
-        catch
-        {
-            for (int i = applied.Count - 1; i >= 0; i--)
+
+            // Apply inverse in reverse order; roll back already-applied changes on failure.
+            var applied = new List<FileChangeRecord>(record.Changes.Count);
+            try
             {
-                FileChangeRecord reverted = applied[i];
-                try
+                for (int i = record.Changes.Count - 1; i >= 0; i--)
                 {
-                    if (reverted.AfterBytes is not null)
+                    FileChangeRecord change = record.Changes[i];
+                    if (change.ExistedBefore && change.BeforeBytes is not null)
                     {
-                        workspace.WriteAtomic(reverted.VirtualPath, reverted.AfterBytes);
+                        workspace.WriteAtomic(change.VirtualPath, change.BeforeBytes);
                     }
                     else
                     {
-                        workspace.DeleteAtomic(reverted.VirtualPath);
+                        workspace.DeleteAtomic(change.VirtualPath);
+                    }
+
+                    applied.Add(change);
+                }
+            }
+            catch
+            {
+                for (int i = applied.Count - 1; i >= 0; i--)
+                {
+                    FileChangeRecord reverted = applied[i];
+                    try
+                    {
+                        if (reverted.AfterBytes is not null)
+                        {
+                            workspace.WriteAtomic(reverted.VirtualPath, reverted.AfterBytes);
+                        }
+                        else
+                        {
+                            workspace.DeleteAtomic(reverted.VirtualPath);
+                        }
+                    }
+                    catch
+                    {
+                        // Best-effort rollback; preserve original exception.
                     }
                 }
-                catch
+
+                throw;
+            }
+
+            lock (_gate)
+            {
+                LinkedListNode<TransactionRecord>? node = _undoStack.FindLast(record);
+                if (node is not null)
                 {
-                    // Best-effort rollback; preserve original exception.
+                    _undoStack.Remove(node);
+                    _undoBytes = Math.Max(0, _undoBytes - EstimateRecordBytes(record));
+                    _redoStack.AddLast(record);
                 }
             }
 
-            throw;
+            return record;
         }
-
-        lock (_gate)
+        finally
         {
-            LinkedListNode<TransactionRecord>? node = _undoStack.FindLast(record);
-            if (node is not null)
-            {
-                _undoStack.Remove(node);
-                _undoBytes = Math.Max(0, _undoBytes - EstimateRecordBytes(record));
-            }
-
-            _redoStack.AddLast(record);
+            MutationSemaphore.Release();
         }
-
-        return record;
     }
 
     public TransactionRecord Redo(EditorWorkspace workspace)
     {
         workspace.EnsureWritesAllowed();
-        TransactionRecord record;
-        lock (_gate)
-        {
-            if (_redoStack.Last is null)
-            {
-                throw new EditorException(EditorErrorCodes.NotFound, "Nothing to redo.");
-            }
-
-            record = _redoStack.Last.Value;
-        }
-
-        var applied = new List<FileChangeRecord>(record.Changes.Count);
+        MutationSemaphore.Wait();
         try
         {
-            foreach (FileChangeRecord change in record.Changes)
+            TransactionRecord record;
+            lock (_gate)
             {
-                if (change.AfterBytes is not null)
+                if (_redoStack.Last is null)
                 {
-                    workspace.WriteAtomic(change.VirtualPath, change.AfterBytes);
-                }
-                else
-                {
-                    workspace.DeleteAtomic(change.VirtualPath);
+                    throw new EditorException(EditorErrorCodes.NotFound, "Nothing to redo.");
                 }
 
-                applied.Add(change);
+                record = _redoStack.Last.Value;
             }
-        }
-        catch
-        {
-            for (int i = applied.Count - 1; i >= 0; i--)
+
+            var applied = new List<FileChangeRecord>(record.Changes.Count);
+            try
             {
-                FileChangeRecord redone = applied[i];
-                try
+                foreach (FileChangeRecord change in record.Changes)
                 {
-                    if (redone.ExistedBefore && redone.BeforeBytes is not null)
+                    if (change.AfterBytes is not null)
                     {
-                        workspace.WriteAtomic(redone.VirtualPath, redone.BeforeBytes);
+                        workspace.WriteAtomic(change.VirtualPath, change.AfterBytes);
                     }
                     else
                     {
-                        workspace.DeleteAtomic(redone.VirtualPath);
+                        workspace.DeleteAtomic(change.VirtualPath);
+                    }
+
+                    applied.Add(change);
+                }
+            }
+            catch
+            {
+                for (int i = applied.Count - 1; i >= 0; i--)
+                {
+                    FileChangeRecord redone = applied[i];
+                    try
+                    {
+                        if (redone.ExistedBefore && redone.BeforeBytes is not null)
+                        {
+                            workspace.WriteAtomic(redone.VirtualPath, redone.BeforeBytes);
+                        }
+                        else
+                        {
+                            workspace.DeleteAtomic(redone.VirtualPath);
+                        }
+                    }
+                    catch
+                    {
+                        // Best-effort rollback; preserve original exception.
                     }
                 }
-                catch
+
+                throw;
+            }
+
+            lock (_gate)
+            {
+                LinkedListNode<TransactionRecord>? node = _redoStack.FindLast(record);
+                if (node is not null)
                 {
-                    // Best-effort rollback; preserve original exception.
+                    _redoStack.Remove(node);
+                    _undoStack.AddLast(record);
+                    _undoBytes += EstimateRecordBytes(record);
+                    TrimUndoHistoryLocked();
                 }
             }
 
-            throw;
+            return record;
         }
-
-        lock (_gate)
+        finally
         {
-            LinkedListNode<TransactionRecord>? node = _redoStack.FindLast(record);
-            if (node is not null)
-            {
-                _redoStack.Remove(node);
-            }
-
-            _undoStack.AddLast(record);
-            _undoBytes += EstimateRecordBytes(record);
-            TrimUndoHistoryLocked();
+            MutationSemaphore.Release();
         }
-
-        return record;
     }
 
     public IReadOnlyList<TransactionSummary> GetHistory()
@@ -299,18 +315,27 @@ public sealed class DocumentSession : IDisposable
         }
 
         Workspace.EnsureWritesAllowed();
-        bool existedInWorkspace = Workspace.WorkspaceFileExists(canonical);
-        byte[]? beforeBytes = existedInWorkspace ? File.ReadAllBytes(Workspace.ResolveWorkspaceFullPath(canonical)) : null;
+        string txId;
+        Transactions.MutationSemaphore.Wait();
+        try
+        {
+            bool existedInWorkspace = Workspace.WorkspaceFileExists(canonical);
+            byte[]? beforeBytes = existedInWorkspace ? File.ReadAllBytes(Workspace.ResolveWorkspaceFullPath(canonical)) : null;
 
-        Workspace.WriteAtomic(canonical, newBytes);
-        string txId = Transactions.NextId();
-        var record = new TransactionRecord(
-            txId,
-            description,
-            DateTimeOffset.UtcNow,
-            [new FileChangeRecord(canonical, beforeBytes, newBytes, existedInWorkspace)],
-            diff);
-        Transactions.Push(record);
+            Workspace.WriteAtomic(canonical, newBytes);
+            txId = Transactions.NextId();
+            var record = new TransactionRecord(
+                txId,
+                description,
+                DateTimeOffset.UtcNow,
+                [new FileChangeRecord(canonical, beforeBytes, newBytes, existedInWorkspace)],
+                diff);
+            Transactions.Push(record);
+        }
+        finally
+        {
+            Transactions.MutationSemaphore.Release();
+        }
 
         return AssetOperationResult<T>.Success(
             data,

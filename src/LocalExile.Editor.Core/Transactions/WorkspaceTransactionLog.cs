@@ -191,91 +191,99 @@ public sealed class WorkspaceTransactionLog
     {
         _workspace.EnsureWritesAllowed();
 
-        List<StagedFileEdit> stagedList;
-        lock (_gate)
-        {
-            if (_staged.Count == 0)
-            {
-                return new WorkspaceCommitResult(null, "No staged changes.", [], UndoCount, RedoCount);
-            }
-
-            stagedList = _staged.Values.OrderBy(static s => s.VirtualPath, StringComparer.OrdinalIgnoreCase).ToList();
-        }
-
-        var changes = new List<FileChangeRecord>(stagedList.Count);
-        var diffEntries = new List<SemanticDiffEntry>();
-
+        _transactions.MutationSemaphore.Wait();
         try
         {
-            foreach (StagedFileEdit edit in stagedList)
+            List<StagedFileEdit> stagedList;
+            lock (_gate)
             {
-                bool existed = _workspace.WorkspaceFileExists(edit.VirtualPath);
-                byte[]? beforeBytes = existed ? File.ReadAllBytes(_workspace.ResolveWorkspaceFullPath(edit.VirtualPath)) : null;
-
-                _workspace.WriteAtomic(edit.VirtualPath, edit.NewBytes);
-                changes.Add(new FileChangeRecord(edit.VirtualPath, beforeBytes, edit.NewBytes, existed));
-
-                string kind = existed ? "modified" : "added";
-                diffEntries.Add(new SemanticDiffEntry(
-                    kind,
-                    edit.VirtualPath,
-                    beforeBytes is null ? null : $"{beforeBytes.Length} bytes",
-                    $"{edit.NewBytes.Length} bytes"));
-            }
-        }
-        catch
-        {
-            // Roll back already-written files in reverse order so a mid-batch failure leaves disk clean.
-            for (int i = changes.Count - 1; i >= 0; i--)
-            {
-                FileChangeRecord applied = changes[i];
-                try
+                if (_staged.Count == 0)
                 {
-                    if (applied.ExistedBefore && applied.BeforeBytes is not null)
+                    return new WorkspaceCommitResult(null, "No staged changes.", [], UndoCount, RedoCount);
+                }
+
+                stagedList = _staged.Values.OrderBy(static s => s.VirtualPath, StringComparer.OrdinalIgnoreCase).ToList();
+            }
+
+            var changes = new List<FileChangeRecord>(stagedList.Count);
+            var diffEntries = new List<SemanticDiffEntry>();
+
+            try
+            {
+                foreach (StagedFileEdit edit in stagedList)
+                {
+                    bool existed = _workspace.WorkspaceFileExists(edit.VirtualPath);
+                    byte[]? beforeBytes = existed ? File.ReadAllBytes(_workspace.ResolveWorkspaceFullPath(edit.VirtualPath)) : null;
+
+                    _workspace.WriteAtomic(edit.VirtualPath, edit.NewBytes);
+                    changes.Add(new FileChangeRecord(edit.VirtualPath, beforeBytes, edit.NewBytes, existed));
+
+                    string kind = existed ? "modified" : "added";
+                    diffEntries.Add(new SemanticDiffEntry(
+                        kind,
+                        edit.VirtualPath,
+                        beforeBytes is null ? null : $"{beforeBytes.Length} bytes",
+                        $"{edit.NewBytes.Length} bytes"));
+                }
+            }
+            catch
+            {
+                // Roll back already-written files in reverse order so a mid-batch failure leaves disk clean.
+                for (int i = changes.Count - 1; i >= 0; i--)
+                {
+                    FileChangeRecord applied = changes[i];
+                    try
                     {
-                        _workspace.WriteAtomic(applied.VirtualPath, applied.BeforeBytes);
+                        if (applied.ExistedBefore && applied.BeforeBytes is not null)
+                        {
+                            _workspace.WriteAtomic(applied.VirtualPath, applied.BeforeBytes);
+                        }
+                        else
+                        {
+                            _workspace.DeleteAtomic(applied.VirtualPath);
+                        }
                     }
-                    else
+                    catch
                     {
-                        _workspace.DeleteAtomic(applied.VirtualPath);
+                        // Best-effort rollback; preserve original exception.
                     }
                 }
-                catch
-                {
-                    // Best-effort rollback; preserve original exception.
-                }
+
+                throw;
             }
 
-            throw;
-        }
+            string txId = _transactions.NextId();
+            string desc = string.IsNullOrWhiteSpace(description)
+                ? (stagedList.Count == 1 ? stagedList[0].Description : $"commit:{stagedList.Count} files")
+                : description;
+            var diff = new SemanticDiff($"Committed {stagedList.Count} file(s).", diffEntries);
+            var record = new TransactionRecord(txId, desc, DateTimeOffset.UtcNow, changes, diff);
+            _transactions.Push(record);
 
-        string txId = _transactions.NextId();
-        string desc = string.IsNullOrWhiteSpace(description)
-            ? (stagedList.Count == 1 ? stagedList[0].Description : $"commit:{stagedList.Count} files")
-            : description;
-        var diff = new SemanticDiff($"Committed {stagedList.Count} file(s).", diffEntries);
-        var record = new TransactionRecord(txId, desc, DateTimeOffset.UtcNow, changes, diff);
-        _transactions.Push(record);
-
-        lock (_gate)
-        {
-            // Remove only the exact staged edits that were committed; preserve concurrent StageEdit calls.
-            foreach (StagedFileEdit committed in stagedList)
+            lock (_gate)
             {
-                if (_staged.TryGetValue(committed.VirtualPath, out StagedFileEdit? current)
-                    && ReferenceEquals(current, committed))
+                // Remove only the exact staged edits that were committed; preserve concurrent StageEdit calls.
+                foreach (StagedFileEdit committed in stagedList)
                 {
-                    _staged.Remove(committed.VirtualPath);
+                    if (_staged.TryGetValue(committed.VirtualPath, out StagedFileEdit? current)
+                        && ReferenceEquals(current, committed))
+                    {
+                        _staged.Remove(committed.VirtualPath);
+                    }
                 }
             }
-        }
 
-        return new WorkspaceCommitResult(
-            txId,
-            desc,
-            stagedList.Select(static s => s.VirtualPath).ToList(),
-            UndoCount,
-            RedoCount);
+            return new WorkspaceCommitResult(
+                txId,
+                desc,
+                stagedList.Select(static s => s.VirtualPath).ToList(),
+                UndoCount,
+                RedoCount);
+        }
+        finally
+        {
+            _transactions.MutationSemaphore.Release();
+        }
     }
 
     /// <summary>Discards all uncommitted staged edits without touching files on disk.</summary>

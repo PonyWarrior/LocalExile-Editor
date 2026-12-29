@@ -124,9 +124,9 @@ public sealed class EditorWorkspace : IDisposable
                 $"Resolved path escapes workspace root: '{canonicalVirtualPath}'.");
         }
 
-        // Reject reparse points / symlinks escaping the workspace root, including dangling symlinks at full.
+        // Reject reparse points / symlinks escaping the workspace root or entering forbidden metadata paths.
         string? cursor = full;
-        while (!string.IsNullOrEmpty(cursor) && IsInsideOrEqualWorkspace(cursor))
+        while (!string.IsNullOrEmpty(cursor) && cursor.StartsWith(_rootWithSeparator, PathComparison))
         {
             FileSystemInfo fsi = Directory.Exists(cursor) ? new DirectoryInfo(cursor) : new FileInfo(cursor);
             string? linkTarget = fsi.LinkTarget;
@@ -153,11 +153,20 @@ public sealed class EditorWorkspace : IDisposable
                         EditorErrorCodes.PathOutsideWorkspace,
                         $"Symlink target escapes workspace root: '{canonicalVirtualPath}'.");
                 }
-            }
 
-            if (string.Equals(cursor, WorkspaceRoot, PathComparison))
+                string relTarget = Path.GetRelativePath(WorkspaceRoot, target).Replace('\\', '/');
+                if (IsInternalMetadataPath(relTarget))
+                {
+                    throw new EditorException(
+                        EditorErrorCodes.PathOutsideWorkspace,
+                        $"Symlink target enters forbidden metadata path: '{canonicalVirtualPath}'.");
+                }
+            }
+            else if (fsi.Exists && fsi.Attributes.HasFlag(FileAttributes.ReparsePoint))
             {
-                break;
+                throw new EditorException(
+                    EditorErrorCodes.PathOutsideWorkspace,
+                    $"Reparse point is forbidden in workspace path: '{canonicalVirtualPath}'.");
             }
 
             cursor = Path.GetDirectoryName(cursor);
@@ -452,12 +461,25 @@ public sealed class EditorWorkspace : IDisposable
     }
 
     private static bool IsInternalMetadataPath(string relPath)
-        => relPath.Equals(".git", StringComparison.OrdinalIgnoreCase)
-           || relPath.StartsWith(".git/", StringComparison.OrdinalIgnoreCase)
-           || relPath.Equals(".le-editor", StringComparison.OrdinalIgnoreCase)
-           || relPath.StartsWith(".le-editor/", StringComparison.OrdinalIgnoreCase)
-           || relPath.EndsWith(".bak", StringComparison.OrdinalIgnoreCase)
-           || relPath.Contains(".le-tmp.", StringComparison.OrdinalIgnoreCase);
+    {
+        if (string.IsNullOrEmpty(relPath) || relPath == ".")
+        {
+            return false;
+        }
+
+        foreach (string seg in relPath.Split('/', StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (seg.Equals(".git", StringComparison.OrdinalIgnoreCase)
+                || seg.Equals(".le-editor", StringComparison.OrdinalIgnoreCase)
+                || seg.EndsWith(".bak", StringComparison.OrdinalIgnoreCase)
+                || seg.Contains(".le-tmp.", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
 
     private static bool MatchesFilter(string relPath, string prefix, string? ext)
     {

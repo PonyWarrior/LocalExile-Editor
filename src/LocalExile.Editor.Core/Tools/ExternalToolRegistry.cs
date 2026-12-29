@@ -111,7 +111,7 @@ public sealed class ExternalToolRegistry
     /// <summary>Builds Blender CLI arguments for opening/processing an exported <c>.glb</c> (from <c>.smd</c>/<c>.sm</c>/<c>.ast</c>/<c>.tgm</c>).</summary>
     public static IReadOnlyList<string> BuildBlenderGlbArgs(string glbPath, string? pythonScriptPath = null, bool background = false)
     {
-        ValidateCliPath(glbPath, nameof(glbPath), allowControlChars: true);
+        ValidateCliPath(glbPath, nameof(glbPath));
         var args = new List<string>();
         if (background)
         {
@@ -239,7 +239,7 @@ public sealed class ExternalToolRegistry
         return list.ToArray();
     }
 
-    private static void ValidateCliPath(string path, string paramName, bool allowControlChars = false)
+    private static void ValidateCliPath(string path, string paramName)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path, paramName);
         if (path.TrimStart().StartsWith('-'))
@@ -247,7 +247,7 @@ public sealed class ExternalToolRegistry
             throw new ArgumentException($"Path '{path}' must not start with '-' (option injection guard).", paramName);
         }
 
-        if (!allowControlChars && (path.IndexOf('\0') >= 0 || path.IndexOf('\r') >= 0 || path.IndexOf('\n') >= 0))
+        if (path.IndexOf('\0') >= 0 || path.IndexOf('\r') >= 0 || path.IndexOf('\n') >= 0)
         {
             throw new ArgumentException("Path must not contain NUL or newline characters.", paramName);
         }

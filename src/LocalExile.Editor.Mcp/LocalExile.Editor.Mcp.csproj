@@ -8,5 +8,6 @@
 
   <ItemGroup>
     <ProjectReference Include="..\LocalExile.Editor.Core\LocalExile.Editor.Core.csproj" />
+    <InternalsVisibleTo Include="LocalExile.Editor.Tests" />
   </ItemGroup>
 </Project>

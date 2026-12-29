@@ -152,6 +152,10 @@ public sealed class LiveBridgeClient : IDisposable
         {
             throw new EditorException(LiveErrorCodes.LiveDisconnected, $"Could not reach {uri}: {ex.Message}", inner: ex);
         }
+        catch (IOException ex)
+        {
+            throw new EditorException(LiveErrorCodes.LiveDisconnected, $"Connection interrupted while reading response from {uri}: {ex.Message}", inner: ex);
+        }
     }
 
     private async Task<IReadOnlyList<SseFrame>> TailSseAsync(
@@ -212,6 +216,10 @@ public sealed class LiveBridgeClient : IDisposable
                 catch (OperationCanceledException) when (!ct.IsCancellationRequested)
                 {
                     throw new EditorException(LiveErrorCodes.LiveDisconnected, $"Timed out reading SSE error body from {uri}.");
+                }
+                catch (IOException ex)
+                {
+                    throw new EditorException(LiveErrorCodes.LiveDisconnected, $"Connection interrupted while reading SSE error body from {uri}: {ex.Message}", inner: ex);
                 }
 
                 throw new EditorException(

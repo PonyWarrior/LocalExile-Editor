@@ -176,25 +176,19 @@ public sealed class McpServer
     internal static async Task<(string? Line, bool TooLong)> ReadBoundedLineAsync(TextReader reader, int maxChars, CancellationToken ct)
     {
         var sb = new StringBuilder();
-        char[] buf = new char[4096];
+        char[] single = new char[1];
         bool sawAny = false;
 
         while (true)
         {
-            int next = reader.Peek();
-            if (next < 0)
-            {
-                return sawAny ? (sb.ToString(), false) : (null, false);
-            }
-
-            int chInt = await ReadCharAsync(reader, buf, ct).ConfigureAwait(false);
-            if (chInt < 0)
+            int n = await reader.ReadAsync(single.AsMemory(0, 1), ct).ConfigureAwait(false);
+            if (n == 0)
             {
                 return sawAny ? (sb.ToString(), false) : (null, false);
             }
 
             sawAny = true;
-            char ch = (char)chInt;
+            char ch = single[0];
             if (ch == '\n')
             {
                 if (sb.Length > 0 && sb[^1] == '\r')
@@ -214,8 +208,8 @@ public sealed class McpServer
                 // Drain remaining characters until newline or EOF.
                 while (true)
                 {
-                    int drain = await ReadCharAsync(reader, buf, ct).ConfigureAwait(false);
-                    if (drain < 0 || drain == '\n')
+                    int drain = await reader.ReadAsync(single.AsMemory(0, 1), ct).ConfigureAwait(false);
+                    if (drain == 0 || single[0] == '\n')
                     {
                         break;
                     }
@@ -224,12 +218,6 @@ public sealed class McpServer
                 return (null, true);
             }
         }
-    }
-
-    private static async ValueTask<int> ReadCharAsync(TextReader reader, char[] singleBuf, CancellationToken ct)
-    {
-        int n = await reader.ReadAsync(singleBuf.AsMemory(0, 1), ct).ConfigureAwait(false);
-        return n == 0 ? -1 : singleBuf[0];
     }
 
     private static JsonObject HandleInitialize() => new()
