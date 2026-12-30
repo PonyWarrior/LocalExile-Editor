@@ -37,6 +37,11 @@ public sealed class LiveBridgeViewModel : ViewModelBase, IDisposable
     private bool _disposed;
 
     private LiveMcpOptions _liveOptions;
+    private readonly ClientRestartConfig? _clientRestartConfig;
+    private readonly IClientProcessRunner _processRunner;
+    private int? _lastLaunchedClientPid;
+    private bool _isRestartingClient;
+    private readonly AsyncRelayCommand _restartClientCommand;
     private string _clientUrlText;
     private string _clientTokenText;
     private string _serverUrlText;
@@ -55,10 +60,16 @@ public sealed class LiveBridgeViewModel : ViewModelBase, IDisposable
     private string _liveDetailsText = "Configure loopback LECE and Gateway URLs, then click Connect.";
     private string _statusMessage = "Disconnected";
 
-    public LiveBridgeViewModel(LiveMcpOptions? liveOptions = null, bool allowWrites = false)
+    public LiveBridgeViewModel(
+        LiveMcpOptions? liveOptions = null,
+        bool allowWrites = false,
+        ClientRestartConfig? clientRestartConfig = null,
+        IClientProcessRunner? processRunner = null)
     {
         AllowWrites = allowWrites;
         _liveOptions = liveOptions ?? new LiveMcpOptions();
+        _clientRestartConfig = clientRestartConfig;
+        _processRunner = processRunner ?? OsClientProcessRunner.Instance;
         LiveEndpointConfig? clientEp = SafeResolve(() => LiveEndpointDiscovery.ResolveClientEndpoint(_liveOptions));
         LiveEndpointConfig? serverEp = SafeResolve(() => LiveEndpointDiscovery.ResolveServerEndpoint(_liveOptions));
 
@@ -71,6 +82,11 @@ public sealed class LiveBridgeViewModel : ViewModelBase, IDisposable
 
         ConnectCommand = new AsyncRelayCommand(() => ConnectAsync(), onError: reportError);
         DisconnectCommand = new RelayCommand(Disconnect);
+        _restartClientCommand = new AsyncRelayCommand(
+            () => RestartClientAsync(),
+            () => CanRestartClient && !IsRestartingClient,
+            onError: reportError);
+        RestartClientCommand = _restartClientCommand;
         TailClientSseCommand = new AsyncRelayCommand(() => TailClientSseAsync(), onError: reportError);
         TailServerPacketsCommand = new AsyncRelayCommand(() => TailServerPacketsAsync(), onError: reportError);
         ClearEventLogCommand = new RelayCommand(() => RunOnUiThread(() => SseEventLog.Clear()));
@@ -84,6 +100,22 @@ public sealed class LiveBridgeViewModel : ViewModelBase, IDisposable
     }
 
     public bool AllowWrites { get; }
+
+    public ClientRestartConfig? ClientRestartConfig => _clientRestartConfig;
+
+    public bool CanRestartClient => _clientRestartConfig is { IsConfigured: true };
+
+    public bool IsRestartingClient
+    {
+        get => _isRestartingClient;
+        private set
+        {
+            if (SetField(ref _isRestartingClient, value))
+            {
+                _restartClientCommand.RaiseCanExecuteChanged();
+            }
+        }
+    }
 
     public bool HasConfiguredEndpoints =>
         !string.IsNullOrWhiteSpace(ClientUrlText) || !string.IsNullOrWhiteSpace(ServerUrlText);
@@ -110,6 +142,7 @@ public sealed class LiveBridgeViewModel : ViewModelBase, IDisposable
 
     public ICommand ConnectCommand { get; }
     public ICommand DisconnectCommand { get; }
+    public ICommand RestartClientCommand { get; }
     public ICommand TailClientSseCommand { get; }
     public ICommand TailServerPacketsCommand { get; }
     public ICommand ClearEventLogCommand { get; }
@@ -234,6 +267,203 @@ public sealed class LiveBridgeViewModel : ViewModelBase, IDisposable
                 LiveDetailsText = details;
                 StatusMessage = $"Live Bridge — LECE: {nextClientStatus} | Core: {nextServerStatus}";
             });
+        }
+    }
+
+    public async Task<bool> RestartClientAsync(TimeSpan? healthTimeout = null, CancellationToken ct = default)
+    {
+        ClientRestartConfig? cfg = _clientRestartConfig;
+        if (cfg is null || !cfg.IsConfigured)
+        {
+            RunOnUiThread(() => StatusMessage = "Client restart is not configured (launch via Live mode to enable).");
+            return false;
+        }
+
+        if (!_processRunner.FileExists(cfg.ClientExePath))
+        {
+            RunOnUiThread(() => StatusMessage = $"Cannot restart client: executable not found at '{cfg.ClientExePath}'.");
+            return false;
+        }
+
+        (CancellationTokenSource linkedCts, long generation) = BeginOperation(ct);
+        using (linkedCts)
+        {
+            CancellationToken token = linkedCts.Token;
+            if (token.IsCancellationRequested)
+            {
+                return false;
+            }
+
+            RunOnUiThread(() =>
+            {
+                IsRestartingClient = true;
+                StatusMessage = "Restarting client...";
+                AppendEventLogCore("[CLIENT RESTART] Stopping tracked sandboxed client...");
+            });
+
+            try
+            {
+                int? trackedPid = ClientRestartGuard.TryReadPidFile(cfg.PidFilePath) ?? _lastLaunchedClientPid;
+                if (trackedPid.HasValue)
+                {
+                    string? runningPath = _processRunner.TryGetProcessExecutablePath(trackedPid.Value);
+                    if (!string.IsNullOrWhiteSpace(runningPath))
+                    {
+                        if (!ClientRestartGuard.IsExecutablePathMatch(runningPath, cfg.ClientExePath))
+                        {
+                            string mismatchMsg = $"Refused to stop pid {trackedPid.Value}: executable path mismatch ('{runningPath}' != '{cfg.ClientExePath}').";
+                            RunOnUiThread(() =>
+                            {
+                                StatusMessage = mismatchMsg;
+                                AppendEventLogCore($"[CLIENT RESTART BLOCKED] {mismatchMsg}");
+                            });
+                            return false;
+                        }
+
+                        _processRunner.TryStopProcess(trackedPid.Value);
+                    }
+                }
+
+                (LiveEndpointConfig? clientEp, _, _, _, _) = ResolveCurrentEndpoints();
+                var envVars = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+                int? port = cfg.LecePort ?? clientEp?.BaseUri.Port;
+                if (port is > 0 and <= 65535)
+                {
+                    envVars["LECE_CTL_PORT"] = port.Value.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                }
+
+                string? leceToken = !string.IsNullOrWhiteSpace(clientEp?.BearerToken)
+                    ? clientEp.BearerToken
+                    : !string.IsNullOrWhiteSpace(ClientTokenText)
+                        ? ClientTokenText.Trim()
+                        : null;
+                if (!string.IsNullOrWhiteSpace(leceToken))
+                {
+                    envVars["LECE_CTL_TOKEN"] = leceToken;
+                }
+
+                string? overlayDir = !string.IsNullOrWhiteSpace(cfg.LeceOverlayDir)
+                    ? cfg.LeceOverlayDir
+                    : _liveOptions.SearchDirectory;
+                if (!string.IsNullOrWhiteSpace(overlayDir))
+                {
+                    envVars["LECE_OVERLAY_DIR"] = overlayDir;
+                }
+
+                int newPid = _processRunner.StartProcess(
+                    cfg.ClientExePath,
+                    cfg.WorkingDirectory,
+                    cfg.Arguments,
+                    envVars);
+                _lastLaunchedClientPid = newPid;
+                ClientRestartGuard.WritePidFile(cfg.PidFilePath, newPid);
+
+                if (clientEp is null)
+                {
+                    RunOnUiThread(() =>
+                    {
+                        StatusMessage = $"Client restarted (pid {newPid}).";
+                        AppendEventLogCore($"[CLIENT RESTART] Launched pid {newPid} (no LECE endpoint configured).");
+                    });
+                    return true;
+                }
+
+                RunOnUiThread(() =>
+                {
+                    IsClientConnected = false;
+                    ClientStatus = "Restarting...";
+                    StatusMessage = $"Client restarted (pid {newPid}), waiting for LECE...";
+                    AppendEventLogCore($"[CLIENT RESTART] Launched pid {newPid}; polling {clientEp.BaseUri}/health...");
+                });
+
+                TimeSpan timeout = healthTimeout ?? TimeSpan.FromSeconds(20);
+                TimeSpan pollDelay = timeout < TimeSpan.FromSeconds(1)
+                    ? TimeSpan.FromMilliseconds(25)
+                    : TimeSpan.FromMilliseconds(350);
+                DateTime deadline = DateTime.UtcNow + timeout;
+                bool leceReady = false;
+
+                using (var bridge = new LiveBridgeClient(clientEp, null))
+                {
+                    while (DateTime.UtcNow < deadline && !token.IsCancellationRequested && IsCurrentGeneration(generation))
+                    {
+                        try
+                        {
+                            JsonNode? health = await bridge.GetClientJsonAsync("/health", token).ConfigureAwait(false);
+                            if (health is not null)
+                            {
+                                leceReady = true;
+                                break;
+                            }
+                        }
+                        catch (OperationCanceledException) when (token.IsCancellationRequested)
+                        {
+                            return false;
+                        }
+                        catch
+                        {
+                            // Client is still booting or binding LECE HTTP port.
+                        }
+
+                        try
+                        {
+                            await Task.Delay(pollDelay, token).ConfigureAwait(false);
+                        }
+                        catch (OperationCanceledException) when (token.IsCancellationRequested)
+                        {
+                            return false;
+                        }
+                    }
+                }
+
+                if (!IsCurrentGeneration(generation) || token.IsCancellationRequested)
+                {
+                    return false;
+                }
+
+                if (leceReady)
+                {
+                    await ConnectAsync(token).ConfigureAwait(false);
+                    RunOnUiThread(() =>
+                    {
+                        StatusMessage = $"Client restarted (pid {newPid}), LECE reconnected.";
+                        AppendEventLogCore($"[CLIENT RESTART] LECE reconnected (pid {newPid}).");
+                    });
+                }
+                else
+                {
+                    RunOnUiThread(() =>
+                    {
+                        ClientStatus = "Starting (LECE pending)";
+                        StatusMessage = $"Client restarted (pid {newPid}), LECE /health timed out — click Connect once loaded.";
+                        AppendEventLogCore($"[CLIENT RESTART] Launched pid {newPid}; LECE /health timed out.");
+                    });
+                }
+
+                return true;
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+                return false;
+            }
+            catch (Exception ex)
+            {
+                if (IsCurrentGeneration(generation))
+                {
+                    RunOnUiThread(() =>
+                    {
+                        StatusMessage = $"Client restart failed: {ex.Message}";
+                        AppendEventLogCore($"[CLIENT RESTART ERROR] {ex.Message}");
+                    });
+                }
+
+                return false;
+            }
+            finally
+            {
+                RunOnUiThread(() => IsRestartingClient = false);
+            }
         }
     }
 

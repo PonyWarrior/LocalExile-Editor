@@ -165,19 +165,30 @@
         </StackPanel>
 
         <StackPanel DockPanel.Dock="Bottom" Spacing="4" Margin="0,8,0,0">
-          <TextBox PlaceholderText="Property key (tag / stage / type)" Text="{Binding EditPropertyKey}" />
-          <TextBox PlaceholderText="Property value" Text="{Binding EditPropertyValue}" />
+          <ComboBox ItemsSource="{Binding AvailablePropertyKeys}"
+                    Text="{Binding EditPropertyKey}"
+                    IsEditable="True"
+                    PlaceholderText="Property key"
+                    HorizontalAlignment="Stretch" />
+          <ComboBox ItemsSource="{Binding AvailablePropertyValues}"
+                    Text="{Binding EditPropertyValue}"
+                    IsEditable="True"
+                    PlaceholderText="Property value"
+                    HorizontalAlignment="Stretch" />
           <Button Content="Apply Property" Command="{Binding ApplyNodePropertyCommand}" HorizontalAlignment="Stretch" />
           <TextBlock Text="{Binding StatusMessage}" FontSize="11" Foreground="#8B949E" TextWrapping="Wrap" Margin="0,4,0,0" />
         </StackPanel>
 
-        <ListBox ItemsSource="{Binding SelectedNode.Properties}" Background="#0D1117">
+        <ListBox ItemsSource="{Binding SelectedNode.Properties}"
+                 SelectedItem="{Binding SelectedPropertyItem}"
+                 Background="#0D1117">
           <ListBox.ItemTemplate>
             <DataTemplate>
-              <StackPanel Orientation="Horizontal" Spacing="6">
+              <StackPanel Orientation="Horizontal" Spacing="6" ToolTip.Tip="{Binding ReadOnlyHint}">
                 <TextBlock Text="{Binding Key}" FontWeight="SemiBold" Foreground="#D2A8FF" FontSize="12" />
                 <TextBlock Text=":" Foreground="#8B949E" FontSize="12" />
                 <TextBlock Text="{Binding Value}" Foreground="#E6EDF3" FontSize="12" />
+                <TextBlock Text="(read-only)" IsVisible="{Binding IsReadOnly}" Foreground="#6E7681" FontSize="10" VerticalAlignment="Center" />
               </StackPanel>
             </DataTemplate>
           </ListBox.ItemTemplate>

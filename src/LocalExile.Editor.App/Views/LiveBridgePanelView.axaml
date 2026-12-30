@@ -11,7 +11,8 @@
           <TextBox Width="230" Margin="0,0,8,4" PlaceholderText="Core RPC URL (http://127.0.0.1:port)" Text="{Binding ServerUrlText}" />
           <TextBox Width="180" Margin="0,0,8,4" PlaceholderText="Core Bearer Token" Text="{Binding ServerTokenText}" />
           <Button Content="Connect" Margin="0,0,8,4" Command="{Binding ConnectCommand}" />
-          <Button Content="Disconnect" Margin="0,0,0,4" Command="{Binding DisconnectCommand}" />
+          <Button Content="Disconnect" Margin="0,0,8,4" Command="{Binding DisconnectCommand}" />
+          <Button Content="Restart Client" Margin="0,0,0,4" IsVisible="{Binding CanRestartClient}" Command="{Binding RestartClientCommand}" ToolTip.Tip="Safely restart the isolated sandboxed PoE client and reconnect LECE" />
         </WrapPanel>
         <StackPanel Orientation="Horizontal" Spacing="16">
           <TextBlock Text="{Binding ClientStatus, StringFormat='LECE (E-LECE-01): {0}'}" Foreground="#8AB4F8" FontSize="12" FontWeight="SemiBold" />

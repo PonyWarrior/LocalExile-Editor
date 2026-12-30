@@ -30,7 +30,22 @@ public sealed partial class App : Application
                 SearchDirectory: workspaceRoot,
                 AllowWrites: Program.StartupAllowWrites);
 
-            var vm = MainWindowViewModel.CreateDefault(workspaceRoot, Program.StartupBundles, Program.StartupAllowWrites, liveOptions);
+            ClientRestartConfig? clientRestartConfig = !string.IsNullOrWhiteSpace(Program.StartupClientExe)
+                ? new ClientRestartConfig(
+                    ClientExePath: Program.StartupClientExe!,
+                    WorkingDirectory: Program.StartupClientWorkdir,
+                    Arguments: Program.StartupClientArgs,
+                    PidFilePath: Program.StartupClientPidFile,
+                    LecePort: Program.StartupLecePort,
+                    LeceOverlayDir: Program.StartupLeceOverlayDir ?? workspaceRoot)
+                : null;
+
+            var vm = MainWindowViewModel.CreateDefault(
+                workspaceRoot,
+                Program.StartupBundles,
+                Program.StartupAllowWrites,
+                liveOptions,
+                clientRestartConfig);
             var win = new MainWindow { DataContext = vm };
 
             if (Program.StartupNoActivate)

@@ -4,13 +4,18 @@ using System.Windows.Input;
 using Avalonia;
 using LocalExile.Client.AssetPipeline.Codecs;
 using LocalExile.Client.AssetPipeline.Graphs;
+using LocalExile.Client.AssetPipeline.Vfx;
 using LocalExile.Editor.Core.Diagnostics;
 using LocalExile.Editor.Core.Services;
 using LocalExile.Editor.Core.Workspace;
 
 namespace LocalExile.Editor.App.ViewModels;
 
-public sealed record GraphPropertyItem(string Key, string Value);
+public sealed record GraphPropertyItem(
+    string Key,
+    string Value,
+    bool IsReadOnly = false,
+    string? ReadOnlyHint = null);
 
 public sealed class GraphNodeViewModel : ViewModelBase
 {
@@ -27,7 +32,7 @@ public sealed class GraphNodeViewModel : ViewModelBase
     public string Kind { get; }
     public ObservableCollection<GraphPropertyItem> Properties { get; } = [];
 
-    public GraphNodeViewModel(GraphNodeDto dto)
+    public GraphNodeViewModel(GraphNodeDto dto, string format = "")
     {
         Id = dto.Id;
         _label = dto.Label;
@@ -38,7 +43,8 @@ public sealed class GraphNodeViewModel : ViewModelBase
         _rawY = dto.Y;
         foreach (KeyValuePair<string, string> kv in dto.Properties)
         {
-            Properties.Add(new GraphPropertyItem(kv.Key, kv.Value));
+            (bool isReadOnly, string? hint) = GraphViewModel.GetPropertyMetadata(format, kv.Key);
+            Properties.Add(new GraphPropertyItem(kv.Key, kv.Value, isReadOnly, hint));
         }
 
         if (dto.Properties.TryGetValue("x", out string? rxText)
@@ -209,6 +215,7 @@ public sealed class GraphViewModel : ViewModelBase
     private string _newNodeIdInput = string.Empty;
     private string _newNodeTypeInput = "ConstantFloat";
     private string _connectTargetNodeIdInput = string.Empty;
+    private GraphPropertyItem? _selectedPropertyItem;
     private string _editPropertyKey = string.Empty;
     private string _editPropertyValue = string.Empty;
     private string _statusMessage = "Select a .psg, .mat, .fxgraph, .dgr, or .tgr asset.";
@@ -255,6 +262,8 @@ public sealed class GraphViewModel : ViewModelBase
     public ObservableCollection<GraphNodeViewModel> Nodes { get; } = [];
     public ObservableCollection<GraphEdgeViewModel> Edges { get; } = [];
     public ObservableCollection<EditorDiagnostic> Diagnostics { get; } = [];
+    public ObservableCollection<string> AvailablePropertyKeys { get; } = [];
+    public ObservableCollection<string> AvailablePropertyValues { get; } = [];
 
     public bool HasNoNodes => Nodes.Count == 0;
     public bool IsPsgLoaded => string.Equals(LoadedFormat, "psg", StringComparison.OrdinalIgnoreCase);
@@ -341,6 +350,8 @@ public sealed class GraphViewModel : ViewModelBase
                 OnPropertyChanged(nameof(IsFxGraphLoaded));
                 OnPropertyChanged(nameof(IsSpatialGraphLoaded));
                 OnPropertyChanged(nameof(CanJumpToPassiveSkills));
+                RefreshAvailablePropertyKeys();
+                RefreshAvailablePropertyValues();
             }
         }
     }
@@ -368,15 +379,25 @@ public sealed class GraphViewModel : ViewModelBase
 
             if (SetField(ref _selectedNode, value))
             {
+                _selectedPropertyItem = null;
+                OnPropertyChanged(nameof(SelectedPropertyItem));
+                RefreshAvailablePropertyKeys();
+
                 if (_selectedNode is not null)
                 {
                     _selectedNode.IsSelected = true;
                     GraphPropertyItem? firstEditable = _selectedNode.Properties.FirstOrDefault(
-                        static p => p.Key is "tag" or "stage" or "type" or "defaultGraphInstance");
+                        static p => !p.IsReadOnly && p.Key is "tag" or "stage" or "type" or "defaultGraphInstance" or "orbit" or "orbitIndex")
+                        ?? _selectedNode.Properties.FirstOrDefault(static p => !p.IsReadOnly);
                     if (firstEditable is not null)
                     {
                         EditPropertyKey = firstEditable.Key;
                         EditPropertyValue = firstEditable.Value;
+                    }
+                    else if (AvailablePropertyKeys.Count > 0)
+                    {
+                        EditPropertyKey = AvailablePropertyKeys[0];
+                        EditPropertyValue = string.Empty;
                     }
                     else
                     {
@@ -431,7 +452,39 @@ public sealed class GraphViewModel : ViewModelBase
     public string NewNodeIdInput { get => _newNodeIdInput; set => SetField(ref _newNodeIdInput, value); }
     public string NewNodeTypeInput { get => _newNodeTypeInput; set => SetField(ref _newNodeTypeInput, value); }
     public string ConnectTargetNodeIdInput { get => _connectTargetNodeIdInput; set => SetField(ref _connectTargetNodeIdInput, value); }
-    public string EditPropertyKey { get => _editPropertyKey; set => SetField(ref _editPropertyKey, value); }
+
+    public GraphPropertyItem? SelectedPropertyItem
+    {
+        get => _selectedPropertyItem;
+        set
+        {
+            if (SetField(ref _selectedPropertyItem, value) && value is not null)
+            {
+                if (value.IsReadOnly)
+                {
+                    StatusMessage = value.ReadOnlyHint ?? $"'{value.Key}' is read-only.";
+                }
+                else
+                {
+                    EditPropertyKey = value.Key;
+                    EditPropertyValue = value.Value;
+                }
+            }
+        }
+    }
+
+    public string EditPropertyKey
+    {
+        get => _editPropertyKey;
+        set
+        {
+            if (SetField(ref _editPropertyKey, value))
+            {
+                RefreshAvailablePropertyValues();
+            }
+        }
+    }
+
     public string EditPropertyValue { get => _editPropertyValue; set => SetField(ref _editPropertyValue, value); }
     public string StatusMessage { get => _statusMessage; private set => SetField(ref _statusMessage, value); }
 
@@ -1220,20 +1273,53 @@ public sealed class GraphViewModel : ViewModelBase
         try
         {
             string id = SelectedNode.Id;
+            string propKey = EditPropertyKey.Trim();
+            string propValue = EditPropertyValue;
+
+            (bool isReadOnly, string? readOnlyHint) = GetPropertyMetadata(LoadedFormat, propKey);
+            if (isReadOnly)
+            {
+                StatusMessage = readOnlyHint ?? $"Property '{propKey}' is read-only.";
+                return;
+            }
+
+            string targetSelectId = id;
+            if (IsPsgLoaded && string.Equals(propKey, "nodeId", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(propValue))
+            {
+                targetSelectId = propValue.Trim();
+            }
+            else if (IsFxGraphLoaded && string.Equals(propKey, "type", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(propValue))
+            {
+                int colon = id.LastIndexOf(':');
+                if (colon >= 0)
+                {
+                    targetSelectId = $"{propValue.Trim()}{id[colon..]}";
+                }
+            }
+
             AssetOperationResult<GraphDocumentResult> res = _assets.Graph.Edit(
                 SelectedGraphAsset.VirtualPath,
                 new GraphEditRequest(
                     "set_node_property",
                     NodeId: id,
-                    PropertyKey: EditPropertyKey.Trim(),
-                    PropertyValue: EditPropertyValue));
+                    PropertyKey: propKey,
+                    PropertyValue: propValue));
 
             if (res.Ok && res.Data is not null)
             {
                 ApplyDocument(res.Data);
-                SelectNode(id);
+                if (!SelectNode(targetSelectId))
+                {
+                    SelectNode(id);
+                }
+
+                EditPropertyKey = propKey;
+                GraphPropertyItem? updatedProp = SelectedNode?.Properties.FirstOrDefault(
+                    p => string.Equals(p.Key, propKey, StringComparison.OrdinalIgnoreCase));
+                EditPropertyValue = updatedProp?.Value ?? propValue;
+
                 _onTransactionChanged();
-                StatusMessage = $"Updated '{EditPropertyKey.Trim()}' on node '{id}'.";
+                StatusMessage = $"Updated '{propKey}' on node '{targetSelectId}'.";
             }
             else
             {
@@ -1243,6 +1329,132 @@ public sealed class GraphViewModel : ViewModelBase
         catch (Exception ex)
         {
             StatusMessage = $"Update property error: {ex.Message}";
+        }
+    }
+
+    public static (bool IsReadOnly, string? Hint) GetPropertyMetadata(string format, string key)
+    {
+        string fmt = (format ?? string.Empty).Trim().ToLowerInvariant();
+        string k = (key ?? string.Empty).Trim();
+
+        return fmt switch
+        {
+            "psg" when k.Equals("passiveName", StringComparison.OrdinalIgnoreCase)
+                || k.Equals("passiveId", StringComparison.OrdinalIgnoreCase)
+                || k.Equals("nodeRole", StringComparison.OrdinalIgnoreCase)
+                => (true, "Read-only metadata from PassiveSkills.datc64. Click 'Jump to PassiveSkills.datc64' to edit."),
+            "dgr" or "tgr" when k.Equals("nodeIndex", StringComparison.OrdinalIgnoreCase)
+                || k.Equals("edgeCount", StringComparison.OrdinalIgnoreCase)
+                => (true, "Read-only derived terrain graph property."),
+            "fxgraph" when k.Equals("index", StringComparison.OrdinalIgnoreCase)
+                || k.Equals("parameterCount", StringComparison.OrdinalIgnoreCase)
+                => (true, "Read-only .fxgraph node metadata."),
+            "mat" when k.Equals("isJson", StringComparison.OrdinalIgnoreCase)
+                || k.Equals("keys", StringComparison.OrdinalIgnoreCase)
+                || k.Equals("kind", StringComparison.OrdinalIgnoreCase)
+                || k.Equals("path", StringComparison.OrdinalIgnoreCase)
+                => (true, "Read-only material graph summary property."),
+            _ => (false, null),
+        };
+    }
+
+    private void RefreshAvailablePropertyKeys()
+    {
+        var keys = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        void AddKey(string k)
+        {
+            if (!string.IsNullOrWhiteSpace(k) && seen.Add(k))
+            {
+                keys.Add(k);
+            }
+        }
+
+        string fmt = (LoadedFormat ?? string.Empty).Trim().ToLowerInvariant();
+        switch (fmt)
+        {
+            case "psg":
+                AddKey("orbit");
+                AddKey("orbitIndex");
+                AddKey("groupX");
+                AddKey("groupY");
+                AddKey("groupIndex");
+                AddKey("isRoot");
+                AddKey("nodeId");
+                break;
+
+            case "dgr":
+            case "tgr":
+                AddKey("tag");
+                AddKey("x");
+                AddKey("y");
+                break;
+
+            case "fxgraph":
+                AddKey("stage");
+                AddKey("type");
+                break;
+
+            case "mat":
+                AddKey("defaultGraphInstance");
+                AddKey("version");
+                AddKey("stage");
+                AddKey("graph");
+                AddKey("defaultgraphinstance.parent");
+                break;
+        }
+
+        if (SelectedNode is not null)
+        {
+            foreach (GraphPropertyItem prop in SelectedNode.Properties)
+            {
+                if (!prop.IsReadOnly)
+                {
+                    AddKey(prop.Key);
+                }
+                else if (fmt == "mat" && string.Equals(prop.Key, "keys", StringComparison.OrdinalIgnoreCase))
+                {
+                    foreach (string rawKey in prop.Value.Split(',', StringSplitOptions.RemoveEmptyEntries))
+                    {
+                        string trimmed = rawKey.Trim();
+                        if (!string.IsNullOrEmpty(trimmed)
+                            && !trimmed.Equals("defaultgraphinstance", StringComparison.OrdinalIgnoreCase))
+                        {
+                            AddKey(trimmed);
+                        }
+                    }
+                }
+            }
+        }
+
+        AvailablePropertyKeys.Clear();
+        foreach (string k in keys)
+        {
+            AvailablePropertyKeys.Add(k);
+        }
+    }
+
+    private void RefreshAvailablePropertyValues()
+    {
+        AvailablePropertyValues.Clear();
+        string fmt = (LoadedFormat ?? string.Empty).Trim().ToLowerInvariant();
+        string key = (EditPropertyKey ?? string.Empty).Trim().ToLowerInvariant();
+
+        IEnumerable<string> values = (fmt, key) switch
+        {
+            ("psg", "isroot") => ["true", "false"],
+            ("psg", "orbit") => ["0", "1", "2", "3", "4", "5", "6"],
+            ("psg", "orbitindex") => ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11"],
+            ("fxgraph", "stage") or ("mat", "stage") => ["pixel", "vertex", "geometry", "compute"],
+            ("fxgraph", "type") => FxGraphParser.BuiltInIntrinsicNodeTypes.OrderBy(static s => s, StringComparer.OrdinalIgnoreCase),
+            ("mat", "version") => ["1", "2", "3", "4", "5", "6"],
+            _ => [],
+        };
+
+        foreach (string v in values)
+        {
+            AvailablePropertyValues.Add(v);
         }
     }
 
@@ -1264,7 +1476,7 @@ public sealed class GraphViewModel : ViewModelBase
         var nodeMap = new Dictionary<string, GraphNodeViewModel>(doc.Nodes.Count, StringComparer.OrdinalIgnoreCase);
         foreach (GraphNodeDto n in doc.Nodes)
         {
-            var vm = new GraphNodeViewModel(n);
+            var vm = new GraphNodeViewModel(n, doc.Format);
             Nodes.Add(vm);
             nodeMap[n.Id] = vm;
         }

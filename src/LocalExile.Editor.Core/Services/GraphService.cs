@@ -323,12 +323,213 @@ public sealed class GraphService
                 canonical,
                 new PsgEditRequest("disconnect", NodeId: ParseUIntId(req.NodeId, "nodeId"), TargetNodeId: ParseUIntId(req.TargetNodeId, "targetNodeId")),
                 dryRun),
+            "set_node_property" => SetPsgNodeProperty(canonical, req, dryRun),
             _ => throw new EditorException(
                 EditorErrorCodes.InvalidArgument,
-                $"Unsupported .psg graph action '{req.Action}'. Expected: move_node, add_node, remove_node, connect_edge, disconnect_edge."),
+                $"Unsupported .psg graph action '{req.Action}'. Expected: move_node, add_node, remove_node, connect_edge, disconnect_edge, set_node_property."),
         };
 
         return WrapGraphResult(canonical, op, dryRun, data => BuildPsgGraphDocumentResult(canonical, data));
+    }
+
+    private AssetOperationResult<PsgInspectResult> SetPsgNodeProperty(string canonical, GraphEditRequest req, bool dryRun)
+    {
+        uint nodeId = ParseUIntId(req.NodeId, "nodeId");
+        string rawKey = (req.PropertyKey ?? string.Empty).Trim();
+        string key = rawKey.ToLowerInvariant();
+        if (string.IsNullOrEmpty(key))
+        {
+            throw new EditorException(EditorErrorCodes.InvalidArgument, "'propertyKey' is required.");
+        }
+
+        string rawValue = req.PropertyValue ?? throw new EditorException(EditorErrorCodes.InvalidArgument, "'propertyValue' is required.");
+        string trimmedValue = rawValue.Trim();
+
+        byte[] bytes = _session.Workspace.ReadBytes(canonical, out _);
+        PassiveSkillGraphDocument doc = PassiveSkillGraphCodec.Instance.Parse(bytes, canonical);
+
+        int groupIdx = -1;
+        int nodeIdx = -1;
+        for (int g = 0; g < doc.Groups.Count; g++)
+        {
+            IReadOnlyList<PassiveSkillGraphNode> groupNodes = doc.Groups[g].Nodes;
+            for (int n = 0; n < groupNodes.Count; n++)
+            {
+                if (groupNodes[n].Id == nodeId)
+                {
+                    groupIdx = g;
+                    nodeIdx = n;
+                    break;
+                }
+            }
+
+            if (groupIdx >= 0)
+            {
+                break;
+            }
+        }
+
+        if (groupIdx < 0)
+        {
+            throw new EditorException(EditorErrorCodes.NotFound, $"Node '{nodeId}' not found in '{canonical}'.");
+        }
+
+        var groups = doc.Groups.ToList();
+        var roots = doc.Roots.ToList();
+        PassiveSkillGraphGroup group = groups[groupIdx];
+        PassiveSkillGraphNode node = group.Nodes[nodeIdx];
+        var changes = new List<SemanticDiffEntry>();
+
+        switch (key)
+        {
+            case "orbit":
+            {
+                uint orbit = ParseUIntId(trimmedValue, "orbit");
+                var updatedNodes = group.Nodes.ToList();
+                updatedNodes[nodeIdx] = node with { Orbit = orbit };
+                groups[groupIdx] = group with { Nodes = updatedNodes };
+                changes.Add(new SemanticDiffEntry("modified", $"node:{nodeId}.orbit", node.Orbit.ToString(CultureInfo.InvariantCulture), orbit.ToString(CultureInfo.InvariantCulture)));
+                break;
+            }
+
+            case "orbitindex":
+            {
+                uint orbitIndex = ParseUIntId(trimmedValue, "orbitIndex");
+                var updatedNodes = group.Nodes.ToList();
+                updatedNodes[nodeIdx] = node with { OrbitIndex = orbitIndex };
+                groups[groupIdx] = group with { Nodes = updatedNodes };
+                changes.Add(new SemanticDiffEntry("modified", $"node:{nodeId}.orbitIndex", node.OrbitIndex.ToString(CultureInfo.InvariantCulture), orbitIndex.ToString(CultureInfo.InvariantCulture)));
+                break;
+            }
+
+            case "groupx":
+            {
+                if (!float.TryParse(trimmedValue, NumberStyles.Float, CultureInfo.InvariantCulture, out float gx) || !float.IsFinite(gx))
+                {
+                    throw new EditorException(EditorErrorCodes.InvalidArgument, "Parameter 'groupX' must be a finite number.");
+                }
+
+                groups[groupIdx] = group with { X = gx };
+                changes.Add(new SemanticDiffEntry("modified", $"groups[{groupIdx}].x", group.X.ToString("0.##", CultureInfo.InvariantCulture), gx.ToString("0.##", CultureInfo.InvariantCulture)));
+                break;
+            }
+
+            case "groupy":
+            {
+                if (!float.TryParse(trimmedValue, NumberStyles.Float, CultureInfo.InvariantCulture, out float gy) || !float.IsFinite(gy))
+                {
+                    throw new EditorException(EditorErrorCodes.InvalidArgument, "Parameter 'groupY' must be a finite number.");
+                }
+
+                groups[groupIdx] = group with { Y = gy };
+                changes.Add(new SemanticDiffEntry("modified", $"groups[{groupIdx}].y", group.Y.ToString("0.##", CultureInfo.InvariantCulture), gy.ToString("0.##", CultureInfo.InvariantCulture)));
+                break;
+            }
+
+            case "groupindex":
+            {
+                int targetGroupIdx = ParseIntId(trimmedValue, "groupIndex");
+                if (targetGroupIdx < 0 || targetGroupIdx >= groups.Count)
+                {
+                    throw new EditorException(EditorErrorCodes.InvalidArgument, $"Invalid groupIndex '{targetGroupIdx}' (group count: {groups.Count}).");
+                }
+
+                if (targetGroupIdx != groupIdx)
+                {
+                    var oldNodes = group.Nodes.ToList();
+                    oldNodes.RemoveAt(nodeIdx);
+                    groups[groupIdx] = group with { Nodes = oldNodes };
+
+                    PassiveSkillGraphGroup targetGroup = groups[targetGroupIdx];
+                    groups[targetGroupIdx] = targetGroup with { Nodes = [.. targetGroup.Nodes, node] };
+                }
+
+                changes.Add(new SemanticDiffEntry("modified", $"node:{nodeId}.groupIndex", groupIdx.ToString(CultureInfo.InvariantCulture), targetGroupIdx.ToString(CultureInfo.InvariantCulture)));
+                break;
+            }
+
+            case "isroot":
+            {
+                if (!bool.TryParse(trimmedValue, out bool isRoot))
+                {
+                    throw new EditorException(EditorErrorCodes.InvalidArgument, "Parameter 'isRoot' must be 'true' or 'false'.");
+                }
+
+                bool wasRoot = roots.Contains(nodeId);
+                if (isRoot && !wasRoot)
+                {
+                    roots.Add(nodeId);
+                }
+                else if (!isRoot && wasRoot)
+                {
+                    roots.RemoveAll(r => r == nodeId);
+                }
+
+                changes.Add(new SemanticDiffEntry("modified", $"node:{nodeId}.isRoot", wasRoot ? "true" : "false", isRoot ? "true" : "false"));
+                break;
+            }
+
+            case "nodeid":
+            {
+                uint newNodeId = ParseUIntId(trimmedValue, "nodeId");
+                if (newNodeId != nodeId)
+                {
+                    if (groups.Any(g => g.Nodes.Any(n => n.Id == newNodeId)))
+                    {
+                        return AssetOperationResult<PsgInspectResult>.Failure(
+                            EditorErrorCodes.ValidationFailed,
+                            $"Duplicate node ID {newNodeId} already exists in '{canonical}'.",
+                            [new EditorDiagnostic("PSG_DUP_NODE", "error", canonical, $"node:{newNodeId}", $"Node {newNodeId} already exists.")],
+                            dryRun: dryRun);
+                    }
+
+                    for (int g = 0; g < groups.Count; g++)
+                    {
+                        bool groupModified = false;
+                        var updatedNodes = groups[g].Nodes.ToList();
+                        for (int n = 0; n < updatedNodes.Count; n++)
+                        {
+                            PassiveSkillGraphNode cur = updatedNodes[n];
+                            uint nextId = cur.Id == nodeId ? newNodeId : cur.Id;
+                            bool connModified = cur.Connections.Contains(nodeId);
+                            IReadOnlyList<uint> nextConns = connModified
+                                ? cur.Connections.Select(c => c == nodeId ? newNodeId : c).ToList()
+                                : cur.Connections;
+                            if (nextId != cur.Id || connModified)
+                            {
+                                updatedNodes[n] = cur with { Id = nextId, Connections = nextConns };
+                                groupModified = true;
+                            }
+                        }
+
+                        if (groupModified)
+                        {
+                            groups[g] = groups[g] with { Nodes = updatedNodes };
+                        }
+                    }
+
+                    for (int r = 0; r < roots.Count; r++)
+                    {
+                        if (roots[r] == nodeId)
+                        {
+                            roots[r] = newNodeId;
+                        }
+                    }
+                }
+
+                changes.Add(new SemanticDiffEntry("modified", $"node:{nodeId}.nodeId", nodeId.ToString(CultureInfo.InvariantCulture), newNodeId.ToString(CultureInfo.InvariantCulture)));
+                break;
+            }
+
+            default:
+                throw new EditorException(
+                    EditorErrorCodes.InvalidArgument,
+                    $"Unsupported .psg node property '{req.PropertyKey}'. Expected: orbit, orbitIndex, groupX, groupY, groupIndex, isRoot, nodeId.");
+        }
+
+        PassiveSkillGraphDocument updated = doc with { Groups = groups, Roots = roots };
+        var diff = new SemanticDiff($"Set .psg property '{rawKey}' on node {nodeId} in {canonical}.", changes);
+        return _psg.Save(canonical, updated, $"psg_set_property:{key}", diff, dryRun);
     }
 
     private AssetOperationResult<PsgInspectResult> MovePsgNode(string canonical, GraphEditRequest req, bool dryRun)
@@ -419,10 +620,7 @@ public sealed class GraphService
                 "disconnect_nodes",
                 NodeIndex: ParseIntId(req.NodeId, "nodeId"),
                 TargetNodeIndex: ParseIntId(req.TargetNodeId, "targetNodeIndex")),
-            "set_node_property" => new TerrainEditRequest(
-                "set_node_tag",
-                NodeIndex: ParseIntId(req.NodeId, "nodeId"),
-                Tag: req.PropertyValue ?? req.Label ?? throw new EditorException(EditorErrorCodes.InvalidArgument, "'propertyValue' or 'label' is required.")),
+            "set_node_property" => BuildTerrainPropertyEditRequest(req),
             _ => throw new EditorException(
                 EditorErrorCodes.InvalidArgument,
                 $"Unsupported terrain graph action '{req.Action}'. Expected: move_node, add_node, connect_edge, disconnect_edge, set_node_property."),
@@ -430,6 +628,30 @@ public sealed class GraphService
 
         AssetOperationResult<TerrainInspectResult> op = _terrain.Edit(canonical, terrainReq, dryRun);
         return WrapGraphResult(canonical, op, dryRun, data => BuildTerrainGraphDocumentResult(canonical, data));
+    }
+
+    private static TerrainEditRequest BuildTerrainPropertyEditRequest(GraphEditRequest req)
+    {
+        int nodeIndex = ParseIntId(req.NodeId, "nodeId");
+        string key = (req.PropertyKey ?? "tag").Trim().ToLowerInvariant();
+        return key switch
+        {
+            "" or "tag" => new TerrainEditRequest(
+                "set_node_tag",
+                NodeIndex: nodeIndex,
+                Tag: req.PropertyValue ?? req.Label ?? throw new EditorException(EditorErrorCodes.InvalidArgument, "'propertyValue' or 'label' is required.")),
+            "x" => new TerrainEditRequest(
+                "move_node",
+                NodeIndex: nodeIndex,
+                X: ParseIntId(req.PropertyValue, "x")),
+            "y" => new TerrainEditRequest(
+                "move_node",
+                NodeIndex: nodeIndex,
+                Y: ParseIntId(req.PropertyValue, "y")),
+            _ => throw new EditorException(
+                EditorErrorCodes.InvalidArgument,
+                $"Unsupported terrain graph node property '{req.PropertyKey}'. Expected: tag, x, y."),
+        };
     }
 
     private AssetOperationResult<GraphDocumentResult> EditFxGraph(string canonical, GraphEditRequest req, string action, bool dryRun)
@@ -528,6 +750,35 @@ public sealed class GraphService
                 {
                     case "stage":
                         nodes[idx] = oldNode with { Stage = trimmedVal };
+                        for (int li = 0; li < links.Count; li++)
+                        {
+                            FxGraphLink l = links[li];
+                            FxGraphEndpoint src = l.Src;
+                            FxGraphEndpoint dst = l.Dst;
+                            bool changed = false;
+
+                            if (string.Equals(src.Type, oldNode.Type, StringComparison.OrdinalIgnoreCase)
+                                && src.Index == oldNode.Index
+                                && src.Stage is not null)
+                            {
+                                src = src with { Stage = trimmedVal };
+                                changed = true;
+                            }
+
+                            if (string.Equals(dst.Type, oldNode.Type, StringComparison.OrdinalIgnoreCase)
+                                && dst.Index == oldNode.Index
+                                && dst.Stage is not null)
+                            {
+                                dst = dst with { Stage = trimmedVal };
+                                changed = true;
+                            }
+
+                            if (changed)
+                            {
+                                links[li] = l with { Src = src, Dst = dst };
+                            }
+                        }
+
                         break;
 
                     case "type":
@@ -592,13 +843,14 @@ public sealed class GraphService
                 $"Material (.mat) graph only supports 'set_node_property' (use mat_edit for full JSON edits).");
         }
 
-        string key = req.PropertyKey ?? throw new EditorException(EditorErrorCodes.InvalidArgument, "'propertyKey' is required.");
+        string key = (req.PropertyKey ?? throw new EditorException(EditorErrorCodes.InvalidArgument, "'propertyKey' is required.")).Trim();
         JsonElement? parsed = TryParseJsonLiteral(req.PropertyValue);
+        bool isDefaultGraph = string.Equals(key, "defaultGraphInstance", StringComparison.OrdinalIgnoreCase);
         AssetOperationResult<MaterialInspectResult> op = _shaderEnv.EditMaterial(
             canonical,
-            action: "set_property",
-            jsonPath: key,
-            value: parsed,
+            action: isDefaultGraph ? "set_graph" : "set_property",
+            jsonPath: isDefaultGraph ? null : key,
+            value: isDefaultGraph ? null : parsed,
             stringValue: req.PropertyValue,
             dryRun: dryRun);
 

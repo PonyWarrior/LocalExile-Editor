@@ -52,6 +52,7 @@
           <Button Content="Redo" Command="{Binding RedoCommand}" />
           <Button Content="Commit Staged" Command="{Binding CommitStagedCommand}" />
           <Button Content="Save &amp; Hot Reload" Command="{Binding SaveAndHotReloadActiveViewCommand}" ToolTip.Tip="Save active edits and push live hot-reload (Ctrl+Shift+S)" />
+          <Button Content="Restart Client" IsVisible="{Binding CanRestartClient}" Command="{Binding RestartClientCommand}" ToolTip.Tip="Safely restart the isolated sandboxed PoE client and reconnect LECE" />
           <Button Content="Discard Staged" Command="{Binding DiscardStagedCommand}" />
           <Button Content="Refresh Diff" Command="{Binding RefreshDiffCommand}" />
         </StackPanel>

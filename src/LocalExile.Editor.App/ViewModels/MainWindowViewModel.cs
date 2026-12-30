@@ -135,7 +135,9 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
     public MainWindowViewModel(
         IAssetService assets,
         LiveMcpOptions? liveOptions = null,
-        bool ownsAssetService = false)
+        bool ownsAssetService = false,
+        ClientRestartConfig? clientRestartConfig = null,
+        IClientProcessRunner? clientProcessRunner = null)
     {
         _assets = assets ?? throw new ArgumentNullException(nameof(assets));
         _ownsAssetService = ownsAssetService;
@@ -158,7 +160,14 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
             }
         };
         StructuredInspector = new StructuredAssetInspectorViewModel(_assets, RefreshTransactionState, () => SaveAndHotReloadActiveViewAsync());
-        LiveBridge = new LiveBridgeViewModel(_liveOptions, allowWrites: _assets.Workspace.AllowWrites);
+        LiveBridge = new LiveBridgeViewModel(_liveOptions, allowWrites: _assets.Workspace.AllowWrites, clientRestartConfig: clientRestartConfig, processRunner: clientProcessRunner);
+        LiveBridge.PropertyChanged += (_, args) =>
+        {
+            if (args.PropertyName == nameof(LiveBridgeViewModel.StatusMessage) && LiveBridge.IsRestartingClient)
+            {
+                StatusMessage = LiveBridge.StatusMessage;
+            }
+        };
 
         OpenPassiveTreesCommand = new RelayCommand(OpenPassiveTrees);
         OpenSelectedInGraphEditorCommand = new RelayCommand(OpenSelectedInGraphEditor);
@@ -232,6 +241,14 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
         RedoCommand = new RelayCommand(ExecuteRedo);
         CommitStagedCommand = new RelayCommand(ExecuteCommitStaged);
         SaveAndHotReloadActiveViewCommand = new AsyncRelayCommand(() => SaveAndHotReloadActiveViewAsync(), onError: ex => StatusMessage = $"Save & Hot Reload error: {ex.Message}");
+        RestartClientCommand = new AsyncRelayCommand(
+            async () =>
+            {
+                await LiveBridge.RestartClientAsync();
+                StatusMessage = LiveBridge.StatusMessage;
+            },
+            () => CanRestartClient,
+            onError: ex => StatusMessage = $"Client restart error: {ex.Message}");
         DiscardStagedCommand = new RelayCommand(ExecuteDiscardStaged);
         RefreshExternalToolsCommand = new RelayCommand(RefreshExternalTools);
         RefreshLiveStatusCommand = new AsyncRelayCommand(() => RefreshLiveStatusAsync());
@@ -256,12 +273,14 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
         string workspaceRoot,
         string? bundlesRoot = null,
         bool allowWrites = false,
-        LiveMcpOptions? liveOptions = null)
+        LiveMcpOptions? liveOptions = null,
+        ClientRestartConfig? clientRestartConfig = null,
+        IClientProcessRunner? clientProcessRunner = null)
     {
         var workspace = new EditorWorkspace(workspaceRoot, bundlesRoot, allowWrites);
         var assets = new AssetService(workspace);
         LiveMcpOptions resolvedLive = liveOptions ?? new LiveMcpOptions(SearchDirectory: workspaceRoot, AllowWrites: allowWrites);
-        return new MainWindowViewModel(assets, resolvedLive, ownsAssetService: true);
+        return new MainWindowViewModel(assets, resolvedLive, ownsAssetService: true, clientRestartConfig: clientRestartConfig, clientProcessRunner: clientProcessRunner);
     }
 
     public string WorkspaceRoot => _assets.Workspace.WorkspaceRoot;
@@ -278,6 +297,8 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
     public GraphViewModel GraphEditor { get; }
     public StructuredAssetInspectorViewModel StructuredInspector { get; }
     public LiveBridgeViewModel LiveBridge { get; }
+    public bool CanRestartClient => LiveBridge.CanRestartClient;
+    public ICommand RestartClientCommand { get; }
 
     public ObservableCollection<WorkspaceTabItem> OpenTabs { get; } = [];
 

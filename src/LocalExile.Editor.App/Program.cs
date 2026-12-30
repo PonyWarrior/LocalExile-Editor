@@ -1,65 +1,149 @@
+using System.Globalization;
 using Avalonia;
 
 namespace LocalExile.Editor.App;
 
+public sealed record EditorStartupOptions(
+    string? Workspace = null,
+    string? Bundles = null,
+    string? LiveUrl = null,
+    string? LiveTokenFile = null,
+    string? LeceUrl = null,
+    string? LeceTokenFile = null,
+    bool AllowWrites = false,
+    bool NoActivate = false,
+    string? CaptureTabsDir = null,
+    string? ClientExe = null,
+    string? ClientWorkdir = null,
+    string? ClientArgs = null,
+    string? ClientPidFile = null,
+    int? LecePort = null,
+    string? LeceOverlayDir = null);
+
 public static class Program
 {
-    public static string? StartupWorkspace { get; private set; }
-    public static string? StartupBundles { get; private set; }
-    public static string? StartupLiveUrl { get; private set; }
-    public static string? StartupLiveTokenFile { get; private set; }
-    public static string? StartupLeceUrl { get; private set; }
-    public static string? StartupLeceTokenFile { get; private set; }
-    public static bool StartupAllowWrites { get; private set; }
-    public static bool StartupNoActivate { get; private set; }
-    public static string? StartupCaptureTabsDir { get; private set; }
+    public static EditorStartupOptions StartupOptions { get; private set; } = new();
 
-    [STAThread]
-    public static void Main(string[] args)
+    public static string? StartupWorkspace => StartupOptions.Workspace;
+    public static string? StartupBundles => StartupOptions.Bundles;
+    public static string? StartupLiveUrl => StartupOptions.LiveUrl;
+    public static string? StartupLiveTokenFile => StartupOptions.LiveTokenFile;
+    public static string? StartupLeceUrl => StartupOptions.LeceUrl;
+    public static string? StartupLeceTokenFile => StartupOptions.LeceTokenFile;
+    public static bool StartupAllowWrites => StartupOptions.AllowWrites;
+    public static bool StartupNoActivate => StartupOptions.NoActivate;
+    public static string? StartupCaptureTabsDir => StartupOptions.CaptureTabsDir;
+    public static string? StartupClientExe => StartupOptions.ClientExe;
+    public static string? StartupClientWorkdir => StartupOptions.ClientWorkdir;
+    public static string? StartupClientArgs => StartupOptions.ClientArgs;
+    public static string? StartupClientPidFile => StartupOptions.ClientPidFile;
+    public static int? StartupLecePort => StartupOptions.LecePort;
+    public static string? StartupLeceOverlayDir => StartupOptions.LeceOverlayDir;
+
+    public static EditorStartupOptions ParseArgs(string[] args)
     {
+        string? workspace = null;
+        string? bundles = null;
+        string? liveUrl = null;
+        string? liveTokenFile = null;
+        string? leceUrl = null;
+        string? leceTokenFile = null;
+        bool allowWrites = false;
+        bool noActivate = false;
+        string? captureTabsDir = null;
+        string? clientExe = null;
+        string? clientWorkdir = null;
+        string? clientArgs = null;
+        string? clientPidFile = null;
+        int? lecePort = null;
+        string? leceOverlayDir = null;
+
         for (int i = 0; i < args.Length; i++)
         {
             switch (args[i])
             {
                 case "--workspace" when i + 1 < args.Length:
-                    StartupWorkspace = args[++i];
+                    workspace = args[++i];
                     break;
                 case "--bundles" when i + 1 < args.Length:
                 case "--client-dir" when i + 1 < args.Length:
-                    StartupBundles = args[++i];
+                    bundles = args[++i];
                     break;
                 case "--live-url" when i + 1 < args.Length:
                 case "--server-url" when i + 1 < args.Length:
-                    StartupLiveUrl = args[++i];
+                    liveUrl = args[++i];
                     break;
                 case "--live-token-file" when i + 1 < args.Length:
                 case "--server-token-file" when i + 1 < args.Length:
-                    StartupLiveTokenFile = args[++i];
+                    liveTokenFile = args[++i];
                     break;
                 case "--lece-url" when i + 1 < args.Length:
                 case "--client-url" when i + 1 < args.Length:
-                    StartupLeceUrl = args[++i];
+                    leceUrl = args[++i];
                     break;
                 case "--lece-token-file" when i + 1 < args.Length:
                 case "--client-token-file" when i + 1 < args.Length:
-                    StartupLeceTokenFile = args[++i];
+                    leceTokenFile = args[++i];
+                    break;
+                case "--client-exe" when i + 1 < args.Length:
+                    clientExe = args[++i];
+                    break;
+                case "--client-workdir" when i + 1 < args.Length:
+                    clientWorkdir = args[++i];
+                    break;
+                case "--client-args" when i + 1 < args.Length:
+                    clientArgs = args[++i];
+                    break;
+                case "--client-pid-file" when i + 1 < args.Length:
+                    clientPidFile = args[++i];
+                    break;
+                case "--lece-port" when i + 1 < args.Length:
+                    if (int.TryParse(args[++i], NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsedPort) && parsedPort is > 0 and <= 65535)
+                    {
+                        lecePort = parsedPort;
+                    }
+                    break;
+                case "--lece-overlay-dir" when i + 1 < args.Length:
+                    leceOverlayDir = args[++i];
                     break;
                 case "--allow-writes":
-                    StartupAllowWrites = true;
+                    allowWrites = true;
                     break;
                 case "--read-only":
-                    StartupAllowWrites = false;
+                    allowWrites = false;
                     break;
                 case "--no-activate":
-                    StartupNoActivate = true;
+                    noActivate = true;
                     break;
                 case "--capture-tabs" when i + 1 < args.Length:
-                    StartupCaptureTabsDir = args[++i];
-                    StartupNoActivate = true;
+                    captureTabsDir = args[++i];
+                    noActivate = true;
                     break;
             }
         }
 
+        return new EditorStartupOptions(
+            Workspace: workspace,
+            Bundles: bundles,
+            LiveUrl: liveUrl,
+            LiveTokenFile: liveTokenFile,
+            LeceUrl: leceUrl,
+            LeceTokenFile: leceTokenFile,
+            AllowWrites: allowWrites,
+            NoActivate: noActivate,
+            CaptureTabsDir: captureTabsDir,
+            ClientExe: clientExe,
+            ClientWorkdir: clientWorkdir,
+            ClientArgs: clientArgs,
+            ClientPidFile: clientPidFile,
+            LecePort: lecePort,
+            LeceOverlayDir: leceOverlayDir);
+    }
+
+    [STAThread]
+    public static void Main(string[] args)
+    {
+        StartupOptions = ParseArgs(args);
         BuildAvaloniaApp().StartWithClassicDesktopLifetime(args);
     }
 
