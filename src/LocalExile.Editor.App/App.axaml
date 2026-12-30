@@ -205,6 +205,10 @@
       <Setter Property="Background" Value="{DynamicResource WarningBg}" />
       <Setter Property="BorderBrush" Value="{DynamicResource WarningBorder}" />
     </Style>
+    <Style Selector="Border.BadgePill.danger">
+      <Setter Property="Background" Value="{DynamicResource DangerBg}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource DangerBorder}" />
+    </Style>
 
     <!-- Resizable Pane Splitter -->
     <Style Selector="GridSplitter.PaneSplitter">

@@ -24,6 +24,12 @@ public sealed class ChangedFileItemViewModel : ViewModelBase
     public string SummaryLine => Summary.SummaryLine;
     public IReadOnlyList<string> Bullets => Summary.Bullets;
     public bool CanRevertToStock => Summary.CanRevertToStock;
+    public ReloadImpactClassification ReloadImpact => Summary.ReloadImpact;
+    public string ReloadBadgeText => ReloadImpact.BadgeText;
+    public string ReloadBadgeTooltip => ReloadImpact.Reason;
+    public bool IsHotReloadable => ReloadImpact.IsHotReloadable;
+    public bool RequiresClientRestart => ReloadImpact.RequiresClientRestart;
+    public bool RequiresServerRestart => ReloadImpact.RequiresServerRestart;
     public ICommand RevertCommand { get; }
     public ICommand OpenCommand { get; }
 }

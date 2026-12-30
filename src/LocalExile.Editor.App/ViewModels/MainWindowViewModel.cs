@@ -33,6 +33,7 @@ public enum EditorWorkspaceSection
     ChangesSnapshots,
     SandboxRecipes,
     UndoDiff,
+    LiveConsole,
     LiveInspector,
     McpStatus,
 }
@@ -274,6 +275,12 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
                 GraphEditor.SearchNodesCommand.Execute(null);
             },
             serverPassiveSync);
+        LiveConsole = new LiveConsoleViewModel(
+            new LiveBridgeConsoleAdapter(LiveBridge),
+            RunWorkspacePreflight,
+            () => _assets.Workspace.ListFiles(limit: 5000, includeStock: false)
+                .Select(static f => f.VirtualPath)
+                .ToList());
         CommandPalette = new CommandPaletteViewModel(
             _assets,
             OpenAssetFromPalette,
@@ -667,6 +674,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
                 OnPropertyChanged(nameof(IsChangesSnapshotsSelected));
                 OnPropertyChanged(nameof(IsSandboxRecipesSelected));
                 OnPropertyChanged(nameof(IsUndoDiffSelected));
+                OnPropertyChanged(nameof(IsLiveConsoleSelected));
                 OnPropertyChanged(nameof(IsLiveInspectorSelected));
                 OnPropertyChanged(nameof(IsMcpStatusSelected));
                 NotifyCanResetActiveChanged();
@@ -682,6 +690,10 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
                 else if (value == EditorWorkspaceSection.SandboxRecipes)
                 {
                     SandboxRecipes.EnsureInitialized();
+                }
+                else if (value == EditorWorkspaceSection.LiveConsole)
+                {
+                    LiveConsole.RefreshReloadImpact();
                 }
             }
         }
@@ -703,6 +715,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
         EditorWorkspaceSection.ChangesSnapshots => "What Changed? & Named Snapshots",
         EditorWorkspaceSection.SandboxRecipes => "One-Click Sandbox Recipes",
         EditorWorkspaceSection.UndoDiff => "Undo / Redo & Unified Diff",
+        EditorWorkspaceSection.LiveConsole => "Live Sandbox & Telemetry Console",
         EditorWorkspaceSection.LiveInspector => "Live Client / Server Inspector",
         EditorWorkspaceSection.McpStatus => "MCP Agent & External Tools Status",
         _ => "LocalExile Editor",
@@ -720,12 +733,14 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
     public bool IsChangesSnapshotsSelected => ActiveSection == EditorWorkspaceSection.ChangesSnapshots;
     public bool IsSandboxRecipesSelected => ActiveSection == EditorWorkspaceSection.SandboxRecipes;
     public bool IsUndoDiffSelected => ActiveSection == EditorWorkspaceSection.UndoDiff;
+    public bool IsLiveConsoleSelected => ActiveSection == EditorWorkspaceSection.LiveConsole;
     public bool IsLiveInspectorSelected => ActiveSection == EditorWorkspaceSection.LiveInspector;
     public bool IsMcpStatusSelected => ActiveSection == EditorWorkspaceSection.McpStatus;
 
     public ItemCardEditorViewModel ItemCardEditor { get; }
     public ChangesSummaryViewModel ChangesSummary { get; }
     public SandboxRecipesViewModel SandboxRecipes { get; }
+    public LiveConsoleViewModel LiveConsole { get; }
     public CommandPaletteViewModel CommandPalette { get; }
 
     public ObservableCollection<WorkspaceFileEntry> AssetEntries { get; } = [];
@@ -1773,6 +1788,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
         OnPropertyChanged(nameof(HasNoTransactions));
         OnPropertyChanged(nameof(UndoCount));
         OnPropertyChanged(nameof(RedoCount));
+        LiveConsole?.RefreshReloadImpact();
         OnPropertyChanged(nameof(StagedCount));
         OnPropertyChanged(nameof(HasStagedChanges));
         OnPropertyChanged(nameof(HasUndoOrRedo));
@@ -2493,6 +2509,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
         RefreshAssets();
         RefreshGraphAssets();
         RefreshTransactionState();
+        LiveConsole.RefreshReloadImpact();
         CommandPalette.InvalidateIndex();
         if (ActiveSection == EditorWorkspaceSection.ChangesSnapshots)
         {
@@ -2578,6 +2595,42 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
                 }
             },
             keywords: "client poe launch reload");
+        CommandPalette.RegisterAction(
+            "Open Live Console",
+            "Open the Live Sandbox & Telemetry Console (SSE log, GM commands, Apply & Test)",
+            () =>
+            {
+                ActiveSection = EditorWorkspaceSection.LiveConsole;
+                LiveConsole.RefreshReloadImpact();
+            },
+            keywords: "live console telemetry sandbox gm sse log");
+        CommandPalette.RegisterAction(
+            "Hot-Reload Overlays",
+            "Trigger LECE overlay hot-reload and warn if .psg/.datc64/client.db require restart",
+            () =>
+            {
+                ActiveSection = EditorWorkspaceSection.LiveConsole;
+                LiveConsole.HotReloadOverlaysCommand.Execute(null);
+            },
+            keywords: "hot reload overlay lece refresh");
+        CommandPalette.RegisterAction(
+            "Apply & Test Changes",
+            "Run workspace preflight, then hot-reload overlays or trigger required restart",
+            () =>
+            {
+                ActiveSection = EditorWorkspaceSection.LiveConsole;
+                LiveConsole.ApplyAndTestCommand.Execute(null);
+            },
+            keywords: "apply test preflight reload restart sandbox");
+        CommandPalette.RegisterAction(
+            "Reconnect Live Bridge",
+            "Reconnect to LECE OverlayControlServer and GameServer.Gateway Core RPC",
+            () =>
+            {
+                ActiveSection = EditorWorkspaceSection.LiveConsole;
+                LiveConsole.ReconnectCommand.Execute(null);
+            },
+            keywords: "reconnect connect live bridge lece core rpc");
         CommandPalette.RegisterAction(
             "Restart Server",
             "Restart the isolated LocalExile Gateway server and wait for readiness",
@@ -3464,6 +3517,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
     {
         PreviewBitmap = null;
         DocumentBitmap = null;
+        LiveConsole.Dispose();
         LiveBridge.Dispose();
         if (_ownsAssetService)
         {

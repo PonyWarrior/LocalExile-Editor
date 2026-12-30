@@ -1,0 +1,438 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="LocalExile.Editor.App.Views.LiveConsoleView">
+  <Grid RowDefinitions="Auto,Auto,8,*">
+    <!-- Row 0: Live Performance & Connection Status Strip -->
+    <Border Grid.Row="0"
+            Background="{DynamicResource SurfaceRaised}"
+            BorderBrush="{DynamicResource BorderSubtle}"
+            BorderThickness="1"
+            CornerRadius="4"
+            Padding="10,7">
+      <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+        <WrapPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+          <!-- Connection Pill -->
+          <Border Classes="BadgePill"
+                  Classes.success="{Binding IsConnected}"
+                  Classes.warning="{Binding IsDisconnected}"
+                  Margin="0,0,10,2">
+            <StackPanel Orientation="Horizontal" Spacing="6">
+              <Ellipse Width="7" Height="7"
+                       Fill="{DynamicResource SuccessDot}"
+                       IsVisible="{Binding IsConnected}"
+                       VerticalAlignment="Center" />
+              <Ellipse Width="7" Height="7"
+                       Fill="{DynamicResource WarningDot}"
+                       IsVisible="{Binding IsDisconnected}"
+                       VerticalAlignment="Center" />
+              <TextBlock Text="{Binding ConnectionSummaryLabel}"
+                         FontSize="11"
+                         FontWeight="SemiBold"
+                         Foreground="{DynamicResource TextPrimary}"
+                         VerticalAlignment="Center" />
+            </StackPanel>
+          </Border>
+
+          <!-- Workspace Reload-Impact Badge -->
+          <Border Classes="BadgePill"
+                  Classes.success="{Binding IsReloadImpactCleanOrHot}"
+                  Classes.warning="{Binding IsReloadImpactClientRestart}"
+                  Classes.danger="{Binding IsReloadImpactServerRestart}"
+                  ToolTip.Tip="{Binding ReloadImpactDetailText}"
+                  Margin="0,0,10,2">
+            <TextBlock Text="{Binding ReloadImpactBadgeText}"
+                       FontSize="11"
+                       FontWeight="SemiBold"
+                       Foreground="{DynamicResource TextPrimary}" />
+          </Border>
+
+          <!-- Current Zone / Area -->
+          <TextBlock Text="{Binding CurrentZone, StringFormat='Zone: {0}'}"
+                     Foreground="{DynamicResource AccentFg}"
+                     FontSize="12"
+                     FontWeight="Medium"
+                     VerticalAlignment="Center"
+                     Margin="0,0,12,2" />
+
+          <!-- Overlay / Hot-Reload Status -->
+          <TextBlock Text="{Binding HotReloadStatusText, StringFormat='Overlay: {0}'}"
+                     Foreground="{DynamicResource TextSecondary}"
+                     FontSize="12"
+                     VerticalAlignment="Center"
+                     Margin="0,0,12,2" />
+
+          <!-- Last Reload Timestamp -->
+          <TextBlock Classes="MonoTabular"
+                     Text="{Binding LastReloadTimestampText, StringFormat='Last Reload: {0}'}"
+                     Foreground="{DynamicResource TextMuted}"
+                     FontSize="11"
+                     VerticalAlignment="Center"
+                     Margin="0,0,8,2" />
+        </WrapPanel>
+
+        <!-- Reconnect / Disconnect Controls -->
+        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+          <Button Classes="PrimaryButton"
+                  Content="Reconnect"
+                  IsVisible="{Binding IsDisconnected}"
+                  Command="{Binding ReconnectCommand}"
+                  ToolTip.Tip="Connect to LECE OverlayControlServer and Core RPC endpoints" />
+          <Button Classes="SubtleButton"
+                  Content="Reconnect"
+                  IsVisible="{Binding IsConnected}"
+                  Command="{Binding ReconnectCommand}"
+                  ToolTip.Tip="Re-check LECE and Core RPC connection health" />
+          <Button Classes="SubtleButton"
+                  Content="Disconnect"
+                  IsVisible="{Binding IsConnected}"
+                  Command="{Binding DisconnectCommand}" />
+        </StackPanel>
+      </Grid>
+    </Border>
+
+    <!-- Row 1: Action Feedback / Toast Strip -->
+    <Border Grid.Row="1"
+            IsVisible="{Binding HasToast}"
+            Background="{DynamicResource SurfaceOverlay}"
+            BorderBrush="{DynamicResource BorderStrong}"
+            BorderThickness="1"
+            CornerRadius="4"
+            Padding="10,6"
+            Margin="0,6,0,0">
+      <Grid ColumnDefinitions="Auto,*">
+        <TextBlock Grid.Column="0"
+                   Text="ERROR"
+                   IsVisible="{Binding IsToastError}"
+                   Foreground="{DynamicResource DangerFg}"
+                   FontSize="11"
+                   FontWeight="SemiBold"
+                   Margin="0,0,8,0"
+                   VerticalAlignment="Center" />
+        <TextBlock Grid.Column="0"
+                   Text="WARN"
+                   IsVisible="{Binding IsToastWarning}"
+                   Foreground="{DynamicResource WarningFg}"
+                   FontSize="11"
+                   FontWeight="SemiBold"
+                   Margin="0,0,8,0"
+                   VerticalAlignment="Center" />
+        <TextBlock Grid.Column="1"
+                   Text="{Binding ToastMessage}"
+                   Foreground="{DynamicResource TextPrimary}"
+                   FontSize="12"
+                   TextWrapping="Wrap"
+                   VerticalAlignment="Center" />
+      </Grid>
+    </Border>
+
+    <!-- Row 3: Resizable Split — Telemetry Console (Left) | Quick Live Sandbox Panel (Right) -->
+    <Grid Grid.Row="3">
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="1.55*" MinWidth="360" />
+        <ColumnDefinition Width="6" />
+        <ColumnDefinition Width="0.85*" MinWidth="280" />
+      </Grid.ColumnDefinitions>
+
+      <!-- Left: Live Telemetry & Event Console -->
+      <Border Grid.Column="0"
+              Background="{DynamicResource SurfaceRaised}"
+              BorderBrush="{DynamicResource BorderSubtle}"
+              BorderThickness="1"
+              CornerRadius="4"
+              Padding="10">
+        <Grid RowDefinitions="Auto,8,*,6,Auto">
+          <!-- Filter & Console Toolbar -->
+          <WrapPanel Grid.Row="0" Orientation="Horizontal">
+            <Button Classes="SubtleButton"
+                    Classes.PrimaryButton="{Binding IsFilterAll}"
+                    Content="All"
+                    Command="{Binding SetSeverityFilterCommand}"
+                    CommandParameter="All"
+                    Padding="8,4"
+                    Margin="0,0,4,4" />
+            <Button Classes="SubtleButton"
+                    Classes.PrimaryButton="{Binding IsFilterInfo}"
+                    Content="Info"
+                    Command="{Binding SetSeverityFilterCommand}"
+                    CommandParameter="Info"
+                    Padding="8,4"
+                    Margin="0,0,4,4" />
+            <Button Classes="SubtleButton"
+                    Classes.PrimaryButton="{Binding IsFilterWarn}"
+                    Content="Warn"
+                    Command="{Binding SetSeverityFilterCommand}"
+                    CommandParameter="Warn"
+                    Padding="8,4"
+                    Margin="0,0,4,4" />
+            <Button Classes="SubtleButton"
+                    Classes.PrimaryButton="{Binding IsFilterError}"
+                    Content="Error"
+                    Command="{Binding SetSeverityFilterCommand}"
+                    CommandParameter="Error"
+                    Padding="8,4"
+                    Margin="0,0,8,4" />
+
+            <TextBox x:Name="ConsoleSearchBox"
+                     Width="190"
+                     PlaceholderText="Filter logs…"
+                     Text="{Binding SearchQuery}"
+                     Margin="0,0,8,4" />
+
+            <Button Classes="SubtleButton"
+                    Content="{Binding AutoScrollButtonLabel}"
+                    Command="{Binding ToggleAutoScrollCommand}"
+                    Padding="8,4"
+                    Margin="0,0,6,4" />
+            <Button Classes="SubtleButton"
+                    Content="Copy Filtered"
+                    Click="OnCopyFilteredClick"
+                    Padding="8,4"
+                    Margin="0,0,6,4" />
+            <Button Classes="SubtleButton"
+                    Content="Clear"
+                    Command="{Binding ClearLogsCommand}"
+                    Padding="8,4"
+                    Margin="0,0,8,4" />
+
+            <Button Classes="SubtleButton"
+                    Content="Tail LECE"
+                    Command="{Binding TailClientEventsCommand}"
+                    Padding="8,4"
+                    Margin="0,0,4,4"
+                    ToolTip.Tip="Poll recent LECE SSE events" />
+            <Button Classes="SubtleButton"
+                    Content="Tail Core"
+                    Command="{Binding TailServerPacketsCommand}"
+                    Padding="8,4"
+                    Margin="0,0,0,4"
+                    ToolTip.Tip="Poll recent Core RPC packet events" />
+          </WrapPanel>
+
+          <!-- Virtualized Event Stream List -->
+          <Border Grid.Row="2"
+                  Background="{DynamicResource SurfaceCanvas}"
+                  BorderBrush="{DynamicResource BorderSubtle}"
+                  BorderThickness="1"
+                  CornerRadius="4">
+            <Grid>
+              <ListBox x:Name="ConsoleLogList"
+                       ItemsSource="{Binding FilteredEntries}"
+                       Background="Transparent"
+                       ScrollViewer.HorizontalScrollBarVisibility="Auto">
+                <ListBox.ItemTemplate>
+                  <DataTemplate>
+                    <Grid ColumnDefinitions="76,48,84,*" ColumnSpacing="8">
+                      <TextBlock Grid.Column="0"
+                                 Classes="MonoTabular"
+                                 Text="{Binding TimestampText}"
+                                 FontSize="11"
+                                 Foreground="{DynamicResource TextMuted}" />
+                      <TextBlock Grid.Column="1"
+                                 Classes="MonoTabular"
+                                 Text="{Binding SeverityLabel}"
+                                 FontSize="11"
+                                 FontWeight="SemiBold"
+                                 IsVisible="{Binding IsInfo}"
+                                 Foreground="{DynamicResource AccentFg}" />
+                      <TextBlock Grid.Column="1"
+                                 Classes="MonoTabular"
+                                 Text="{Binding SeverityLabel}"
+                                 FontSize="11"
+                                 FontWeight="SemiBold"
+                                 IsVisible="{Binding IsWarn}"
+                                 Foreground="{DynamicResource WarningFg}" />
+                      <TextBlock Grid.Column="1"
+                                 Classes="MonoTabular"
+                                 Text="{Binding SeverityLabel}"
+                                 FontSize="11"
+                                 FontWeight="SemiBold"
+                                 IsVisible="{Binding IsError}"
+                                 Foreground="{DynamicResource DangerFg}" />
+                      <TextBlock Grid.Column="2"
+                                 Classes="MonoTabular"
+                                 Text="{Binding Source}"
+                                 FontSize="11"
+                                 Foreground="{DynamicResource TextSecondary}"
+                                 TextTrimming="CharacterEllipsis" />
+                      <TextBlock Grid.Column="3"
+                                 Classes="MonoTabular"
+                                 Text="{Binding Message}"
+                                 FontSize="11"
+                                 Foreground="{DynamicResource TextPrimary}"
+                                 TextWrapping="Wrap" />
+                    </Grid>
+                  </DataTemplate>
+                </ListBox.ItemTemplate>
+              </ListBox>
+
+              <!-- Empty / Offline State -->
+              <StackPanel IsVisible="{Binding HasNoFilteredEntries}"
+                          HorizontalAlignment="Center"
+                          VerticalAlignment="Center"
+                          Spacing="6"
+                          Margin="24"
+                          IsHitTestVisible="False">
+                <TextBlock Text="No console entries match the current filter."
+                           Foreground="{DynamicResource TextSecondary}"
+                           FontSize="12"
+                           FontWeight="SemiBold"
+                           HorizontalAlignment="Center" />
+                <TextBlock Text="Connect to LECE / Core RPC or run Apply &amp; Test to stream telemetry events."
+                           Foreground="{DynamicResource TextMuted}"
+                           FontSize="11"
+                           HorizontalAlignment="Center"
+                           TextWrapping="Wrap"
+                           TextAlignment="Center" />
+              </StackPanel>
+            </Grid>
+          </Border>
+
+          <!-- Footer Status & Buffer Counter -->
+          <Grid Grid.Row="4" ColumnDefinitions="*,Auto">
+            <TextBlock Grid.Column="0"
+                       Text="{Binding StatusMessage}"
+                       Foreground="{DynamicResource TextSecondary}"
+                       FontSize="11"
+                       TextTrimming="CharacterEllipsis"
+                       VerticalAlignment="Center" />
+            <TextBlock Grid.Column="1"
+                       Classes="MonoTabular"
+                       Text="{Binding LogCountLabel}"
+                       Foreground="{DynamicResource TextMuted}"
+                       FontSize="11"
+                       Margin="12,0,0,0"
+                       VerticalAlignment="Center" />
+          </Grid>
+        </Grid>
+      </Border>
+
+      <GridSplitter Grid.Column="1"
+                    Classes="PaneSplitter"
+                    AutomationProperties.Name="Resize live console and sandbox panel" />
+
+      <!-- Right: LiveSandboxPanel — Quick Live Sandbox Actions -->
+      <Border x:Name="LiveSandboxPanel"
+              Grid.Column="2"
+              Background="{DynamicResource SurfaceRaised}"
+              BorderBrush="{DynamicResource BorderSubtle}"
+              BorderThickness="1"
+              CornerRadius="4"
+              Padding="12">
+        <ScrollViewer VerticalScrollBarVisibility="Auto">
+          <StackPanel Spacing="10">
+            <TextBlock Text="Live Sandbox Actions"
+                       FontSize="14"
+                       FontWeight="SemiBold"
+                       Foreground="{DynamicResource TextPrimary}" />
+
+            <!-- Primary Workflow: Apply & Test + Hot-Reload Overlays -->
+            <StackPanel Spacing="6">
+              <Button Classes="PrimaryButton"
+                      Content="Apply &amp; Test"
+                      Command="{Binding ApplyAndTestCommand}"
+                      HorizontalAlignment="Stretch"
+                      HorizontalContentAlignment="Center"
+                      ToolTip.Tip="Run workspace preflight validation, then hot-reload overlays or trigger required restart" />
+              <Button Classes="SubtleButton"
+                      Content="Hot-Reload Overlays"
+                      Command="{Binding HotReloadOverlaysCommand}"
+                      HorizontalAlignment="Stretch"
+                      HorizontalContentAlignment="Center"
+                      ToolTip.Tip="Trigger LECE overlay hot-reload and warn if .psg/.datc64/client.db require restart" />
+              <StackPanel Orientation="Horizontal" Spacing="6">
+                <Button Classes="SubtleButton"
+                        Content="Restart Server"
+                        IsVisible="{Binding CanRestartServer}"
+                        Command="{Binding RestartServerCommand}" />
+                <Button Classes="SubtleButton"
+                        Content="Restart Client"
+                        IsVisible="{Binding CanRestartClient}"
+                        Command="{Binding RestartClientCommand}" />
+              </StackPanel>
+            </StackPanel>
+
+            <!-- Diff-on-Save Reload Impact Summary -->
+            <StackPanel Spacing="3">
+              <TextBlock Text="Workspace Reload Impact"
+                         FontSize="12"
+                         FontWeight="SemiBold"
+                         Foreground="{DynamicResource TextPrimary}" />
+              <TextBlock Text="{Binding ReloadImpactDetailText}"
+                         Foreground="{DynamicResource TextSecondary}"
+                         FontSize="11"
+                         TextWrapping="Wrap" />
+            </StackPanel>
+
+            <Border Classes="SectionDivider" />
+
+            <!-- Quick GM Command Bar -->
+            <StackPanel Spacing="6">
+              <TextBlock Text="Quick GM Command"
+                         FontSize="12"
+                         FontWeight="SemiBold"
+                         Foreground="{DynamicResource TextPrimary}" />
+
+              <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
+                <TextBox x:Name="GmCommandBox"
+                         Grid.Column="0"
+                         Text="{Binding GmCommandInput}"
+                         IsEnabled="{Binding CanSendGmCommand}"
+                         PlaceholderText="/god, /level 95, /clear…"
+                         FontFamily="{StaticResource MonoFont}"
+                         FontSize="12"
+                         KeyDown="OnGmCommandKeyDown" />
+                <Button Grid.Column="1"
+                        Classes="PrimaryButton"
+                        Content="Send"
+                        Command="{Binding SendGmCommand}"
+                        Padding="10,5" />
+              </Grid>
+
+              <TextBlock Text="{Binding GmCommandHint}"
+                         Foreground="{DynamicResource TextMuted}"
+                         FontSize="11"
+                         TextWrapping="Wrap" />
+
+              <!-- Preset Chips -->
+              <ItemsControl ItemsSource="{Binding PresetCommands}">
+                <ItemsControl.ItemsPanel>
+                  <ItemsPanelTemplate>
+                    <WrapPanel Orientation="Horizontal" />
+                  </ItemsPanelTemplate>
+                </ItemsControl.ItemsPanel>
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate>
+                    <Button Classes="SubtleButton"
+                            Content="{Binding Label}"
+                            Command="{Binding $parent[UserControl].DataContext.ApplyPresetCommand}"
+                            CommandParameter="{Binding}"
+                            IsEnabled="{Binding $parent[UserControl].DataContext.CanSendGmCommand}"
+                            ToolTip.Tip="{Binding Tooltip}"
+                            FontFamily="{StaticResource MonoFont}"
+                            FontSize="11"
+                            Padding="8,3"
+                            Margin="0,0,6,6" />
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+            </StackPanel>
+
+            <Border Classes="SectionDivider" />
+
+            <!-- Stream Topic Filter -->
+            <StackPanel Spacing="4">
+              <TextBlock Text="LECE SSE Topics"
+                         FontSize="12"
+                         FontWeight="SemiBold"
+                         Foreground="{DynamicResource TextPrimary}" />
+              <TextBox Text="{Binding SseTopicsFilter}"
+                       PlaceholderText="shader,reload…"
+                       FontFamily="{StaticResource MonoFont}"
+                       FontSize="12" />
+            </StackPanel>
+          </StackPanel>
+        </ScrollViewer>
+      </Border>
+    </Grid>
+  </Grid>
+</UserControl>

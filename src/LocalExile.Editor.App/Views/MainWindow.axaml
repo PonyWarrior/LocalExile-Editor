@@ -412,6 +412,12 @@
                     Command="{Binding SelectSectionCommand}"
                     CommandParameter="UndoDiff" />
 
+            <Button Content="Live Console &amp; Sandbox"
+                    Classes="nav-item"
+                    Classes.active="{Binding IsLiveConsoleSelected}"
+                    Command="{Binding SelectSectionCommand}"
+                    CommandParameter="LiveConsole" />
+
             <Button Content="Live Bridge Panel"
                     Classes="nav-item"
                     Classes.active="{Binding IsLiveInspectorSelected}"
@@ -805,6 +811,11 @@
         <!-- 6d. One-Click Sandbox Recipes -->
         <Border Grid.Row="1" IsVisible="{Binding IsSandboxRecipesSelected}">
           <views:SandboxRecipesView DataContext="{Binding SandboxRecipes}" />
+        </Border>
+
+        <!-- 7a. Live Sandbox & Telemetry Console -->
+        <Border Grid.Row="1" IsVisible="{Binding IsLiveConsoleSelected}">
+          <views:LiveConsoleView x:Name="LiveConsoleViewControl" DataContext="{Binding LiveConsole}" />
         </Border>
 
         <!-- 7. Live Bridge Panel View -->

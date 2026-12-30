@@ -41,7 +41,10 @@ public sealed record WorkspaceFileChangeSummary(
     string ChangeKind,
     string SummaryLine,
     IReadOnlyList<string> Bullets,
-    bool CanRevertToStock);
+    bool CanRevertToStock)
+{
+    public ReloadImpactClassification ReloadImpact => ReloadImpactClassifier.Classify(VirtualPath);
+}
 
 public sealed record WorkspaceChangesReport(
     int TotalModifiedFiles,
@@ -341,7 +344,7 @@ public sealed class WorkspaceSnapshotService
         string path = entry.VirtualPath;
         string fileName = entry.DisplayFileName;
         bool hasStock = _workspace.TryReadStockBytes(path, out byte[] stockBytes);
-        byte[] wsBytes = File.ReadAllBytes(_workspace.ResolveWorkspaceFullPath(path));
+        byte[] wsBytes = ReadFileBytesShared(_workspace.ResolveWorkspaceFullPath(path));
 
         if (!hasStock)
         {
@@ -821,6 +824,14 @@ public sealed class WorkspaceSnapshotService
         }
 
         return null;
+    }
+
+    private static byte[] ReadFileBytesShared(string fullPath)
+    {
+        using var fs = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        using var ms = new MemoryStream();
+        fs.CopyTo(ms);
+        return ms.ToArray();
     }
 
     private static void WriteFileAtomic(string destinationPath, byte[] bytes)

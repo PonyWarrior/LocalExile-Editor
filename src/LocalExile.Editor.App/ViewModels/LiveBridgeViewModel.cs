@@ -1363,6 +1363,264 @@ public sealed class LiveBridgeViewModel : ViewModelBase, IDisposable
     }
 
     /// <summary>
+    /// Triggers LECE <c>POST /overlay/hot-reload</c> with <c>scope: "all"</c> and returns a structured outcome.
+    /// </summary>
+    public async Task<HotReloadOutcome> HotReloadAllOverlaysAsync(CancellationToken ct = default)
+    {
+        if (!AllowWrites)
+        {
+            string msg = $"Write blocked ({EditorErrorCodes.ReadOnlyMode}): launch with --allow-writes to hot-reload overlays.";
+            RunOnUiThread(() => StatusMessage = msg);
+            return new HotReloadOutcome(false, false, "E-LECE-01", msg);
+        }
+
+        (CancellationTokenSource linkedCts, long generation) = BeginOperation(ct);
+        using (linkedCts)
+        {
+            CancellationToken token = linkedCts.Token;
+            if (token.IsCancellationRequested)
+            {
+                return new HotReloadOutcome(false, false, "E-LECE-01", "Hot-reload cancelled.");
+            }
+
+            (LiveEndpointConfig? clientEp, _, _, _, _) = ResolveCurrentEndpoints();
+            if (clientEp is null)
+            {
+                string msg = "LECE client endpoint is not configured or connected.";
+                RunOnUiThread(() => StatusMessage = msg);
+                return new HotReloadOutcome(false, false, "E-LECE-01", msg);
+            }
+
+            try
+            {
+                using var bridge = new LiveBridgeClient(clientEp, null);
+                var body = new JsonObject { ["scope"] = "all" };
+                JsonNode? resp = await bridge.PostClientJsonAsync("/overlay/hot-reload", body, token).ConfigureAwait(false);
+                if (!IsCurrentGeneration(generation) || token.IsCancellationRequested)
+                {
+                    return new HotReloadOutcome(false, false, "E-LECE-01", "Hot-reload cancelled.");
+                }
+
+                bool ok = resp?["ok"]?.GetValue<bool>() ?? true;
+                bool hasRefused = resp?["refusedPaths"] is JsonArray refused && refused.Count > 0;
+                string json = resp?.ToJsonString(PrettyJson) ?? "{}";
+                string msg = ok && !hasRefused
+                    ? "Hot-reloaded overlays live via LECE."
+                    : "LECE hot-reload completed with deferred/refused paths (client restart may be required).";
+
+                RunOnUiThread(() =>
+                {
+                    if (!IsCurrentGeneration(generation))
+                    {
+                        return;
+                    }
+
+                    IsClientConnected = true;
+                    IsConnected = true;
+                    ClientStatus = $"Connected ({clientEp.BaseUri.Authority})";
+                    LiveDetailsText = json;
+                    AppendEventLogCore("[HOT-RELOAD] scope=all");
+                    StatusMessage = msg;
+                });
+
+                return new HotReloadOutcome(ok, ok && !hasRefused, "E-LECE-01", msg, RequiresRestartOrZoneReload: hasRefused);
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+                return new HotReloadOutcome(false, false, "E-LECE-01", "Hot-reload cancelled.");
+            }
+            catch (Exception ex)
+            {
+                string msg = $"Hot-reload failed: {ex.Message}";
+                if (IsCurrentGeneration(generation))
+                {
+                    RunOnUiThread(() => StatusMessage = msg);
+                }
+
+                return new HotReloadOutcome(false, false, "E-LECE-01", msg);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Dispatches a Gateway GM slash command via Core RPC <c>POST /cmd</c>.
+    /// </summary>
+    public async Task<LiveCommandResult> SendServerCommandAsync(string command, CancellationToken ct = default)
+    {
+        string trimmed = (command ?? string.Empty).Trim();
+        if (string.IsNullOrEmpty(trimmed))
+        {
+            return new LiveCommandResult(false, string.Empty, "Command is empty.");
+        }
+
+        if (!AllowWrites)
+        {
+            return new LiveCommandResult(
+                false,
+                string.Empty,
+                $"Write blocked ({EditorErrorCodes.ReadOnlyMode}): launch with --allow-writes to send GM commands.");
+        }
+
+        (CancellationTokenSource linkedCts, long generation) = BeginOperation(ct);
+        using (linkedCts)
+        {
+            CancellationToken token = linkedCts.Token;
+            if (token.IsCancellationRequested)
+            {
+                return new LiveCommandResult(false, string.Empty, "Command cancelled.");
+            }
+
+            (_, LiveEndpointConfig? serverEp, _, _, _) = ResolveCurrentEndpoints();
+            if (serverEp is null)
+            {
+                return new LiveCommandResult(false, string.Empty, "Core RPC endpoint is not configured.");
+            }
+
+            try
+            {
+                using var bridge = new LiveBridgeClient(null, serverEp);
+                var body = new JsonObject { ["command"] = trimmed };
+                JsonNode? resp = await bridge.PostServerJsonAsync("/cmd", body, token).ConfigureAwait(false);
+                if (!IsCurrentGeneration(generation) || token.IsCancellationRequested)
+                {
+                    return new LiveCommandResult(false, string.Empty, "Command cancelled.");
+                }
+
+                bool ok = resp?["ok"]?.GetValue<bool>() ?? true;
+                string output = resp?["output"]?.ToString()
+                    ?? resp?["message"]?.ToString()
+                    ?? resp?.ToJsonString(PrettyJson)
+                    ?? "OK";
+                string? err = ok ? null : (resp?["error"]?.ToString() ?? output);
+
+                RunOnUiThread(() =>
+                {
+                    if (!IsCurrentGeneration(generation))
+                    {
+                        return;
+                    }
+
+                    IsServerConnected = true;
+                    IsConnected = true;
+                    ServerStatus = $"Connected ({serverEp.BaseUri.Authority})";
+                    AppendEventLogCore($"[GM CMD] {trimmed} -> {(ok ? "OK" : "ERR")}");
+                    StatusMessage = ok ? $"Executed '{trimmed}'." : $"Command '{trimmed}' failed: {err}";
+                });
+
+                return new LiveCommandResult(ok, output, err);
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+                return new LiveCommandResult(false, string.Empty, "Command cancelled.");
+            }
+            catch (Exception ex)
+            {
+                return new LiveCommandResult(false, string.Empty, ex.Message);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Queries Core RPC <c>GET /areas</c> or LECE <c>GET /state</c> to report the current active zone/area if available.
+    /// </summary>
+    public async Task<string?> FetchCurrentZoneAsync(CancellationToken ct = default)
+    {
+        (CancellationTokenSource linkedCts, _) = BeginOperation(ct);
+        using (linkedCts)
+        {
+            CancellationToken token = linkedCts.Token;
+            if (token.IsCancellationRequested)
+            {
+                return null;
+            }
+
+            (LiveEndpointConfig? clientEp, LiveEndpointConfig? serverEp, _, _, _) = ResolveCurrentEndpoints();
+            if (serverEp is not null)
+            {
+                try
+                {
+                    using var bridge = new LiveBridgeClient(null, serverEp);
+                    JsonNode? areasResp = await bridge.GetServerJsonAsync("/areas", token).ConfigureAwait(false);
+                    if (areasResp?["areas"] is JsonArray areasArr)
+                    {
+                        foreach (JsonNode? areaNode in areasArr)
+                        {
+                            string? areaId = areaNode?["worldAreaId"]?.ToString()
+                                ?? areaNode?["area"]?.ToString()
+                                ?? areaNode?["name"]?.ToString();
+                            if (!string.IsNullOrWhiteSpace(areaId))
+                            {
+                                return areaId;
+                            }
+                        }
+                    }
+                }
+                catch
+                {
+                    // Best-effort zone lookup.
+                }
+            }
+
+            if (clientEp is not null)
+            {
+                try
+                {
+                    using var bridge = new LiveBridgeClient(clientEp, null);
+                    JsonNode? stateResp = await bridge.GetClientJsonAsync("/state", token).ConfigureAwait(false);
+                    string? zone = stateResp?["zone"]?.ToString()
+                        ?? stateResp?["area"]?.ToString()
+                        ?? stateResp?["worldAreaId"]?.ToString();
+                    if (!string.IsNullOrWhiteSpace(zone))
+                    {
+                        return zone;
+                    }
+                }
+                catch
+                {
+                    // Best-effort zone lookup.
+                }
+            }
+
+            return null;
+        }
+    }
+
+    public async Task<IReadOnlyList<SseFrame>> FetchClientSseFramesAsync(string? topics, int limit = 25, int timeoutMs = 400, CancellationToken ct = default)
+    {
+        (CancellationTokenSource linkedCts, _) = BeginOperation(ct);
+        using (linkedCts)
+        {
+            (LiveEndpointConfig? clientEp, _, _, _, _) = ResolveCurrentEndpoints();
+            if (clientEp is null)
+            {
+                return [];
+            }
+
+            using var bridge = new LiveBridgeClient(clientEp, null);
+            string path = string.IsNullOrWhiteSpace(topics)
+                ? "/events/stream"
+                : $"/events/stream?topics={Uri.EscapeDataString(topics.Trim())}";
+            return await bridge.TailClientSseAsync(path, limit, timeoutMs, linkedCts.Token).ConfigureAwait(false);
+        }
+    }
+
+    public async Task<IReadOnlyList<SseFrame>> FetchServerPacketFramesAsync(int limit = 20, int timeoutMs = 400, CancellationToken ct = default)
+    {
+        (CancellationTokenSource linkedCts, _) = BeginOperation(ct);
+        using (linkedCts)
+        {
+            (_, LiveEndpointConfig? serverEp, _, _, _) = ResolveCurrentEndpoints();
+            if (serverEp is null)
+            {
+                return [];
+            }
+
+            using var bridge = new LiveBridgeClient(null, serverEp);
+            return await bridge.TailServerSseAsync("/packets/stream", limit, timeoutMs, linkedCts.Token).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
     /// Honest classification of what PoE 3.29.3d reloads immediately vs what requires zone reload / client restart.
     /// </summary>
     public static (bool RequiresExtraStep, string Caveat) ClassifyClientAssetReloadCaveat(string virtualPath)

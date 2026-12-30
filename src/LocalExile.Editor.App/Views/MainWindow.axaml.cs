@@ -257,6 +257,10 @@ public sealed partial class MainWindow : Window
             case EditorWorkspaceSection.ObjectsGeal:
                 StructuredInspectorViewControl.FocusSearchBox();
                 break;
+
+            case EditorWorkspaceSection.LiveConsole:
+                LiveConsoleViewControl.FocusSearchBox();
+                break;
         }
     }
 }
