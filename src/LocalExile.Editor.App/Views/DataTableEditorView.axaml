@@ -1,6 +1,14 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              x:Class="LocalExile.Editor.App.Views.DataTableEditorView">
+  <UserControl.Styles>
+    <Style Selector="TextBlock.field-label">
+      <Setter Property="Foreground" Value="{DynamicResource InfoFg}" />
+    </Style>
+    <Style Selector="TextBlock.field-label.modified">
+      <Setter Property="Foreground" Value="{DynamicResource WarningFg}" />
+    </Style>
+  </UserControl.Styles>
   <Grid RowDefinitions="Auto,8,*">
     <!-- Top Toolbar -->
     <Border Grid.Row="0"
@@ -115,26 +123,68 @@
                          Foreground="{DynamicResource TextPrimary}"
                          Margin="0,0,0,6" />
               <StackPanel DockPanel.Dock="Bottom" Spacing="5" Margin="0,8,0,0">
-                <TextBox PlaceholderText="Column name…" Text="{Binding EditColumnName}" />
-                <TextBox PlaceholderText="New value…" Text="{Binding EditColumnValue}" />
-                <Button Classes="SubtleButton"
-                        Content="Stage Row Update SQL"
-                        Command="{Binding StageRowEditCommand}"
-                        HorizontalAlignment="Stretch" />
+                <Button Classes="PrimaryButton"
+                        Content="Apply Row Changes"
+                        Command="{Binding ApplyRowChangesCommand}"
+                        IsEnabled="{Binding HasModifiedRowFields}"
+                        HorizontalAlignment="Stretch"
+                        HorizontalContentAlignment="Center" />
+                <Grid ColumnDefinitions="*,6,*">
+                  <Button Grid.Column="0"
+                          Classes="SubtleButton"
+                          Content="Stage SQL"
+                          Command="{Binding StageRowEditCommand}"
+                          IsEnabled="{Binding HasModifiedRowFields}"
+                          HorizontalAlignment="Stretch"
+                          HorizontalContentAlignment="Center" />
+                  <Button Grid.Column="2"
+                          Classes="SubtleButton"
+                          Content="Reset"
+                          Command="{Binding ResetRowEditsCommand}"
+                          IsEnabled="{Binding HasModifiedRowFields}"
+                          HorizontalAlignment="Stretch"
+                          HorizontalContentAlignment="Center" />
+                </Grid>
               </StackPanel>
-              <ListBox ItemsSource="{Binding SelectedRowFields}"
-                       Background="{DynamicResource SurfaceCanvas}"
-                       CornerRadius="3">
-                <ListBox.ItemTemplate>
-                  <DataTemplate>
-                    <StackPanel Orientation="Horizontal" Spacing="6">
-                      <TextBlock Classes="MonoTabular" Text="{Binding Column}" FontWeight="SemiBold" Foreground="{DynamicResource InfoFg}" FontSize="12" />
-                      <TextBlock Text="=" Foreground="{DynamicResource TextMuted}" FontSize="12" />
-                      <TextBlock Classes="MonoTabular" Text="{Binding Value}" Foreground="{DynamicResource TextPrimary}" FontSize="12" />
-                    </StackPanel>
-                  </DataTemplate>
-                </ListBox.ItemTemplate>
-              </ListBox>
+              <Border Background="{DynamicResource SurfaceCanvas}"
+                      BorderBrush="{DynamicResource BorderSubtle}"
+                      BorderThickness="1"
+                      CornerRadius="3"
+                      Padding="6">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                  <ItemsControl ItemsSource="{Binding SelectedRowFields}">
+                    <ItemsControl.ItemTemplate>
+                      <DataTemplate>
+                        <Grid ColumnDefinitions="110,6,*" Margin="0,2">
+                          <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="2" VerticalAlignment="Center">
+                            <TextBlock Classes="MonoTabular field-label"
+                                       Classes.modified="{Binding IsModified}"
+                                       Text="{Binding Column}"
+                                       FontWeight="SemiBold"
+                                       FontSize="12"
+                                       TextTrimming="CharacterEllipsis"
+                                       ToolTip.Tip="{Binding Column}" />
+                            <TextBlock Classes="MonoTabular"
+                                       Text="*"
+                                       FontWeight="Bold"
+                                       FontSize="12"
+                                       Foreground="{DynamicResource WarningFg}"
+                                       IsVisible="{Binding IsModified}" />
+                          </StackPanel>
+                          <TextBox Grid.Column="2"
+                                   Classes="MonoTabular"
+                                   Text="{Binding Value, Mode=TwoWay}"
+                                   IsReadOnly="{Binding IsReadOnly}"
+                                   FontSize="12"
+                                   Padding="6,3"
+                                   MinHeight="26"
+                                   HorizontalAlignment="Stretch" />
+                        </Grid>
+                      </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                  </ItemsControl>
+                </ScrollViewer>
+              </Border>
             </DockPanel>
           </Border>
         </Grid>

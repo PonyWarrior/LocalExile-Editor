@@ -144,15 +144,23 @@ public sealed class Phase4ViewModelsAndE2ETests : IDisposable
         Assert.Single(dataVm.FilteredRows);
         Assert.Contains("Exalted Orb", dataVm.FilteredRows[0].Summary);
 
-        // Row inspector populates fields
+        // Row inspector populates inline fields (PK read-only, non-PK editable, none modified initially)
         dataVm.SelectedRow = dataVm.FilteredRows[0];
-        Assert.Contains(dataVm.SelectedRowFields, f => f.Column == "name" && f.Value == "Exalted Orb");
+        DataTableRowField idField = Assert.Single(dataVm.SelectedRowFields, f => f.Column == "id");
+        DataTableRowField nameField = Assert.Single(dataVm.SelectedRowFields, f => f.Column == "name");
+        Assert.True(idField.IsReadOnly);
+        Assert.False(nameField.IsReadOnly);
+        Assert.Equal("Exalted Orb", nameField.Value);
+        Assert.False(dataVm.HasModifiedRowFields);
+        Assert.False(dataVm.StageRowEditCommand.CanExecute(null));
 
-        // Stage row edit generates UPDATE SQL
-        dataVm.EditColumnName = "name";
-        dataVm.EditColumnValue = "Divine Orb";
+        // Inline edit + Stage SQL generates UPDATE SQL
+        nameField.Value = "Divine Orb";
+        Assert.True(nameField.IsModified);
+        Assert.True(dataVm.HasModifiedRowFields);
+        Assert.True(dataVm.StageRowEditCommand.CanExecute(null));
         dataVm.StageRowEditCommand.Execute(null);
-        Assert.Contains("UPDATE \"items\" SET \"name\" = 'Divine Orb'", dataVm.StagedSqlText);
+        Assert.Equal("UPDATE \"items\" SET \"name\" = 'Divine Orb' WHERE \"id\" = 2;", dataVm.StagedSqlText);
 
         // Dry-run does not modify database
         dataVm.StageSqlDryRunCommand.Execute(null);
@@ -165,6 +173,84 @@ public sealed class Phase4ViewModelsAndE2ETests : IDisposable
         dataVm.RowFilterText = "Divine";
         Assert.Single(dataVm.FilteredRows);
         Assert.Contains("Divine Orb", dataVm.FilteredRows[0].Summary);
+    }
+
+    [Fact]
+    public void DataTableEditorViewModel_InlineEditMultipleFieldsResetAndApplyRowChanges()
+    {
+        string dbPath = Path.Combine(_workspaceDir, "world.db");
+        using (var conn = new SqliteConnection($"Data Source={dbPath};Pooling=False"))
+        {
+            conn.Open();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = """
+                CREATE TABLE stats_test (id INTEGER PRIMARY KEY, label TEXT, power INTEGER, note TEXT);
+                INSERT INTO stats_test VALUES (10, 'Alpha', 100, 'keep');
+                INSERT INTO stats_test VALUES (20, 'Beta', 200, NULL);
+                """;
+            cmd.ExecuteNonQuery();
+        }
+
+        using var vm = MainWindowViewModel.CreateDefault(_workspaceDir, allowWrites: true);
+        DataTableEditorViewModel dataVm = vm.DataTableEditor;
+
+        // Verify no hardcoded "Life"/"224" defaults exist on initial state
+        Assert.DoesNotContain("Life", dataVm.StagedSqlText, StringComparison.Ordinal);
+        Assert.DoesNotContain("224", dataVm.StagedSqlText, StringComparison.Ordinal);
+        Assert.False(dataVm.HasModifiedRowFields);
+
+        dataVm.SelectedTable = Assert.Single(dataVm.FilteredTables, t => t.Name == "stats_test");
+        dataVm.SelectedRow = Assert.Single(dataVm.FilteredRows, r => r.Values["id"] == "10");
+
+        DataTableRowField idField = Assert.Single(dataVm.SelectedRowFields, f => f.Column == "id");
+        DataTableRowField labelField = Assert.Single(dataVm.SelectedRowFields, f => f.Column == "label");
+        DataTableRowField powerField = Assert.Single(dataVm.SelectedRowFields, f => f.Column == "power");
+        DataTableRowField noteField = Assert.Single(dataVm.SelectedRowFields, f => f.Column == "note");
+
+        // Primary key column is read-only and ignores writes
+        Assert.True(idField.IsReadOnly);
+        idField.Value = "999";
+        Assert.Equal("10", idField.Value);
+        Assert.False(idField.IsModified);
+
+        // Edit multiple fields and verify Reset reverts them cleanly
+        labelField.Value = "Alpha's Prime";
+        powerField.Value = "350";
+        Assert.True(dataVm.HasModifiedRowFields);
+        Assert.True(dataVm.ResetRowEditsCommand.CanExecute(null));
+        Assert.True(dataVm.ApplyRowChangesCommand.CanExecute(null));
+
+        dataVm.ResetRowEditsCommand.Execute(null);
+        Assert.Equal("Alpha", labelField.Value);
+        Assert.Equal("100", powerField.Value);
+        Assert.False(dataVm.HasModifiedRowFields);
+        Assert.False(dataVm.ResetRowEditsCommand.CanExecute(null));
+        Assert.False(dataVm.ApplyRowChangesCommand.CanExecute(null));
+
+        // Edit 2 fields (leaving 'note' untouched) and verify Stage SQL includes ONLY modified columns with proper SQLite quoting
+        labelField.Value = "Alpha's Prime";
+        powerField.Value = "350";
+        dataVm.StageRowEditCommand.Execute(null);
+        Assert.Equal(
+            "UPDATE \"stats_test\" SET \"label\" = 'Alpha''s Prime', \"power\" = 350 WHERE \"id\" = 10;",
+            dataVm.StagedSqlText);
+        Assert.DoesNotContain("\"note\"", dataVm.StagedSqlText, StringComparison.Ordinal);
+
+        // Also test setting a nullable field to NULL and applying directly via ApplyRowChangesCommand
+        noteField.Value = "NULL";
+        dataVm.ApplyRowChangesCommand.Execute(null);
+        Assert.Contains("Applied 3 field change(s)", dataVm.StatusMessage);
+        Assert.Equal(
+            "UPDATE \"stats_test\" SET \"label\" = 'Alpha''s Prime', \"power\" = 350, \"note\" = NULL WHERE \"id\" = 10;",
+            dataVm.StagedSqlText);
+
+        // Table refreshed and edited row remains selected with clean unmodified values
+        Assert.NotNull(dataVm.SelectedRow);
+        Assert.Equal("10", dataVm.SelectedRow!.Values["id"]);
+        Assert.Equal("Alpha's Prime", dataVm.SelectedRow.Values["label"]);
+        Assert.Equal("350", dataVm.SelectedRow.Values["power"]);
+        Assert.Equal("NULL", dataVm.SelectedRow.Values["note"]);
+        Assert.False(dataVm.HasModifiedRowFields);
     }
 
     // -------------------------------------------------------------------------
@@ -990,8 +1076,7 @@ public sealed class Phase4ViewModelsAndE2ETests : IDisposable
         // DataTableEditorViewModel.StageSelectedRowEdit catches read-only error cleanly without throwing
         vm.DataTableEditor.SelectedTable = vm.DataTableEditor.FilteredTables[0];
         vm.DataTableEditor.SelectedRow = vm.DataTableEditor.FilteredRows[0];
-        vm.DataTableEditor.EditColumnName = "name";
-        vm.DataTableEditor.EditColumnValue = "Blocked";
+        vm.DataTableEditor.SelectedRowFields.First(f => f.Column == "name").Value = "Blocked";
         vm.DataTableEditor.StageSelectedRowEdit();
         Assert.Contains("Stage row edit error", vm.DataTableEditor.StatusMessage);
     }

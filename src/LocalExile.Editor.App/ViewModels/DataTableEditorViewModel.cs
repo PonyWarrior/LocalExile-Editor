@@ -8,7 +8,53 @@ using LocalExile.Editor.Core.Workspace;
 
 namespace LocalExile.Editor.App.ViewModels;
 
-public sealed record DataTableRowField(string Column, string Value);
+public sealed class DataTableRowField : ViewModelBase
+{
+    private readonly Action? _onValueChanged;
+    private string _value;
+
+    public DataTableRowField(string column, string value, bool isReadOnly = false, Action? onValueChanged = null)
+    {
+        Column = column;
+        OriginalValue = value;
+        _value = value;
+        IsReadOnly = isReadOnly;
+        _onValueChanged = onValueChanged;
+    }
+
+    public string Column { get; }
+    public string OriginalValue { get; }
+    public bool IsReadOnly { get; }
+
+    public string Value
+    {
+        get => _value;
+        set
+        {
+            string normalized = value ?? string.Empty;
+            if (IsReadOnly || !SetField(ref _value, normalized))
+            {
+                return;
+            }
+
+            OnPropertyChanged(nameof(IsModified));
+            _onValueChanged?.Invoke();
+        }
+    }
+
+    public bool IsModified => !string.Equals(_value, OriginalValue, StringComparison.Ordinal);
+
+    public void Reset()
+    {
+        if (!SetField(ref _value, OriginalValue, nameof(Value)))
+        {
+            return;
+        }
+
+        OnPropertyChanged(nameof(IsModified));
+        _onValueChanged?.Invoke();
+    }
+}
 
 public sealed record DataTableRowItem(
     int RowIndex,
@@ -30,6 +76,9 @@ public sealed class DataTableEditorViewModel : ViewModelBase
     private readonly Action _onTransactionChanged;
     private readonly List<SqliteTableInfo> _allTables = [];
     private readonly List<DataTableRowItem> _allRows = [];
+    private readonly RelayCommand _applyRowChangesCommand;
+    private readonly RelayCommand _stageRowEditCommand;
+    private readonly RelayCommand _resetRowEditsCommand;
 
     private string? _selectedDatabase;
     private SqliteTableInfo? _selectedTable;
@@ -39,8 +88,6 @@ public sealed class DataTableEditorViewModel : ViewModelBase
     private string _sqlQueryText = string.Empty;
     private string _sqlResultText = "Select a SQLite database (.db) and table to inspect, filter, or stage edits.";
     private string _stagedSqlText = string.Empty;
-    private string _editColumnName = string.Empty;
-    private string _editColumnValue = string.Empty;
     private string _statusMessage = "Ready";
 
     public DataTableEditorViewModel(IAssetService assets, Action onTransactionChanged, Func<Task>? onSaveAndHotReload = null)
@@ -55,7 +102,13 @@ public sealed class DataTableEditorViewModel : ViewModelBase
         ApplySqlAndHotReloadCommand = new AsyncRelayCommand(
             () => onSaveAndHotReload is not null ? onSaveAndHotReload() : Task.Run(() => ExecuteStageSql(dryRun: false)),
             onError: ex => StatusMessage = $"Hot-reload error: {ex.Message}");
-        StageRowEditCommand = new RelayCommand(StageSelectedRowEdit);
+        _applyRowChangesCommand = new RelayCommand(ApplyRowChanges, () => HasModifiedRowFields);
+        _stageRowEditCommand = new RelayCommand(StageSelectedRowEdit, () => HasModifiedRowFields);
+        _resetRowEditsCommand = new RelayCommand(ResetRowEdits, () => HasModifiedRowFields);
+
+        ApplyRowChangesCommand = _applyRowChangesCommand;
+        StageRowEditCommand = _stageRowEditCommand;
+        ResetRowEditsCommand = _resetRowEditsCommand;
 
         RefreshDatabases();
     }
@@ -66,6 +119,7 @@ public sealed class DataTableEditorViewModel : ViewModelBase
     public ObservableCollection<DataTableRowField> SelectedRowFields { get; } = [];
 
     public bool HasNoDatabases => Databases.Count == 0;
+    public bool HasModifiedRowFields => SelectedRowFields.Any(static f => f.IsModified);
 
     public string? SelectedDatabase
     {
@@ -126,17 +180,15 @@ public sealed class DataTableEditorViewModel : ViewModelBase
                 SelectedRowFields.Clear();
                 if (value is not null)
                 {
+                    SqliteColumnInfo? whereKeyCol = ResolveWhereKeyColumn();
                     foreach (KeyValuePair<string, string> kv in value.Values)
                     {
-                        SelectedRowFields.Add(new DataTableRowField(kv.Key, kv.Value));
-                    }
-
-                    if (SelectedRowFields.Count > 0 && string.IsNullOrWhiteSpace(EditColumnName))
-                    {
-                        EditColumnName = SelectedRowFields[^1].Column;
-                        EditColumnValue = SelectedRowFields[^1].Value;
+                        bool isReadOnly = IsReadOnlyColumn(kv.Key, whereKeyCol);
+                        SelectedRowFields.Add(new DataTableRowField(kv.Key, kv.Value, isReadOnly, OnRowFieldChanged));
                     }
                 }
+
+                OnRowFieldChanged();
             }
         }
     }
@@ -159,18 +211,6 @@ public sealed class DataTableEditorViewModel : ViewModelBase
         set => SetField(ref _stagedSqlText, value);
     }
 
-    public string EditColumnName
-    {
-        get => _editColumnName;
-        set => SetField(ref _editColumnName, value);
-    }
-
-    public string EditColumnValue
-    {
-        get => _editColumnValue;
-        set => SetField(ref _editColumnValue, value);
-    }
-
     public string StatusMessage
     {
         get => _statusMessage;
@@ -182,7 +222,9 @@ public sealed class DataTableEditorViewModel : ViewModelBase
     public ICommand StageSqlDryRunCommand { get; }
     public ICommand StageSqlApplyCommand { get; }
     public ICommand ApplySqlAndHotReloadCommand { get; }
+    public ICommand ApplyRowChangesCommand { get; }
     public ICommand StageRowEditCommand { get; }
+    public ICommand ResetRowEditsCommand { get; }
 
     public void RefreshDatabases()
     {
@@ -339,49 +381,242 @@ public sealed class DataTableEditorViewModel : ViewModelBase
 
     public void StageSelectedRowEdit()
     {
-        if (SelectedTable is null || SelectedRow is null)
+        if (!TryBuildModifiedRowUpdateSql(out string sql, out List<DataTableRowField> modifiedFields, out _, out _, out string error))
         {
-            StatusMessage = "Select a table and row before staging an edit.";
+            StatusMessage = error;
             return;
         }
 
-        if (string.IsNullOrWhiteSpace(EditColumnName))
-        {
-            StatusMessage = "Enter a column name to update.";
-            return;
-        }
-
-        SqliteColumnInfo? pkCol = SelectedTable.Columns.FirstOrDefault(static c => c.PrimaryKey)
-            ?? SelectedTable.Columns.FirstOrDefault();
-        if (pkCol is null || !SelectedRow.Values.TryGetValue(pkCol.Name, out string? pkVal))
-        {
-            StatusMessage = "Unable to identify primary key column for selected row.";
-            return;
-        }
-
-        string tableQuoted = $"\"{SelectedTable.Name.Replace("\"", "\"\"")}\"";
-        string colQuoted = $"\"{EditColumnName.Trim().Replace("\"", "\"\"")}\"";
-        string pkQuoted = $"\"{pkCol.Name.Replace("\"", "\"\"")}\"";
-        string escapedVal = EditColumnValue.Replace("'", "''");
-        string pkLiteral = long.TryParse(pkVal, NumberStyles.Integer, CultureInfo.InvariantCulture, out _)
-            ? pkVal
-            : $"'{pkVal.Replace("'", "''")}'";
-
-        string sql = $"UPDATE {tableQuoted} SET {colQuoted} = '{escapedVal}' WHERE {pkQuoted} = {pkLiteral};";
         StagedSqlText = sql;
 
         try
         {
-            string safeTableSlug = SanitizeFileNameSlug(SelectedTable.Name);
+            string safeTableSlug = SanitizeFileNameSlug(SelectedTable!.Name);
             string migrationPath = $"migrations/staged_{safeTableSlug}.sql";
-            _assets.TransactionLog.StageTextEdit(migrationPath, sql + "\n", $"stage_sql:{SelectedTable.Name}.{EditColumnName.Trim()}");
+            string colSummary = string.Join(",", modifiedFields.Select(static f => f.Column));
+            _assets.TransactionLog.StageTextEdit(migrationPath, sql + "\n", $"stage_sql:{SelectedTable.Name}.{colSummary}");
             _onTransactionChanged();
-            StatusMessage = $"Staged SQL update into '{migrationPath}' (ready to dry-run or commit).";
+            StatusMessage = $"Staged SQL update for {modifiedFields.Count} field(s) into '{migrationPath}' (ready to dry-run or apply).";
         }
         catch (Exception ex)
         {
             StatusMessage = $"Stage row edit error: {ex.Message}";
         }
+    }
+
+    public void ApplyRowChanges()
+    {
+        if (string.IsNullOrWhiteSpace(SelectedDatabase))
+        {
+            StatusMessage = "Select a database before applying row changes.";
+            return;
+        }
+
+        if (!TryBuildModifiedRowUpdateSql(out string sql, out List<DataTableRowField> modifiedFields, out string pkColumnName, out string pkValue, out string error))
+        {
+            StatusMessage = error;
+            return;
+        }
+
+        StagedSqlText = sql;
+
+        try
+        {
+            AssetOperationResult<SqliteStageResult> res = _assets.Data.StageSqlite(SelectedDatabase, sql, dryRun: false);
+            if (!res.Ok)
+            {
+                StatusMessage = $"Apply row changes failed ({res.ErrorCode}): {res.ErrorMessage}";
+                return;
+            }
+
+            ExecuteSqlQuery();
+            DataTableRowItem? updatedRow = FilteredRows.FirstOrDefault(
+                r => r.Values.TryGetValue(pkColumnName, out string? v) && string.Equals(v, pkValue, StringComparison.Ordinal));
+            if (updatedRow is not null)
+            {
+                SelectedRow = updatedRow;
+            }
+
+            _onTransactionChanged();
+            StatusMessage = $"Applied {modifiedFields.Count} field change(s): {res.Data?.RowsAffected ?? 0} row(s) affected.";
+        }
+        catch (Exception ex)
+        {
+            StatusMessage = $"Apply row changes error: {ex.Message}";
+        }
+    }
+
+    public void ResetRowEdits()
+    {
+        bool anyReset = false;
+        foreach (DataTableRowField field in SelectedRowFields)
+        {
+            if (field.IsModified)
+            {
+                field.Reset();
+                anyReset = true;
+            }
+        }
+
+        if (anyReset)
+        {
+            StatusMessage = "Reverted unsaved row edits.";
+        }
+    }
+
+    private void OnRowFieldChanged()
+    {
+        OnPropertyChanged(nameof(HasModifiedRowFields));
+        _applyRowChangesCommand.RaiseCanExecuteChanged();
+        _stageRowEditCommand.RaiseCanExecuteChanged();
+        _resetRowEditsCommand.RaiseCanExecuteChanged();
+    }
+
+    private SqliteColumnInfo? ResolveWhereKeyColumn()
+        => SelectedTable?.Columns.FirstOrDefault(static c => c.PrimaryKey)
+            ?? SelectedTable?.Columns.FirstOrDefault();
+
+    private static bool IsReadOnlyColumn(string columnName, SqliteColumnInfo? whereKeyCol)
+    {
+        if (string.Equals(columnName, "_row", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(columnName, "rowid", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        return whereKeyCol is not null && string.Equals(columnName, whereKeyCol.Name, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private bool TryBuildModifiedRowUpdateSql(
+        out string sql,
+        out List<DataTableRowField> modifiedFields,
+        out string pkColumnName,
+        out string pkValue,
+        out string error)
+    {
+        sql = string.Empty;
+        modifiedFields = [];
+        pkColumnName = string.Empty;
+        pkValue = string.Empty;
+        error = string.Empty;
+
+        if (SelectedTable is null || SelectedRow is null)
+        {
+            error = "Select a table and row before editing.";
+            return false;
+        }
+
+        modifiedFields = SelectedRowFields.Where(static f => f.IsModified).ToList();
+        if (modifiedFields.Count == 0)
+        {
+            error = "No modified fields in the selected row.";
+            return false;
+        }
+
+        SqliteColumnInfo? pkCol = ResolveWhereKeyColumn();
+        if (pkCol is null || !SelectedRow.Values.TryGetValue(pkCol.Name, out string? pkVal))
+        {
+            error = "Unable to identify key column for selected row.";
+            return false;
+        }
+
+        pkColumnName = pkCol.Name;
+        pkValue = pkVal;
+
+        string tableQuoted = QuoteIdentifier(SelectedTable.Name);
+        var assignments = new List<string>(modifiedFields.Count);
+        foreach (DataTableRowField field in modifiedFields)
+        {
+            SqliteColumnInfo? colInfo = SelectedTable.Columns.FirstOrDefault(
+                c => string.Equals(c.Name, field.Column, StringComparison.OrdinalIgnoreCase));
+            string literal = FormatSqlLiteral(field.Value, field.OriginalValue, colInfo);
+            assignments.Add($"{QuoteIdentifier(field.Column)} = {literal}");
+        }
+
+        string pkQuoted = QuoteIdentifier(pkCol.Name);
+        string whereClause = string.Equals(pkVal, "NULL", StringComparison.OrdinalIgnoreCase)
+            ? $"{pkQuoted} IS NULL"
+            : $"{pkQuoted} = {FormatWhereKeyLiteral(pkVal, pkCol)}";
+
+        sql = $"UPDATE {tableQuoted} SET {string.Join(", ", assignments)} WHERE {whereClause};";
+        return true;
+    }
+
+    private static string QuoteIdentifier(string identifier)
+        => $"\"{identifier.Replace("\"", "\"\"")}\"";
+
+    private static bool IsTextColumnType(string? columnType)
+    {
+        if (string.IsNullOrWhiteSpace(columnType))
+        {
+            return false;
+        }
+
+        return columnType.Contains("CHAR", StringComparison.OrdinalIgnoreCase)
+            || columnType.Contains("TEXT", StringComparison.OrdinalIgnoreCase)
+            || columnType.Contains("CLOB", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsNumericColumnType(string? columnType)
+    {
+        if (string.IsNullOrWhiteSpace(columnType))
+        {
+            return false;
+        }
+
+        return columnType.Contains("INT", StringComparison.OrdinalIgnoreCase)
+            || columnType.Contains("REAL", StringComparison.OrdinalIgnoreCase)
+            || columnType.Contains("FLOA", StringComparison.OrdinalIgnoreCase)
+            || columnType.Contains("DOUB", StringComparison.OrdinalIgnoreCase)
+            || columnType.Contains("NUM", StringComparison.OrdinalIgnoreCase)
+            || columnType.Contains("DEC", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string FormatSqlLiteral(string value, string originalValue, SqliteColumnInfo? columnInfo)
+    {
+        if (string.Equals(value, "NULL", StringComparison.OrdinalIgnoreCase))
+        {
+            return "NULL";
+        }
+
+        if (value.Length == 0)
+        {
+            if (IsNumericColumnType(columnInfo?.Type)
+                || string.Equals(originalValue, "NULL", StringComparison.OrdinalIgnoreCase))
+            {
+                return "NULL";
+            }
+
+            return "''";
+        }
+
+        if (!IsTextColumnType(columnInfo?.Type))
+        {
+            if (long.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out _))
+            {
+                return value;
+            }
+
+            if (double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out double parsedDouble)
+                && !double.IsNaN(parsedDouble)
+                && !double.IsInfinity(parsedDouble))
+            {
+                return value;
+            }
+        }
+
+        return $"'{value.Replace("'", "''")}'";
+    }
+
+    private static string FormatWhereKeyLiteral(string pkVal, SqliteColumnInfo pkCol)
+    {
+        if (!IsTextColumnType(pkCol.Type)
+            && long.TryParse(pkVal, NumberStyles.Integer, CultureInfo.InvariantCulture, out _))
+        {
+            return pkVal;
+        }
+
+        return $"'{pkVal.Replace("'", "''")}'";
     }
 
     private static string SanitizeFileNameSlug(string raw)
