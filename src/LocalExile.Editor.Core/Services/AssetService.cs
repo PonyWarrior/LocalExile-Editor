@@ -96,7 +96,7 @@ public sealed class AssetService : IAssetService
         Terrain = new TerrainService(session);
         Data = new DataTableService(session);
         ShaderEnv = new ShaderEnvService(session);
-        Graph = new GraphService(session, Psg, Terrain, ShaderEnv);
+        Graph = new GraphService(session, Psg, Terrain, ShaderEnv, Data);
         ExternalTools = externalTools ?? new ExternalToolRegistry();
     }
 

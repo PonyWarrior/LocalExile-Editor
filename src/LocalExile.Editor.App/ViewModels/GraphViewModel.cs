@@ -34,6 +34,13 @@ public sealed record ConnectedNodeItem(
         : $"{Label} (#{NodeId})";
 }
 
+public sealed record QuickAddItem(
+    string Title,
+    string Subtitle,
+    string? NodeType = null,
+    string? Label = null,
+    string? NodeId = null);
+
 public sealed class PassiveStatEntryViewModel : ViewModelBase
 {
     private string _valueText;
@@ -307,12 +314,36 @@ public sealed class GraphViewModel : ViewModelBase
     private bool _isInspectorCollapsed;
     private string _connectSearchQuery = string.Empty;
     private GraphNodeViewModel? _contextMenuTargetNode;
+    private GraphEdgeViewModel? _contextMenuTargetEdge;
+    private GraphEdgeViewModel? _selectedEdge;
     private double _contextMenuWorldX;
     private double _contextMenuWorldY;
+    private readonly RelayCommand _addNodeAtContextCommand;
     private readonly RelayCommand _connectContextToSelectedCommand;
     private readonly RelayCommand _disconnectContextFromSelectedCommand;
+    private readonly RelayCommand _disconnectContextEdgeCommand;
     private readonly RelayCommand _resetContextNodePositionCommand;
     private readonly RelayCommand _deleteContextNodeCommand;
+
+    // ComfyUI-inspired Quick-Add, Mini-Map, and Multi-Select state
+    private static readonly string[] CommonFxNodeTypes =
+    [
+        "ConstantFloat", "ConstantFloat2", "ConstantFloat3", "ConstantFloat4",
+        "ConstantVector3", "Multiply", "Add", "Subtract", "Divide", "Lerp",
+        "Clamp", "Saturate", "Pow", "Sin", "Cos", "Time", "SampleTexture",
+        "Texture2D", "AlbedoColor", "NormalMap", "Fresnel", "UV",
+    ];
+
+    private bool _isQuickAddOpen;
+    private string _quickAddQuery = string.Empty;
+    private QuickAddItem? _selectedQuickAddItem;
+    private double _quickAddAnchorX;
+    private double _quickAddAnchorY;
+    private double _quickAddWorldX;
+    private double _quickAddWorldY;
+    private bool _isMiniMapVisible = true;
+    private readonly HashSet<string> _selectedNodeIds = new(StringComparer.OrdinalIgnoreCase);
+    private bool _updatingMultiSelection;
 
     public GraphViewModel(
         IAssetService assets,
@@ -355,8 +386,14 @@ public sealed class GraphViewModel : ViewModelBase
 
         ToggleAssetListCommand = new RelayCommand(() => IsAssetListCollapsed = !IsAssetListCollapsed);
         ToggleInspectorCommand = new RelayCommand(() => IsInspectorCollapsed = !IsInspectorCollapsed);
+        ToggleMiniMapCommand = new RelayCommand(() => IsMiniMapVisible = !IsMiniMapVisible);
+        CloseQuickAddCommand = new RelayCommand(CloseQuickAdd);
+        CommitQuickAddCommand = new RelayCommand(p => CommitQuickAdd(p as QuickAddItem));
 
-        AddNodeAtContextCommand = new RelayCommand(() => AddNodeAt(_contextMenuWorldX, _contextMenuWorldY));
+        _addNodeAtContextCommand = new RelayCommand(
+            () => AddNodeAt(_contextMenuWorldX, _contextMenuWorldY),
+            () => CanAddNode);
+        AddNodeAtContextCommand = _addNodeAtContextCommand;
         _connectContextToSelectedCommand = new RelayCommand(
             () =>
             {
@@ -375,6 +412,16 @@ public sealed class GraphViewModel : ViewModelBase
                 }
             },
             () => CanDisconnectContextFromSelected);
+        _disconnectContextEdgeCommand = new RelayCommand(
+            () =>
+            {
+                GraphEdgeViewModel? edge = _contextMenuTargetEdge ?? SelectedEdge;
+                if (edge is not null)
+                {
+                    DisconnectNodes(edge.SourceId, edge.TargetId);
+                }
+            },
+            () => CanDisconnectContextEdge);
         _resetContextNodePositionCommand = new RelayCommand(
             () =>
             {
@@ -397,6 +444,7 @@ public sealed class GraphViewModel : ViewModelBase
             () => (_contextMenuTargetNode ?? SelectedNode) is not null);
         ConnectContextToSelectedCommand = _connectContextToSelectedCommand;
         DisconnectContextFromSelectedCommand = _disconnectContextFromSelectedCommand;
+        DisconnectContextEdgeCommand = _disconnectContextEdgeCommand;
         ResetContextNodePositionCommand = _resetContextNodePositionCommand;
         DeleteContextNodeCommand = _deleteContextNodeCommand;
 
@@ -444,6 +492,82 @@ public sealed class GraphViewModel : ViewModelBase
     public ObservableCollection<string> FilteredStatIds { get; } = [];
     public ObservableCollection<ConnectedNodeItem> SelectedNodeConnections { get; } = [];
     public ObservableCollection<string> FilteredConnectTargets { get; } = [];
+    public ObservableCollection<QuickAddItem> QuickAddItems { get; } = [];
+
+    public IReadOnlySet<string> SelectedNodeIds => _selectedNodeIds;
+    public int SelectedNodeCount => _selectedNodeIds.Count;
+
+    public GraphEdgeViewModel? SelectedEdge
+    {
+        get => _selectedEdge;
+        set
+        {
+            if (SetField(ref _selectedEdge, value))
+            {
+                NotifyContextMenuCommandsChanged();
+                VisualChanged?.Invoke(this, EventArgs.Empty);
+            }
+        }
+    }
+
+    public bool IsMiniMapVisible
+    {
+        get => _isMiniMapVisible;
+        set
+        {
+            if (SetField(ref _isMiniMapVisible, value))
+            {
+                OnPropertyChanged(nameof(MiniMapToggleTooltip));
+                VisualChanged?.Invoke(this, EventArgs.Empty);
+            }
+        }
+    }
+
+    public string MiniMapToggleTooltip => IsMiniMapVisible ? "Hide mini-map (M)" : "Show mini-map (M)";
+
+    public bool IsQuickAddOpen
+    {
+        get => _isQuickAddOpen;
+        private set => SetField(ref _isQuickAddOpen, value);
+    }
+
+    public string QuickAddQuery
+    {
+        get => _quickAddQuery;
+        set
+        {
+            if (SetField(ref _quickAddQuery, value))
+            {
+                RefreshQuickAddItems();
+            }
+        }
+    }
+
+    public QuickAddItem? SelectedQuickAddItem
+    {
+        get => _selectedQuickAddItem;
+        set => SetField(ref _selectedQuickAddItem, value);
+    }
+
+    public double QuickAddAnchorX
+    {
+        get => _quickAddAnchorX;
+        private set => SetField(ref _quickAddAnchorX, value);
+    }
+
+    public double QuickAddAnchorY
+    {
+        get => _quickAddAnchorY;
+        private set => SetField(ref _quickAddAnchorY, value);
+    }
+
+    public string QuickAddPlaceholder => LoadedFormat.ToLowerInvariant() switch
+    {
+        "fxgraph" => "Search FX node type (Enter to add)…",
+        "psg" => "Search passive skill or press Enter for new node…",
+        "dgr" or "tgr" => "Room / tile tag (Enter to add)…",
+        _ => "Quick add node…",
+    };
 
     public bool IsLiveMode => _isLiveMode?.Invoke() ?? false;
     public string PrimarySaveLabel => IsLiveMode ? "Save & Hot Reload" : "Save";
@@ -500,6 +624,19 @@ public sealed class GraphViewModel : ViewModelBase
 
     public bool HasContextTargetNode => (_contextMenuTargetNode ?? SelectedNode) is not null;
 
+    public bool CanDisconnectContextEdge => (_contextMenuTargetEdge ?? SelectedEdge) is not null && !IsMatLoaded;
+
+    public string DisconnectContextEdgeHeader
+    {
+        get
+        {
+            GraphEdgeViewModel? edge = _contextMenuTargetEdge ?? SelectedEdge;
+            return edge is not null
+                ? $"Disconnect Edge ({edge.SourceId} → {edge.TargetId})"
+                : "Disconnect Edge";
+        }
+    }
+
     public bool CanConnectContextToSelected =>
         SelectedNode is not null
         && _contextMenuTargetNode is not null
@@ -555,6 +692,8 @@ public sealed class GraphViewModel : ViewModelBase
     public bool IsPsgLoaded => string.Equals(LoadedFormat, "psg", StringComparison.OrdinalIgnoreCase);
     public bool IsNonPsgLoaded => !IsPsgLoaded;
     public bool IsFxGraphLoaded => string.Equals(LoadedFormat, "fxgraph", StringComparison.OrdinalIgnoreCase);
+    public bool IsMatLoaded => string.Equals(LoadedFormat, "mat", StringComparison.OrdinalIgnoreCase);
+    public bool CanAddNode => SelectedGraphAsset is not null && !IsMatLoaded;
     public bool IsSpatialGraphLoaded => string.Equals(LoadedFormat, "dgr", StringComparison.OrdinalIgnoreCase)
         || string.Equals(LoadedFormat, "tgr", StringComparison.OrdinalIgnoreCase);
     public bool CanJumpToPassiveSkills => IsPsgLoaded && SelectedNode is not null;
@@ -705,7 +844,11 @@ public sealed class GraphViewModel : ViewModelBase
                 OnPropertyChanged(nameof(IsPsgLoaded));
                 OnPropertyChanged(nameof(IsNonPsgLoaded));
                 OnPropertyChanged(nameof(IsFxGraphLoaded));
+                OnPropertyChanged(nameof(IsMatLoaded));
+                OnPropertyChanged(nameof(CanAddNode));
+                OnPropertyChanged(nameof(QuickAddPlaceholder));
                 OnPropertyChanged(nameof(IsSpatialGraphLoaded));
+                NotifyContextMenuCommandsChanged();
                 OnPropertyChanged(nameof(CanJumpToPassiveSkills));
                 OnPropertyChanged(nameof(ShowPassiveEffectSection));
                 OnPropertyChanged(nameof(HasPassiveEffect));
@@ -728,19 +871,42 @@ public sealed class GraphViewModel : ViewModelBase
                 if (_selectedNode is not null && !_selectedNode.IsSelected)
                 {
                     _selectedNode.IsSelected = true;
+                    _selectedNodeIds.Add(_selectedNode.Id);
                     VisualChanged?.Invoke(this, EventArgs.Empty);
                 }
 
                 return;
             }
 
-            if (_selectedNode is not null)
+            if (!_updatingMultiSelection)
+            {
+                foreach (GraphNodeViewModel n in Nodes)
+                {
+                    if (n.IsSelected)
+                    {
+                        n.IsSelected = false;
+                    }
+                }
+
+                _selectedNodeIds.Clear();
+                if (value is not null)
+                {
+                    _selectedNodeIds.Add(value.Id);
+                }
+            }
+            else if (_selectedNode is not null && !_selectedNodeIds.Contains(_selectedNode.Id))
             {
                 _selectedNode.IsSelected = false;
             }
 
             if (SetField(ref _selectedNode, value))
             {
+                if (_selectedNode is not null)
+                {
+                    _selectedEdge = null;
+                    OnPropertyChanged(nameof(SelectedEdge));
+                }
+
                 _selectedPropertyItem = null;
                 OnPropertyChanged(nameof(SelectedPropertyItem));
                 RefreshAvailablePropertyKeys();
@@ -776,6 +942,7 @@ public sealed class GraphViewModel : ViewModelBase
                 LoadSelectedPassiveEffect();
                 RefreshSelectedNodeConnections();
                 OnPropertyChanged(nameof(SelectedNodeSummary));
+                OnPropertyChanged(nameof(SelectedNodeCount));
                 OnPropertyChanged(nameof(HasSelectedNode));
                 OnPropertyChanged(nameof(HasNoSelectedNode));
                 OnPropertyChanged(nameof(CanJumpToPassiveSkills));
@@ -788,7 +955,67 @@ public sealed class GraphViewModel : ViewModelBase
 
     public void ClearSelection()
     {
+        _selectedNodeIds.Clear();
+        foreach (GraphNodeViewModel n in Nodes)
+        {
+            if (n.IsSelected)
+            {
+                n.IsSelected = false;
+            }
+        }
+
+        SelectedEdge = null;
         SelectedNode = null;
+        OnPropertyChanged(nameof(SelectedNodeCount));
+    }
+
+    public void SelectNodes(IEnumerable<string> nodeIds)
+    {
+        ArgumentNullException.ThrowIfNull(nodeIds);
+        var nextSet = new HashSet<string>(nodeIds, StringComparer.OrdinalIgnoreCase);
+
+        _updatingMultiSelection = true;
+        try
+        {
+            _selectedNodeIds.Clear();
+            GraphNodeViewModel? primary = null;
+            for (int i = 0; i < Nodes.Count; i++)
+            {
+                GraphNodeViewModel n = Nodes[i];
+                bool selected = nextSet.Contains(n.Id);
+                n.IsSelected = selected;
+                if (selected)
+                {
+                    _selectedNodeIds.Add(n.Id);
+                    primary ??= n;
+                }
+            }
+
+            if (SelectedNode is not null && _selectedNodeIds.Contains(SelectedNode.Id))
+            {
+                primary = SelectedNode;
+            }
+
+            SelectedNode = primary;
+            OnPropertyChanged(nameof(SelectedNodeCount));
+            VisualChanged?.Invoke(this, EventArgs.Empty);
+        }
+        finally
+        {
+            _updatingMultiSelection = false;
+        }
+    }
+
+    public void ToggleNodeSelection(GraphNodeViewModel node)
+    {
+        ArgumentNullException.ThrowIfNull(node);
+        var nextSet = new HashSet<string>(_selectedNodeIds, StringComparer.OrdinalIgnoreCase);
+        if (!nextSet.Add(node.Id))
+        {
+            nextSet.Remove(node.Id);
+        }
+
+        SelectNodes(nextSet);
     }
 
     public string SelectedNodeSummary => SelectedNode is null
@@ -870,9 +1097,13 @@ public sealed class GraphViewModel : ViewModelBase
     public ICommand RedoCommand { get; }
     public ICommand ToggleAssetListCommand { get; }
     public ICommand ToggleInspectorCommand { get; }
+    public ICommand ToggleMiniMapCommand { get; }
+    public ICommand CloseQuickAddCommand { get; }
+    public ICommand CommitQuickAddCommand { get; }
     public ICommand AddNodeAtContextCommand { get; }
     public ICommand ConnectContextToSelectedCommand { get; }
     public ICommand DisconnectContextFromSelectedCommand { get; }
+    public ICommand DisconnectContextEdgeCommand { get; }
     public ICommand ResetContextNodePositionCommand { get; }
     public ICommand DeleteContextNodeCommand { get; }
     public ICommand RestoreRevisionCommand { get; }
@@ -1073,6 +1304,8 @@ public sealed class GraphViewModel : ViewModelBase
         NodeSearchQuery = string.Empty;
         SearchStatusText = string.Empty;
         SelectedNode = null;
+        SelectedEdge = null;
+        CloseQuickAdd();
         LoadedFormat = string.Empty;
 
         if (SelectedGraphAsset is null)
@@ -1105,6 +1338,81 @@ public sealed class GraphViewModel : ViewModelBase
     {
         PanX += dx;
         PanY += dy;
+    }
+
+    public void PanToWorldPoint(double worldX, double worldY)
+    {
+        PanX = Math.Round((_viewportWidth / 2.0) - (worldX * Zoom), 1);
+        PanY = Math.Round((_viewportHeight / 2.0) - (worldY * Zoom), 1);
+        VisualChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    public void FrameSelectionCurrentViewport(double padding = 64.0)
+        => FrameSelection(_viewportWidth, _viewportHeight, padding);
+
+    public void FrameSelection(double viewportWidth, double viewportHeight, double padding = 64.0)
+    {
+        UpdateViewportSize(viewportWidth, viewportHeight);
+        if (Nodes.Count == 0 || viewportWidth <= 0 || viewportHeight <= 0)
+        {
+            ResetView();
+            return;
+        }
+
+        List<GraphNodeViewModel> targets = Nodes.Where(static n => n.IsSelected).ToList();
+        if (targets.Count == 0)
+        {
+            FitToView(viewportWidth, viewportHeight, padding);
+            return;
+        }
+
+        if (targets.Count == 1)
+        {
+            double desiredZoom = IsPsgLoaded ? Math.Clamp(Math.Max(Zoom, 0.72), MinZoom, 1.25) : Math.Clamp(Math.Max(Zoom, 0.9), MinZoom, 1.4);
+            CenterOnNode(targets[0], desiredZoom);
+            return;
+        }
+
+        double minX;
+        double minY;
+        double maxX;
+        double maxY;
+        if (IsPsgLoaded)
+        {
+            const double nodePad = 64.0;
+            minX = targets.Min(static n => n.X) - nodePad;
+            minY = targets.Min(static n => n.Y) - nodePad;
+            maxX = targets.Max(static n => n.X) + nodePad;
+            maxY = targets.Max(static n => n.Y) + nodePad;
+        }
+        else if (IsSpatialGraphLoaded)
+        {
+            minX = targets.Min(static n => n.X);
+            minY = targets.Min(static n => n.Y);
+            maxX = targets.Max(static n => n.X + SpatialCardWidth);
+            maxY = targets.Max(static n => n.Y + SpatialCardHeight);
+        }
+        else
+        {
+            minX = targets.Min(static n => n.X);
+            minY = targets.Min(static n => n.Y);
+            maxX = targets.Max(static n => n.X + NodeWidth);
+            maxY = targets.Max(static n => n.Y + NodeHeight);
+        }
+
+        double contentW = Math.Max(120.0, maxX - minX);
+        double contentH = Math.Max(120.0, maxY - minY);
+        double availW = Math.Max(100.0, viewportWidth - (padding * 2.0));
+        double availH = Math.Max(100.0, viewportHeight - (padding * 2.0));
+
+        double fitZoom = Math.Clamp(Math.Min(availW / contentW, availH / contentH), MinZoom, 1.5);
+        Zoom = Math.Round(fitZoom, 4);
+
+        double scaledW = contentW * Zoom;
+        double scaledH = contentH * Zoom;
+        PanX = Math.Round(((viewportWidth - scaledW) / 2.0) - (minX * Zoom), 1);
+        PanY = Math.Round(((viewportHeight - scaledH) / 2.0) - (minY * Zoom), 1);
+        VisualChanged?.Invoke(this, EventArgs.Empty);
     }
 
     public void ZoomAt(double viewportX, double viewportY, double factor)
@@ -2188,20 +2496,102 @@ public sealed class GraphViewModel : ViewModelBase
         DisconnectNodes(SelectedNode.Id, dstId);
     }
 
-    public void PrepareContextMenu(GraphNodeViewModel? targetNode, double worldX, double worldY)
+    public void PrepareContextMenu(GraphNodeViewModel? targetNode, double worldX, double worldY, GraphEdgeViewModel? targetEdge = null)
     {
         _contextMenuTargetNode = targetNode;
+        _contextMenuTargetEdge = targetEdge;
         _contextMenuWorldX = worldX;
         _contextMenuWorldY = worldY;
         NotifyContextMenuCommandsChanged();
     }
 
-    public void AddNodeAt(double worldX, double worldY)
+    public void CommitNodesMove(IReadOnlyList<GraphNodeViewModel> movedNodes)
+    {
+        if (SelectedGraphAsset is null || movedNodes is null || movedNodes.Count == 0)
+        {
+            return;
+        }
+
+        if (movedNodes.Count == 1)
+        {
+            CommitNodeMove(movedNodes[0]);
+            return;
+        }
+
+        var selectedSnapshot = movedNodes.Select(static n => n.Id).ToList();
+        var targets = new List<(string Id, double X, double Y)>(movedNodes.Count);
+        foreach (GraphNodeViewModel node in movedNodes)
+        {
+            double commitX = node.X;
+            double commitY = node.Y;
+            if (IsSpatialGraphLoaded && _spatialDisplayScale > 0)
+            {
+                double rawX = Math.Round(_spatialOriginX + ((node.X - node.SpatialRelaxOffsetX) / _spatialDisplayScale));
+                double rawY = Math.Round(_spatialOriginY + ((node.Y - node.SpatialRelaxOffsetY) / _spatialDisplayScale));
+                commitX = rawX * TerrainServiceScaleX;
+                commitY = rawY * TerrainServiceScaleY;
+            }
+
+            targets.Add((node.Id, commitX, commitY));
+        }
+
+        GraphDocumentResult? lastDoc = null;
+        int movedCount = 0;
+        try
+        {
+            foreach ((string id, double cx, double cy) in targets)
+            {
+                AssetOperationResult<GraphDocumentResult> res = _assets.Graph.Edit(
+                    SelectedGraphAsset.VirtualPath,
+                    new GraphEditRequest("move_node", NodeId: id, X: cx, Y: cy));
+                if (res.Ok && res.Data is not null)
+                {
+                    lastDoc = res.Data;
+                    movedCount++;
+                }
+            }
+
+            if (lastDoc is not null)
+            {
+                ApplyDocument(lastDoc);
+                SelectNodes(selectedSnapshot);
+                UpdateSelectedAssetSource("workspace");
+                RefreshRevisions();
+                _onTransactionChanged();
+                StatusMessage = $"Moved {movedCount} node(s).";
+            }
+            else
+            {
+                LoadSelectedGraph();
+                SelectNodes(selectedSnapshot);
+                StatusMessage = "Move nodes failed.";
+            }
+        }
+        catch (Exception ex)
+        {
+            LoadSelectedGraph();
+            SelectNodes(selectedSnapshot);
+            StatusMessage = $"Move nodes error: {ex.Message}";
+        }
+    }
+
+    public string? AddNodeAt(
+        double worldX,
+        double worldY,
+        string? nodeTypeOverride = null,
+        string? labelOverride = null,
+        string? nodeIdOverride = null)
     {
         if (SelectedGraphAsset is null)
         {
             StatusMessage = "Select a graph asset first.";
-            return;
+            return null;
+        }
+
+        if (IsMatLoaded)
+        {
+            StatusMessage = "Adding nodes is not supported for .mat graphs.";
+            return null;
         }
 
         double commitX = Math.Round(worldX, 1);
@@ -2214,36 +2604,258 @@ public sealed class GraphViewModel : ViewModelBase
             commitY = rawY * TerrainServiceScaleY;
         }
 
+        string? effectiveNodeId = !string.IsNullOrWhiteSpace(nodeIdOverride)
+            ? nodeIdOverride.Trim()
+            : string.IsNullOrWhiteSpace(NewNodeIdInput) ? null : NewNodeIdInput.Trim();
+        string effectiveNodeType = !string.IsNullOrWhiteSpace(nodeTypeOverride)
+            ? nodeTypeOverride.Trim()
+            : string.IsNullOrWhiteSpace(NewNodeTypeInput) ? "ConstantFloat" : NewNodeTypeInput.Trim();
+        string effectiveLabel = !string.IsNullOrWhiteSpace(labelOverride)
+            ? labelOverride.Trim()
+            : string.IsNullOrWhiteSpace(NewNodeIdInput) ? "room" : NewNodeIdInput.Trim();
+
+        var existingIds = new HashSet<string>(Nodes.Select(static n => n.Id), StringComparer.OrdinalIgnoreCase);
+
         try
         {
             AssetOperationResult<GraphDocumentResult> res = _assets.Graph.Edit(
                 SelectedGraphAsset.VirtualPath,
                 new GraphEditRequest(
                     "add_node",
-                    NodeId: string.IsNullOrWhiteSpace(NewNodeIdInput) ? null : NewNodeIdInput.Trim(),
-                    NodeType: string.IsNullOrWhiteSpace(NewNodeTypeInput) ? "ConstantFloat" : NewNodeTypeInput.Trim(),
-                    Label: string.IsNullOrWhiteSpace(NewNodeIdInput) ? "room" : NewNodeIdInput.Trim(),
+                    NodeId: effectiveNodeId,
+                    NodeType: effectiveNodeType,
+                    Label: effectiveLabel,
                     X: commitX,
                     Y: commitY,
-                    GroupIndex: 0));
+                    GroupIndex: null));
 
             if (res.Ok && res.Data is not null)
             {
                 ApplyDocument(res.Data);
+                string? newNodeId = res.Data.Nodes.FirstOrDefault(n => !existingIds.Contains(n.Id))?.Id ?? effectiveNodeId;
+                if (!string.IsNullOrEmpty(newNodeId))
+                {
+                    SelectNode(newNodeId);
+                    if (IsPsgLoaded)
+                    {
+                        if (_serverPassiveSync is { IsConfigured: true }
+                            && uint.TryParse(newNodeId, NumberStyles.Integer, CultureInfo.InvariantCulture, out uint newGraphId))
+                        {
+                            PassiveSkillEffectInfo? newEffect = _assets.Data.GetPassiveSkillEffect(newGraphId);
+                            if (newEffect is not null)
+                            {
+                                _serverPassiveSync.SyncPassiveSkillEffect(newEffect, allowInsert: true);
+                            }
+                        }
+
+                        NotifyPassiveSkillsResetState();
+                    }
+                }
+
                 UpdateSelectedAssetSource("workspace");
                 RefreshRevisions();
                 _onTransactionChanged();
-                StatusMessage = $"Added node at ({worldX:0.#}, {worldY:0.#}) ({Nodes.Count:N0} total).";
+                VisualChanged?.Invoke(this, EventArgs.Empty);
+                StatusMessage = string.IsNullOrEmpty(newNodeId)
+                    ? $"Added node at ({worldX:0.#}, {worldY:0.#}) ({Nodes.Count:N0} total)."
+                    : $"Added node '{newNodeId}' at ({worldX:0.#}, {worldY:0.#}) ({Nodes.Count:N0} total).";
+                return newNodeId;
             }
-            else
-            {
-                StatusMessage = $"Add node failed: {res.ErrorMessage}";
-            }
+
+            StatusMessage = $"Add node failed: {res.ErrorMessage}";
+            return null;
         }
         catch (Exception ex)
         {
             StatusMessage = $"Add node error: {ex.Message}";
+            return null;
         }
+    }
+
+    public string? CreateAndConnectNodeAt(string sourceNodeId, double worldX, double worldY)
+    {
+        if (SelectedGraphAsset is null || string.IsNullOrWhiteSpace(sourceNodeId) || !CanAddNode)
+        {
+            return null;
+        }
+
+        string? newNodeId = AddNodeAt(worldX, worldY);
+        if (string.IsNullOrEmpty(newNodeId))
+        {
+            return null;
+        }
+
+        ConnectNodes(sourceNodeId, newNodeId);
+        SelectNode(newNodeId);
+        StatusMessage = $"Created node '{newNodeId}' at ({worldX:0.#}, {worldY:0.#}) and connected '{sourceNodeId}' -> '{newNodeId}'.";
+        return newNodeId;
+    }
+
+    public void OpenQuickAddAt(double screenX, double screenY, double worldX, double worldY)
+    {
+        if (!CanAddNode)
+        {
+            StatusMessage = SelectedGraphAsset is null
+                ? "Select a graph asset first."
+                : "Quick-add is not supported for .mat graphs.";
+            return;
+        }
+
+        _quickAddWorldX = worldX;
+        _quickAddWorldY = worldY;
+        const double popupW = 280.0;
+        const double popupH = 290.0;
+        QuickAddAnchorX = Math.Clamp(screenX, 8.0, Math.Max(8.0, _viewportWidth - popupW - 8.0));
+        QuickAddAnchorY = Math.Clamp(screenY, 8.0, Math.Max(8.0, _viewportHeight - popupH - 8.0));
+        _quickAddQuery = string.Empty;
+        OnPropertyChanged(nameof(QuickAddQuery));
+        OnPropertyChanged(nameof(QuickAddPlaceholder));
+        RefreshQuickAddItems();
+        IsQuickAddOpen = true;
+    }
+
+    public void CloseQuickAdd()
+    {
+        IsQuickAddOpen = false;
+    }
+
+    public string? CommitQuickAdd(QuickAddItem? item = null)
+    {
+        QuickAddItem? chosen = item ?? SelectedQuickAddItem ?? QuickAddItems.FirstOrDefault();
+        double wx = _quickAddWorldX;
+        double wy = _quickAddWorldY;
+        string rawQuery = (QuickAddQuery ?? string.Empty).Trim();
+        CloseQuickAdd();
+
+        if (chosen is null)
+        {
+            if (IsFxGraphLoaded && !string.IsNullOrEmpty(rawQuery))
+            {
+                return AddNodeAt(wx, wy, nodeTypeOverride: rawQuery);
+            }
+
+            if (IsSpatialGraphLoaded)
+            {
+                return AddNodeAt(wx, wy, labelOverride: string.IsNullOrEmpty(rawQuery) ? "room" : rawQuery);
+            }
+
+            return AddNodeAt(wx, wy);
+        }
+
+        return AddNodeAt(wx, wy, nodeTypeOverride: chosen.NodeType, labelOverride: chosen.Label, nodeIdOverride: chosen.NodeId);
+    }
+
+    public void RefreshQuickAddItems()
+    {
+        QuickAddItems.Clear();
+        string q = (QuickAddQuery ?? string.Empty).Trim();
+
+        if (IsFxGraphLoaded)
+        {
+            var typeSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (GraphNodeViewModel n in Nodes)
+            {
+                GraphPropertyItem? tProp = n.Properties.FirstOrDefault(static p => p.Key.Equals("type", StringComparison.OrdinalIgnoreCase));
+                if (!string.IsNullOrWhiteSpace(tProp?.Value))
+                {
+                    typeSet.Add(tProp.Value.Trim());
+                }
+            }
+
+            foreach (string builtin in FxGraphParser.BuiltInIntrinsicNodeTypes)
+            {
+                typeSet.Add(builtin);
+            }
+
+            foreach (string common in CommonFxNodeTypes)
+            {
+                typeSet.Add(common);
+            }
+
+            var filtered = typeSet
+                .Where(t => q.Length == 0 || t.Contains(q, StringComparison.OrdinalIgnoreCase))
+                .OrderByDescending(t => q.Length > 0 && t.StartsWith(q, StringComparison.OrdinalIgnoreCase))
+                .ThenBy(static t => t, StringComparer.OrdinalIgnoreCase)
+                .Take(40)
+                .ToList();
+
+            foreach (string t in filtered)
+            {
+                QuickAddItems.Add(new QuickAddItem(t, "FX Graph Node", NodeType: t));
+            }
+
+            if (q.Length > 0 && !typeSet.Contains(q))
+            {
+                QuickAddItems.Add(new QuickAddItem($"Custom: {q}", "Create custom FX node type", NodeType: q));
+            }
+        }
+        else if (IsPsgLoaded)
+        {
+            var existingUints = new HashSet<uint>();
+            foreach (GraphNodeViewModel n in Nodes)
+            {
+                if (uint.TryParse(n.Id, NumberStyles.Integer, CultureInfo.InvariantCulture, out uint parsed))
+                {
+                    existingUints.Add(parsed);
+                }
+            }
+
+            if (q.Length == 0)
+            {
+                QuickAddItems.Add(new QuickAddItem("New Passive Node", "Auto-assign next node ID at cursor"));
+            }
+            else if (uint.TryParse(q, NumberStyles.Integer, CultureInfo.InvariantCulture, out uint typedId)
+                && !existingUints.Contains(typedId))
+            {
+                QuickAddItems.Add(new QuickAddItem($"New Node #{typedId}", "Spawn passive node with this GraphId", NodeId: q));
+            }
+
+            IReadOnlyList<PassiveSkillQuickAddCandidate> candidates =
+                _assets.Graph.SearchPassiveSkillCandidates(q, existingUints, limit: 25);
+            foreach (PassiveSkillQuickAddCandidate c in candidates)
+            {
+                string title = !string.IsNullOrWhiteSpace(c.Name) ? c.Name : !string.IsNullOrWhiteSpace(c.Id) ? c.Id : $"Node #{c.GraphId}";
+                QuickAddItems.Add(new QuickAddItem(
+                    title,
+                    $"{c.Role} · #{c.GraphId}",
+                    NodeId: c.GraphId.ToString(CultureInfo.InvariantCulture)));
+            }
+
+            if (QuickAddItems.Count == 0)
+            {
+                QuickAddItems.Add(new QuickAddItem("New Passive Node", "Auto-assign next node ID at cursor"));
+            }
+        }
+        else if (IsSpatialGraphLoaded)
+        {
+            string formatLabel = LoadedFormat.ToUpperInvariant();
+            string defaultTag = string.IsNullOrEmpty(q) ? "room" : q;
+            QuickAddItems.Add(new QuickAddItem(
+                $"New {formatLabel}: {defaultTag}",
+                "Place room/tile node at cursor",
+                Label: defaultTag));
+
+            var tags = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (GraphNodeViewModel n in Nodes)
+            {
+                GraphPropertyItem? tagProp = n.Properties.FirstOrDefault(static p => p.Key.Equals("tag", StringComparison.OrdinalIgnoreCase));
+                string tag = tagProp?.Value?.Trim() ?? string.Empty;
+                if (tag.Length > 0 && !tag.Equals(defaultTag, StringComparison.OrdinalIgnoreCase))
+                {
+                    tags.Add(tag);
+                }
+            }
+
+            foreach (string tag in tags
+                .Where(t => q.Length == 0 || t.Contains(q, StringComparison.OrdinalIgnoreCase))
+                .OrderBy(static t => t, StringComparer.OrdinalIgnoreCase)
+                .Take(20))
+            {
+                QuickAddItems.Add(new QuickAddItem(tag, $"Existing {formatLabel} tag", Label: tag));
+            }
+        }
+
+        SelectedQuickAddItem = QuickAddItems.Count > 0 ? QuickAddItems[0] : null;
     }
 
     public void ConnectNodes(string sourceNodeId, string targetNodeId)
@@ -2493,12 +3105,17 @@ public sealed class GraphViewModel : ViewModelBase
     private void NotifyContextMenuCommandsChanged()
     {
         OnPropertyChanged(nameof(HasContextTargetNode));
+        OnPropertyChanged(nameof(CanAddNode));
         OnPropertyChanged(nameof(CanConnectContextToSelected));
         OnPropertyChanged(nameof(CanDisconnectContextFromSelected));
+        OnPropertyChanged(nameof(CanDisconnectContextEdge));
         OnPropertyChanged(nameof(ConnectContextMenuHeader));
         OnPropertyChanged(nameof(DisconnectContextMenuHeader));
+        OnPropertyChanged(nameof(DisconnectContextEdgeHeader));
+        _addNodeAtContextCommand.RaiseCanExecuteChanged();
         _connectContextToSelectedCommand.RaiseCanExecuteChanged();
         _disconnectContextFromSelectedCommand.RaiseCanExecuteChanged();
+        _disconnectContextEdgeCommand.RaiseCanExecuteChanged();
         _resetContextNodePositionCommand.RaiseCanExecuteChanged();
         _deleteContextNodeCommand.RaiseCanExecuteChanged();
     }

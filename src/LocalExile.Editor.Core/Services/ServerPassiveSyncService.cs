@@ -39,6 +39,7 @@ public sealed class ServerPassiveSyncService
     private sealed class BackupStore
     {
         public Dictionary<string, Dictionary<int, PassiveRowBackup>> Databases { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+        public Dictionary<string, HashSet<int>> InsertedRows { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     }
 
     private sealed class PassiveRowBackup
@@ -85,8 +86,11 @@ public sealed class ServerPassiveSyncService
             lock (_gate)
             {
                 BackupStore store = LoadBackupStoreLocked();
-                return store.Databases.TryGetValue(ServerDbPath, out Dictionary<int, PassiveRowBackup>? rows)
+                bool hasModified = store.Databases.TryGetValue(ServerDbPath, out Dictionary<int, PassiveRowBackup>? rows)
                     && rows.Count > 0;
+                bool hasInserted = store.InsertedRows.TryGetValue(ServerDbPath, out HashSet<int>? inserted)
+                    && inserted.Count > 0;
+                return hasModified || hasInserted;
             }
         }
     }
@@ -96,7 +100,7 @@ public sealed class ServerPassiveSyncService
     /// and updates <c>PassiveSkills</c> (<c>Name</c>, <c>Stats</c>, <c>Stat1Value..Stat5Value</c>)
     /// inside an atomic <c>BEGIN IMMEDIATE ... COMMIT</c> transaction.
     /// </summary>
-    public ServerPassiveSyncResult SyncPassiveSkillEffect(PassiveSkillEffectInfo effect)
+    public ServerPassiveSyncResult SyncPassiveSkillEffect(PassiveSkillEffectInfo effect, bool allowInsert = false)
     {
         ArgumentNullException.ThrowIfNull(effect);
 
@@ -140,18 +144,6 @@ public sealed class ServerPassiveSyncService
                     }
 
                     List<PassiveRowBackup> existingRows = ReadRowsByGraphId(connection, (int)effect.PassiveSkillGraphId);
-                    if (existingRows.Count == 0)
-                    {
-                        ExecuteSimple(connection, "ROLLBACK;");
-                        return new ServerPassiveSyncResult(
-                            Attempted: true,
-                            Synced: false,
-                            RowsUpdated: 0,
-                            Message: $"No PassiveSkills row found in server DB for PassiveSkillGraphId {effect.PassiveSkillGraphId}.");
-                    }
-
-                    SnapshotStockRowsOnceLocked(ServerDbPath, existingRows);
-
                     bool hasStatsTable = TableExists(connection, "Stats");
                     var statIndices = new List<int>(Math.Min(effect.Stats.Count, MaxStatSlots));
                     var statValues = new int[MaxStatSlots];
@@ -167,6 +159,40 @@ public sealed class ServerPassiveSyncService
                     }
 
                     string statsJson = JsonSerializer.Serialize(statIndices);
+
+                    if (existingRows.Count == 0)
+                    {
+                        if (!allowInsert)
+                        {
+                            ExecuteSimple(connection, "ROLLBACK;");
+                            return new ServerPassiveSyncResult(
+                                Attempted: true,
+                                Synced: false,
+                                RowsUpdated: 0,
+                                Message: $"No PassiveSkills row found in server DB for PassiveSkillGraphId {effect.PassiveSkillGraphId}.");
+                        }
+
+                        int insertedRowIndex = InsertClonedPassiveRow(connection, effect, statsJson, statValues);
+                        if (insertedRowIndex < 0)
+                        {
+                            ExecuteSimple(connection, "ROLLBACK;");
+                            return new ServerPassiveSyncResult(
+                                Attempted: true,
+                                Synced: false,
+                                RowsUpdated: 0,
+                                Message: $"No PassiveSkills row found in server DB for PassiveSkillGraphId {effect.PassiveSkillGraphId} and no template row available to clone.");
+                        }
+
+                        RecordInsertedRowLocked(ServerDbPath, insertedRowIndex);
+                        ExecuteSimple(connection, "COMMIT;");
+                        return new ServerPassiveSyncResult(
+                            Attempted: true,
+                            Synced: true,
+                            RowsUpdated: 1,
+                            Message: $"Inserted custom PassiveSkills row #{insertedRowIndex} in server DB (GraphId #{effect.PassiveSkillGraphId}).");
+                    }
+
+                    SnapshotStockRowsOnceLocked(ServerDbPath, existingRows);
 
                     int updated;
                     using (SqliteCommand updateCmd = connection.CreateCommand())
@@ -235,8 +261,9 @@ public sealed class ServerPassiveSyncService
         lock (_gate)
         {
             BackupStore store = LoadBackupStoreLocked();
-            if (!store.Databases.TryGetValue(ServerDbPath, out Dictionary<int, PassiveRowBackup>? backedUpRows)
-                || backedUpRows.Count == 0)
+            store.Databases.TryGetValue(ServerDbPath, out Dictionary<int, PassiveRowBackup>? backedUpRows);
+            store.InsertedRows.TryGetValue(ServerDbPath, out HashSet<int>? insertedRows);
+            if ((backedUpRows is null || backedUpRows.Count == 0) && (insertedRows is null || insertedRows.Count == 0))
             {
                 return new ServerPassiveResetResult(
                     Attempted: true,
@@ -264,34 +291,49 @@ public sealed class ServerPassiveSyncService
                 try
                 {
                     int restored = 0;
-                    foreach (PassiveRowBackup row in backedUpRows.Values.OrderBy(static r => r.RowIndex))
+                    if (backedUpRows is not null)
                     {
-                        using SqliteCommand restoreCmd = connection.CreateCommand();
-                        restoreCmd.CommandText = """
-                            UPDATE "PassiveSkills"
-                            SET "Name" = $name,
-                                "Stats" = $stats,
-                                "Stat1Value" = $v1,
-                                "Stat2Value" = $v2,
-                                "Stat3Value" = $v3,
-                                "Stat4Value" = $v4,
-                                "Stat5Value" = $v5
-                            WHERE "_row" = $rowIndex;
-                            """;
-                        restoreCmd.Parameters.AddWithValue("$name", (object?)row.Name ?? DBNull.Value);
-                        restoreCmd.Parameters.AddWithValue("$stats", (object?)row.Stats ?? DBNull.Value);
-                        restoreCmd.Parameters.AddWithValue("$v1", (object?)row.Stat1Value ?? DBNull.Value);
-                        restoreCmd.Parameters.AddWithValue("$v2", (object?)row.Stat2Value ?? DBNull.Value);
-                        restoreCmd.Parameters.AddWithValue("$v3", (object?)row.Stat3Value ?? DBNull.Value);
-                        restoreCmd.Parameters.AddWithValue("$v4", (object?)row.Stat4Value ?? DBNull.Value);
-                        restoreCmd.Parameters.AddWithValue("$v5", (object?)row.Stat5Value ?? DBNull.Value);
-                        restoreCmd.Parameters.AddWithValue("$rowIndex", row.RowIndex);
-                        restored += restoreCmd.ExecuteNonQuery();
+                        foreach (PassiveRowBackup row in backedUpRows.Values.OrderBy(static r => r.RowIndex))
+                        {
+                            using SqliteCommand restoreCmd = connection.CreateCommand();
+                            restoreCmd.CommandText = """
+                                UPDATE "PassiveSkills"
+                                SET "Name" = $name,
+                                    "Stats" = $stats,
+                                    "Stat1Value" = $v1,
+                                    "Stat2Value" = $v2,
+                                    "Stat3Value" = $v3,
+                                    "Stat4Value" = $v4,
+                                    "Stat5Value" = $v5
+                                WHERE "_row" = $rowIndex;
+                                """;
+                            restoreCmd.Parameters.AddWithValue("$name", (object?)row.Name ?? DBNull.Value);
+                            restoreCmd.Parameters.AddWithValue("$stats", (object?)row.Stats ?? DBNull.Value);
+                            restoreCmd.Parameters.AddWithValue("$v1", (object?)row.Stat1Value ?? DBNull.Value);
+                            restoreCmd.Parameters.AddWithValue("$v2", (object?)row.Stat2Value ?? DBNull.Value);
+                            restoreCmd.Parameters.AddWithValue("$v3", (object?)row.Stat3Value ?? DBNull.Value);
+                            restoreCmd.Parameters.AddWithValue("$v4", (object?)row.Stat4Value ?? DBNull.Value);
+                            restoreCmd.Parameters.AddWithValue("$v5", (object?)row.Stat5Value ?? DBNull.Value);
+                            restoreCmd.Parameters.AddWithValue("$rowIndex", row.RowIndex);
+                            restored += restoreCmd.ExecuteNonQuery();
+                        }
+                    }
+
+                    if (insertedRows is not null)
+                    {
+                        foreach (int insertedRow in insertedRows.OrderByDescending(static r => r))
+                        {
+                            using SqliteCommand deleteCmd = connection.CreateCommand();
+                            deleteCmd.CommandText = "DELETE FROM \"PassiveSkills\" WHERE \"_row\" = $rowIndex;";
+                            deleteCmd.Parameters.AddWithValue("$rowIndex", insertedRow);
+                            restored += deleteCmd.ExecuteNonQuery();
+                        }
                     }
 
                     ExecuteSimple(connection, "COMMIT;");
 
                     store.Databases.Remove(ServerDbPath);
+                    store.InsertedRows.Remove(ServerDbPath);
                     SaveBackupStoreLocked(store);
 
                     return new ServerPassiveResetResult(
@@ -411,6 +453,109 @@ public sealed class ServerPassiveSyncService
         return rows;
     }
 
+    private static int InsertClonedPassiveRow(
+        SqliteConnection connection,
+        PassiveSkillEffectInfo effect,
+        string statsJson,
+        int[] statValues)
+    {
+        var columns = new List<string>();
+        using (SqliteCommand colCmd = connection.CreateCommand())
+        {
+            colCmd.CommandText = "PRAGMA table_info(\"PassiveSkills\");";
+            using SqliteDataReader reader = colCmd.ExecuteReader();
+            while (reader.Read())
+            {
+                columns.Add(reader.GetString(1));
+            }
+        }
+
+        if (columns.Count == 0)
+        {
+            return -1;
+        }
+
+        int templateRow = -1;
+        using (SqliteCommand tmplCmd = connection.CreateCommand())
+        {
+            tmplCmd.CommandText = "SELECT \"_row\" FROM \"PassiveSkills\" WHERE \"PassiveSkillGraphId\" > 0 ORDER BY \"_row\" LIMIT 1;";
+            object? val = tmplCmd.ExecuteScalar();
+            if (val is not null and not DBNull)
+            {
+                templateRow = Convert.ToInt32(val, CultureInfo.InvariantCulture);
+            }
+        }
+
+        if (templateRow < 0)
+        {
+            return -1;
+        }
+
+        int nextRowIndex;
+        using (SqliteCommand maxCmd = connection.CreateCommand())
+        {
+            maxCmd.CommandText = "SELECT COALESCE(MAX(\"_row\"), -1) + 1 FROM \"PassiveSkills\";";
+            nextRowIndex = Convert.ToInt32(maxCmd.ExecuteScalar(), CultureInfo.InvariantCulture);
+        }
+
+        var colList = new List<string>(columns.Count);
+        var selectList = new List<string>(columns.Count);
+        foreach (string col in columns)
+        {
+            string quoted = $"\"{col.Replace("\"", "\"\"")}\"";
+            colList.Add(quoted);
+            selectList.Add(col switch
+            {
+                "_row" => "$newRow",
+                "Id" => "$id",
+                "PassiveSkillGraphId" => "$graphId",
+                "Name" => "$name",
+                "Stats" => "$stats",
+                "Stat1Value" => "$v1",
+                "Stat2Value" => "$v2",
+                "Stat3Value" => "$v3",
+                "Stat4Value" => "$v4",
+                "Stat5Value" => "$v5",
+                "IsKeystone" or "IsNotable" or "IsJewelSocket" or "IsJustIcon" => "0",
+                _ => quoted,
+            });
+        }
+
+        using SqliteCommand insertCmd = connection.CreateCommand();
+        insertCmd.CommandText =
+            $"INSERT INTO \"PassiveSkills\" ({string.Join(", ", colList)}) " +
+            $"SELECT {string.Join(", ", selectList)} FROM \"PassiveSkills\" WHERE \"_row\" = $templateRow;";
+        insertCmd.Parameters.AddWithValue("$newRow", nextRowIndex);
+        insertCmd.Parameters.AddWithValue("$id", string.IsNullOrWhiteSpace(effect.Id) ? $"custom_passive_{effect.PassiveSkillGraphId}" : effect.Id);
+        insertCmd.Parameters.AddWithValue("$graphId", (int)effect.PassiveSkillGraphId);
+        insertCmd.Parameters.AddWithValue("$name", effect.Name ?? string.Empty);
+        insertCmd.Parameters.AddWithValue("$stats", statsJson);
+        insertCmd.Parameters.AddWithValue("$v1", statValues[0]);
+        insertCmd.Parameters.AddWithValue("$v2", statValues[1]);
+        insertCmd.Parameters.AddWithValue("$v3", statValues[2]);
+        insertCmd.Parameters.AddWithValue("$v4", statValues[3]);
+        insertCmd.Parameters.AddWithValue("$v5", statValues[4]);
+        insertCmd.Parameters.AddWithValue("$templateRow", templateRow);
+        insertCmd.ExecuteNonQuery();
+
+        return nextRowIndex;
+    }
+
+    private void RecordInsertedRowLocked(string dbPath, int rowIndex)
+    {
+        BackupStore store = LoadBackupStoreLocked();
+        if (!store.InsertedRows.TryGetValue(dbPath, out HashSet<int>? set))
+        {
+            set = new HashSet<int>();
+            store.InsertedRows[dbPath] = set;
+        }
+
+        if (set.Add(rowIndex))
+        {
+            SaveBackupStoreLocked(store);
+        }
+    }
+
     private void SnapshotStockRowsOnceLocked(string dbPath, List<PassiveRowBackup> rows)
     {
         BackupStore store = LoadBackupStoreLocked();
@@ -454,6 +599,14 @@ public sealed class ServerPassiveSyncService
                     foreach (KeyValuePair<string, Dictionary<int, PassiveRowBackup>> kv in parsed.Databases)
                     {
                         normalized.Databases[kv.Key] = kv.Value ?? new Dictionary<int, PassiveRowBackup>();
+                    }
+                }
+
+                if (parsed.InsertedRows is not null)
+                {
+                    foreach (KeyValuePair<string, HashSet<int>> kv in parsed.InsertedRows)
+                    {
+                        normalized.InsertedRows[kv.Key] = kv.Value ?? new HashSet<int>();
                     }
                 }
 

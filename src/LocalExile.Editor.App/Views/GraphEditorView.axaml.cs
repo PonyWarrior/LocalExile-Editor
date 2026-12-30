@@ -2,6 +2,7 @@ using System.ComponentModel;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
+using Avalonia.Threading;
 using LocalExile.Editor.App.ViewModels;
 
 namespace LocalExile.Editor.App.Views;
@@ -51,6 +52,14 @@ public sealed partial class GraphEditorView : UserControl
         if (e.PropertyName is nameof(GraphViewModel.IsAssetListCollapsed) or nameof(GraphViewModel.IsInspectorCollapsed))
         {
             ApplyPaneColumnWidths(_subscribedVm.IsAssetListCollapsed, _subscribedVm.IsInspectorCollapsed);
+        }
+        else if (e.PropertyName == nameof(GraphViewModel.IsQuickAddOpen) && _subscribedVm.IsQuickAddOpen)
+        {
+            Dispatcher.UIThread.Post(() =>
+            {
+                QuickAddSearchBox.Focus();
+                QuickAddSearchBox.SelectAll();
+            });
         }
     }
 
@@ -150,6 +159,59 @@ public sealed partial class GraphEditorView : UserControl
         if (e.Key == Key.Enter && Vm is not null)
         {
             Vm.SearchNodes();
+            e.Handled = true;
+        }
+    }
+
+    private void OnQuickAddKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (Vm is null)
+        {
+            return;
+        }
+
+        switch (e.Key)
+        {
+            case Key.Enter:
+                Vm.CommitQuickAdd();
+                GraphCanvas.Focus();
+                e.Handled = true;
+                break;
+
+            case Key.Escape:
+                Vm.CloseQuickAdd();
+                GraphCanvas.Focus();
+                e.Handled = true;
+                break;
+
+            case Key.Down when Vm.QuickAddItems.Count > 0:
+            {
+                int idx = Vm.SelectedQuickAddItem is null ? -1 : Vm.QuickAddItems.IndexOf(Vm.SelectedQuickAddItem);
+                int next = (idx + 1) % Vm.QuickAddItems.Count;
+                Vm.SelectedQuickAddItem = Vm.QuickAddItems[next];
+                QuickAddListBox.ScrollIntoView(Vm.SelectedQuickAddItem);
+                e.Handled = true;
+                break;
+            }
+
+            case Key.Up when Vm.QuickAddItems.Count > 0:
+            {
+                int idx = Vm.SelectedQuickAddItem is null ? 0 : Vm.QuickAddItems.IndexOf(Vm.SelectedQuickAddItem);
+                int prev = (idx - 1 + Vm.QuickAddItems.Count) % Vm.QuickAddItems.Count;
+                Vm.SelectedQuickAddItem = Vm.QuickAddItems[prev];
+                QuickAddListBox.ScrollIntoView(Vm.SelectedQuickAddItem);
+                e.Handled = true;
+                break;
+            }
+        }
+    }
+
+    private void OnQuickAddItemTapped(object? sender, TappedEventArgs e)
+    {
+        if (Vm is not null && Vm.SelectedQuickAddItem is not null)
+        {
+            Vm.CommitQuickAdd(Vm.SelectedQuickAddItem);
+            GraphCanvas.Focus();
             e.Handled = true;
         }
     }

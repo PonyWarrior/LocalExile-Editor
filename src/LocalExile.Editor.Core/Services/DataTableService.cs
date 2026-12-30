@@ -344,6 +344,216 @@ public sealed partial class DataTableService
             dryRun);
     }
 
+    public ushort AllocateFreePassiveSkillGraphId(IReadOnlySet<uint>? excludeIds = null)
+    {
+        var used = new HashSet<uint>();
+        uint maxUsed = 0;
+
+        if (excludeIds is not null)
+        {
+            foreach (uint id in excludeIds)
+            {
+                if (id > 0 && id < ushort.MaxValue)
+                {
+                    used.Add(id);
+                    if (id > maxUsed) maxUsed = id;
+                }
+            }
+        }
+
+        if (_session.Workspace.TryReadBytes(PassiveSkillsDatPath, out byte[] bytes, out _))
+        {
+            try
+            {
+                Dat64Table table = Dat64Table.Parse(bytes, utf32Strings: false);
+                if (TryResolvePassiveSkillsLayout(table, out PassiveSkillsLayout? layout) && layout is not null)
+                {
+                    for (int r = 0; r < table.RowCount; r++)
+                    {
+                        ushort gid = table.ReadUInt16(r, layout.GraphIdCol.Offset);
+                        if (gid > 0 && gid < ushort.MaxValue)
+                        {
+                            used.Add(gid);
+                            if (gid > maxUsed) maxUsed = gid;
+                        }
+                    }
+                }
+            }
+            catch
+            {
+                // Non-fatal: fall back to excludeIds only.
+            }
+        }
+
+        if (maxUsed + 1u < ushort.MaxValue && !used.Contains(maxUsed + 1u))
+        {
+            return (ushort)(maxUsed + 1u);
+        }
+
+        for (uint candidate = 1; candidate < ushort.MaxValue; candidate++)
+        {
+            if (!used.Contains(candidate))
+            {
+                return (ushort)candidate;
+            }
+        }
+
+        throw new EditorException(
+            EditorErrorCodes.ValidationFailed,
+            "No unused uint16 PassiveSkillGraphId values remain (1..65534 exhausted).");
+    }
+
+    public AssetOperationResult<PassiveSkillEffectInfo?> EnsurePassiveSkillRowExists(
+        ushort passiveSkillGraphId,
+        bool isAtlasSkill = false,
+        string? customName = null,
+        bool dryRun = false)
+    {
+        if (passiveSkillGraphId == 0 || passiveSkillGraphId == ushort.MaxValue)
+        {
+            return AssetOperationResult<PassiveSkillEffectInfo?>.Failure(
+                EditorErrorCodes.InvalidArgument,
+                $"Invalid PassiveSkillGraphId '{passiveSkillGraphId}'. Expected 1..{ushort.MaxValue - 1}.",
+                dryRun: dryRun);
+        }
+
+        if (!_session.Workspace.TryReadBytes(PassiveSkillsDatPath, out byte[] bytes, out _))
+        {
+            return AssetOperationResult<PassiveSkillEffectInfo?>.Success(null, dryRun: dryRun);
+        }
+
+        Dat64Table table = Dat64Table.Parse(bytes, utf32Strings: false);
+        if (!TryResolvePassiveSkillsLayout(table, out PassiveSkillsLayout? layout) || layout is null)
+        {
+            return AssetOperationResult<PassiveSkillEffectInfo?>.Failure(
+                EditorErrorCodes.ValidationFailed,
+                $"'{PassiveSkillsDatPath}' does not match the expected PassiveSkills 3.29 schema.",
+                dryRun: dryRun);
+        }
+
+        StatsCatalogCache statsCatalog = GetStatsCatalog();
+        int existingRow = FindPassiveSkillRow(table, layout.GraphIdCol, passiveSkillGraphId);
+        if (existingRow >= 0)
+        {
+            PassiveSkillEffectInfo existingInfo = ReadPassiveSkillEffectRow(table, layout, existingRow, statsCatalog);
+            return AssetOperationResult<PassiveSkillEffectInfo?>.Success(existingInfo, dryRun: dryRun);
+        }
+
+        if (table.RowCount == 0)
+        {
+            return AssetOperationResult<PassiveSkillEffectInfo?>.Failure(
+                EditorErrorCodes.ValidationFailed,
+                $"Cannot clone a template row from empty '{PassiveSkillsDatPath}'.",
+                dryRun: dryRun);
+        }
+
+        layout.Schema.TryResolveColumn("IsAtlasSkill", out Dat64ColumnSchema? isAtlasCol);
+        int templateIdx = SelectPassiveTemplateRow(table, layout, isAtlasCol, isAtlasSkill);
+
+        string customId = $"custom_passive_{passiveSkillGraphId}";
+        if (layout.IdCol is not null)
+        {
+            var existingIdStrings = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            for (int r = 0; r < table.RowCount; r++)
+            {
+                string? s = table.ReadString(r, layout.IdCol.Offset);
+                if (!string.IsNullOrEmpty(s))
+                {
+                    existingIdStrings.Add(s);
+                }
+            }
+
+            int suffix = 2;
+            while (existingIdStrings.Contains(customId))
+            {
+                customId = $"custom_passive_{passiveSkillGraphId}_{suffix++}";
+            }
+        }
+
+        string effectiveName = string.IsNullOrWhiteSpace(customName)
+            ? $"Custom Node {passiveSkillGraphId}"
+            : customName.Trim();
+
+        var patcher = new Dat64TablePatcher(table);
+        byte[] newRow = patcher.CloneRowDeep(templateIdx, layout.Schema);
+        Dat64TablePatcher.WriteUInt16(newRow, layout.GraphIdCol.Offset, passiveSkillGraphId);
+        if (layout.IdCol is not null)
+        {
+            patcher.SetStringFresh(newRow, layout.IdCol.Offset, customId);
+        }
+
+        patcher.SetStringFresh(newRow, layout.NameCol.Offset, effectiveName);
+        patcher.SetForeignRowArray(newRow, layout.StatsCol.Offset, []);
+        for (int i = 0; i < layout.StatValueCols.Count; i++)
+        {
+            Dat64TablePatcher.WriteInt32(newRow, layout.StatValueCols[i].Offset, 0);
+        }
+
+        if (layout.KeystoneCol is not null) Dat64TablePatcher.WriteBool(newRow, layout.KeystoneCol.Offset, false);
+        if (layout.NotableCol is not null) Dat64TablePatcher.WriteBool(newRow, layout.NotableCol.Offset, false);
+        if (layout.JewelCol is not null) Dat64TablePatcher.WriteBool(newRow, layout.JewelCol.Offset, false);
+        if (layout.MasteryCol is not null) Dat64TablePatcher.WriteBool(newRow, layout.MasteryCol.Offset, false);
+        if (isAtlasCol is not null) Dat64TablePatcher.WriteBool(newRow, isAtlasCol.Offset, isAtlasSkill);
+
+        int newRowIndex = patcher.AppendRow(newRow);
+        Dat64Table verified = patcher.BuildAndVerify();
+        Dat64TablePatcher.VerifyNoPointerArrayAliasing(layout.Schema, verified, table.RowCount);
+
+        byte[] newBytes = verified.Serialize();
+        PassiveSkillEffectInfo afterInfo = ReadPassiveSkillEffectRow(verified, layout, newRowIndex, statsCatalog);
+
+        var diff = new SemanticDiff(
+            $"Appended custom passive row #{newRowIndex} ('{customId}', GraphId #{passiveSkillGraphId}) to {PassiveSkillsDatPath}.",
+            [new SemanticDiffEntry("added", $"row[{newRowIndex}]", null, $"{customId} (GraphId={passiveSkillGraphId}, Name={effectiveName})")]);
+
+        return _session.CommitSingleFile<PassiveSkillEffectInfo?>(
+            PassiveSkillsDatPath,
+            newBytes,
+            $"passive_add_row:{customId}",
+            diff,
+            [],
+            afterInfo,
+            dryRun);
+    }
+
+    private static int SelectPassiveTemplateRow(
+        Dat64Table table,
+        PassiveSkillsLayout layout,
+        Dat64ColumnSchema? isAtlasCol,
+        bool wantAtlas)
+    {
+        int fallbackSmall = -1;
+        for (int r = 0; r < table.RowCount; r++)
+        {
+            ushort gid = table.ReadUInt16(r, layout.GraphIdCol.Offset);
+            if (gid == 0 || gid == ushort.MaxValue)
+            {
+                continue;
+            }
+
+            bool isSpecial = (layout.KeystoneCol is not null && table.ReadBool(r, layout.KeystoneCol.Offset))
+                || (layout.NotableCol is not null && table.ReadBool(r, layout.NotableCol.Offset))
+                || (layout.JewelCol is not null && table.ReadBool(r, layout.JewelCol.Offset))
+                || (layout.MasteryCol is not null && table.ReadBool(r, layout.MasteryCol.Offset));
+            if (isSpecial)
+            {
+                continue;
+            }
+
+            if (fallbackSmall < 0)
+            {
+                fallbackSmall = r;
+            }
+
+            if (isAtlasCol is null || table.ReadBool(r, isAtlasCol.Offset) == wantAtlas)
+            {
+                return r;
+            }
+        }
+
+        return fallbackSmall >= 0 ? fallbackSmall : 0;
+    }
+
     private sealed record PassiveSkillsLayout(
         Dat64TableSchema Schema,
         Dat64ColumnSchema GraphIdCol,

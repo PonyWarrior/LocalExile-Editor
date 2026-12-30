@@ -294,13 +294,17 @@
             <controls:GraphCanvasControl.ContextMenu>
               <ContextMenu>
                 <MenuItem Header="Add Node Here"
-                          Command="{Binding AddNodeAtContextCommand}" />
+                          Command="{Binding AddNodeAtContextCommand}"
+                          IsEnabled="{Binding CanAddNode}" />
                 <MenuItem Header="{Binding ConnectContextMenuHeader}"
                           Command="{Binding ConnectContextToSelectedCommand}"
                           IsVisible="{Binding CanConnectContextToSelected}" />
                 <MenuItem Header="{Binding DisconnectContextMenuHeader}"
                           Command="{Binding DisconnectContextFromSelectedCommand}"
                           IsVisible="{Binding CanDisconnectContextFromSelected}" />
+                <MenuItem Header="{Binding DisconnectContextEdgeHeader}"
+                          Command="{Binding DisconnectContextEdgeCommand}"
+                          IsVisible="{Binding CanDisconnectContextEdge}" />
                 <Separator />
                 <MenuItem Header="Reset Node Position"
                           Command="{Binding ResetContextNodePositionCommand}"
@@ -340,6 +344,68 @@
                        FontSize="11"
                        Foreground="{DynamicResource AccentFg}" />
           </Border>
+
+          <!-- Top-Right Mini-Map Toggle Button -->
+          <Button HorizontalAlignment="Right"
+                  VerticalAlignment="Top"
+                  Margin="8"
+                  Classes="IconButton"
+                  Classes.active="{Binding IsMiniMapVisible}"
+                  Command="{Binding ToggleMiniMapCommand}"
+                  ToolTip.Tip="{Binding MiniMapToggleTooltip}"
+                  AutomationProperties.Name="Toggle mini-map">
+            <PathIcon Width="14" Height="14"
+                      Data="M3,5 H21 V19 H3 Z M5,7 V17 H19 V7 Z M12,11 H18 V16 H12 Z" />
+          </Button>
+
+          <!-- ComfyUI-Inspired Floating Quick-Add Search Popup (Double-Click or Space) -->
+          <Canvas IsVisible="{Binding IsQuickAddOpen}">
+            <Border Canvas.Left="{Binding QuickAddAnchorX}"
+                    Canvas.Top="{Binding QuickAddAnchorY}"
+                    Width="280"
+                    Background="{DynamicResource SurfaceRaised}"
+                    BorderBrush="{DynamicResource BorderAccent}"
+                    BorderThickness="1"
+                    CornerRadius="8"
+                    Padding="8"
+                    BoxShadow="0 10 28 0 #99000000">
+              <StackPanel Spacing="6">
+                <TextBox x:Name="QuickAddSearchBox"
+                         Text="{Binding QuickAddQuery}"
+                         PlaceholderText="{Binding QuickAddPlaceholder}"
+                         KeyDown="OnQuickAddKeyDown"
+                         FontSize="12" />
+                <ListBox x:Name="QuickAddListBox"
+                         ItemsSource="{Binding QuickAddItems}"
+                         SelectedItem="{Binding SelectedQuickAddItem}"
+                         Background="{DynamicResource SurfaceCanvas}"
+                         CornerRadius="4"
+                         MaxHeight="210"
+                         Tapped="OnQuickAddItemTapped"
+                         ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                  <ListBox.ItemTemplate>
+                    <DataTemplate>
+                      <StackPanel Spacing="1" Margin="2,1">
+                        <TextBlock Text="{Binding Title}"
+                                   Foreground="{DynamicResource TextPrimary}"
+                                   FontWeight="SemiBold"
+                                   FontSize="12"
+                                   TextTrimming="CharacterEllipsis" />
+                        <TextBlock Text="{Binding Subtitle}"
+                                   Foreground="{DynamicResource TextMuted}"
+                                   FontSize="10"
+                                   TextTrimming="CharacterEllipsis" />
+                      </StackPanel>
+                    </DataTemplate>
+                  </ListBox.ItemTemplate>
+                </ListBox>
+                <TextBlock Text="Enter add  ·  ↑↓ select  ·  Esc close"
+                           FontSize="10"
+                           Foreground="{DynamicResource TextMuted}"
+                           HorizontalAlignment="Right" />
+              </StackPanel>
+            </Border>
+          </Canvas>
 
           <!-- Bottom-Left PSG Node Kind Legend -->
           <Border HorizontalAlignment="Left"

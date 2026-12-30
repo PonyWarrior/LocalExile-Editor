@@ -51,6 +51,12 @@ public sealed record GraphEditRequest(
     string? TargetPort = null,
     bool? Bidirectional = null);
 
+public sealed record PassiveSkillQuickAddCandidate(
+    uint GraphId,
+    string Id,
+    string Name,
+    string Role);
+
 /// <summary>
 /// Unified headless graph inspection and mutation service covering <c>.psg</c>, <c>.dgr</c>,
 /// <c>.tgr</c>, <c>.fxgraph</c>, and <c>.mat</c> assets. Shared identically by the Avalonia
@@ -91,15 +97,22 @@ public sealed class GraphService
     private readonly PsgService _psg;
     private readonly TerrainService _terrain;
     private readonly ShaderEnvService _shaderEnv;
+    private readonly DataTableService? _data;
     private readonly object _passiveMetaLock = new();
     private IReadOnlyDictionary<uint, PassiveSkillMeta>? _passiveMetaCache;
 
-    public GraphService(DocumentSession session, PsgService psg, TerrainService terrain, ShaderEnvService shaderEnv)
+    public GraphService(
+        DocumentSession session,
+        PsgService psg,
+        TerrainService terrain,
+        ShaderEnvService shaderEnv,
+        DataTableService? data = null)
     {
         _session = session ?? throw new ArgumentNullException(nameof(session));
         _psg = psg ?? throw new ArgumentNullException(nameof(psg));
         _terrain = terrain ?? throw new ArgumentNullException(nameof(terrain));
         _shaderEnv = shaderEnv ?? throw new ArgumentNullException(nameof(shaderEnv));
+        _data = data;
     }
 
     public static bool IsGraphExtension(string ext) => SupportedExtensions.Contains(ext);
@@ -110,6 +123,87 @@ public sealed class GraphService
         {
             _passiveMetaCache = null;
         }
+    }
+
+    public IReadOnlyList<PassiveSkillQuickAddCandidate> SearchPassiveSkillCandidates(
+        string? query,
+        IReadOnlySet<uint>? excludeGraphIds = null,
+        int limit = 25)
+    {
+        IReadOnlyDictionary<uint, PassiveSkillMeta> metaMap = GetPassiveSkillMetadata();
+        if (metaMap.Count == 0 || limit <= 0)
+        {
+            return [];
+        }
+
+        string q = (query ?? string.Empty).Trim();
+        var scored = new List<(int Score, PassiveSkillQuickAddCandidate Candidate)>();
+        foreach (KeyValuePair<uint, PassiveSkillMeta> kv in metaMap)
+        {
+            if (excludeGraphIds is not null && excludeGraphIds.Contains(kv.Key))
+            {
+                continue;
+            }
+
+            PassiveSkillMeta m = kv.Value;
+            string role = m.IsKeystone ? "Keystone"
+                : m.IsNotable ? "Notable"
+                : m.IsJewelSocket ? "JewelSocket"
+                : m.IsMastery ? "Mastery"
+                : "Small";
+
+            int score;
+            if (q.Length == 0)
+            {
+                score = m.IsKeystone ? 40 : m.IsNotable ? 30 : m.IsJewelSocket ? 20 : 10;
+            }
+            else if (kv.Key.ToString(CultureInfo.InvariantCulture).Equals(q, StringComparison.Ordinal))
+            {
+                score = 100;
+            }
+            else if (!string.IsNullOrEmpty(m.Name) && m.Name.StartsWith(q, StringComparison.OrdinalIgnoreCase))
+            {
+                score = 90;
+            }
+            else if (!string.IsNullOrEmpty(m.Name) && m.Name.Contains(q, StringComparison.OrdinalIgnoreCase))
+            {
+                score = 70;
+            }
+            else if (!string.IsNullOrEmpty(m.Id) && m.Id.Contains(q, StringComparison.OrdinalIgnoreCase))
+            {
+                score = 50;
+            }
+            else if (role.Contains(q, StringComparison.OrdinalIgnoreCase))
+            {
+                score = 35;
+            }
+            else
+            {
+                continue;
+            }
+
+            scored.Add((score, new PassiveSkillQuickAddCandidate(kv.Key, m.Id, m.Name, role)));
+        }
+
+        scored.Sort(static (a, b) =>
+        {
+            int cmp = b.Score.CompareTo(a.Score);
+            if (cmp != 0)
+            {
+                return cmp;
+            }
+
+            int nameCmp = string.Compare(a.Candidate.Name, b.Candidate.Name, StringComparison.OrdinalIgnoreCase);
+            return nameCmp != 0 ? nameCmp : a.Candidate.GraphId.CompareTo(b.Candidate.GraphId);
+        });
+
+        var result = new List<PassiveSkillQuickAddCandidate>(Math.Min(limit, scored.Count));
+        for (int i = 0; i < scored.Count && result.Count < limit; i++)
+        {
+            result.Add(scored[i].Candidate);
+        }
+
+        return result;
     }
 
     public GraphDocumentResult Inspect(string virtualPath)
@@ -584,25 +678,96 @@ public sealed class GraphService
 
     private AssetOperationResult<PsgInspectResult> AddPsgNode(string canonical, GraphEditRequest req, bool dryRun)
     {
+        byte[] bytes = _session.Workspace.ReadBytes(canonical, out _);
+        PassiveSkillGraphDocument doc = PassiveSkillGraphCodec.Instance.Parse(bytes, canonical);
+        var existingPsgIds = doc.Groups.SelectMany(static g => g.Nodes).Select(static n => n.Id).ToHashSet();
+
         uint nodeId;
         if (!string.IsNullOrWhiteSpace(req.NodeId))
         {
             nodeId = ParseUIntId(req.NodeId, "nodeId");
         }
+        else if (_data is not null)
+        {
+            nodeId = _data.AllocateFreePassiveSkillGraphId(existingPsgIds);
+        }
         else
         {
-            byte[] bytes = _session.Workspace.ReadBytes(canonical, out _);
-            PassiveSkillGraphDocument doc = PassiveSkillGraphCodec.Instance.Parse(bytes, canonical);
-            uint maxId = doc.Groups.SelectMany(static g => g.Nodes).Select(static n => n.Id).DefaultIfEmpty(0u).Max();
-            nodeId = maxId + 1u;
+            uint maxId = existingPsgIds.DefaultIfEmpty(0u).Max();
+            if (maxId + 1u < ushort.MaxValue)
+            {
+                nodeId = maxId + 1u;
+            }
+            else
+            {
+                nodeId = 1u;
+                while (nodeId < ushort.MaxValue && existingPsgIds.Contains(nodeId))
+                {
+                    nodeId++;
+                }
+            }
+        }
+
+        if (existingPsgIds.Contains(nodeId))
+        {
+            return AssetOperationResult<PsgInspectResult>.Failure(
+                EditorErrorCodes.ValidationFailed,
+                $"Duplicate node ID {nodeId} already exists in '{canonical}'.",
+                [new EditorDiagnostic("PSG_DUP_NODE", "error", canonical, $"node:{nodeId}", $"Node {nodeId} already exists.")],
+                dryRun: dryRun);
+        }
+
+        if (_data is not null && nodeId is >= 1u and < ushort.MaxValue)
+        {
+            bool isAtlas = canonical.Contains("atlas", StringComparison.OrdinalIgnoreCase);
+            AssetOperationResult<PassiveSkillEffectInfo?> ensureRes =
+                _data.EnsurePassiveSkillRowExists((ushort)nodeId, isAtlasSkill: isAtlas, dryRun: dryRun);
+            if (!ensureRes.Ok)
+            {
+                return AssetOperationResult<PsgInspectResult>.Failure(
+                    ensureRes.ErrorCode ?? EditorErrorCodes.ValidationFailed,
+                    $"Failed to ensure matching PassiveSkills.datc64 row for node {nodeId}: {ensureRes.ErrorMessage}",
+                    ensureRes.Diagnostics,
+                    dryRun: dryRun);
+            }
+
+            if (ensureRes.Mutated is { Count: > 0 } && !dryRun)
+            {
+                InvalidatePassiveSkillMetadataCache();
+            }
+        }
+
+        uint orbit = req.Orbit ?? 0u;
+        uint orbitIndex = req.OrbitIndex ?? 0u;
+
+        if (!req.GroupIndex.HasValue
+            && req.X.HasValue && req.Y.HasValue
+            && double.IsFinite(req.X.Value) && double.IsFinite(req.Y.Value))
+        {
+            float gx = (float)req.X.Value;
+            float gy = (float)req.Y.Value;
+            var groups = doc.Groups.ToList();
+            int newGroupIdx = groups.Count;
+            var newNode = new PassiveSkillGraphNode(nodeId, orbit, orbitIndex, []);
+            var newGroup = new PassiveSkillGraphGroup(gx, gy, 0u, 0u, 0, [newNode]);
+            groups.Add(newGroup);
+
+            PassiveSkillGraphDocument updated = doc with { Groups = groups };
+            var diff = new SemanticDiff(
+                $"Added node {nodeId} in new group {newGroupIdx} at ({gx:0.##}, {gy:0.##}) in {canonical}.",
+                [
+                    new SemanticDiffEntry("added", $"groups[{newGroupIdx}]", null, $"({gx:0.##}, {gy:0.##})"),
+                    new SemanticDiffEntry("added", $"groups[{newGroupIdx}].node:{nodeId}", null, $"orbit={orbit}, idx={orbitIndex}"),
+                ]);
+            return _psg.Save(canonical, updated, "psg_add_node_at_pos", diff, dryRun);
         }
 
         return _psg.AddNode(
             canonical,
             nodeId,
             groupIndex: req.GroupIndex ?? 0,
-            orbit: req.Orbit ?? 0u,
-            orbitIndex: req.OrbitIndex ?? 0u,
+            orbit: orbit,
+            orbitIndex: orbitIndex,
             dryRun: dryRun);
     }
 
