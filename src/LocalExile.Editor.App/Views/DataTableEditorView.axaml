@@ -85,6 +85,7 @@
             <TextBlock Text="Staged SQL Mutation" FontWeight="SemiBold" Foreground="#F2CC60" VerticalAlignment="Center" />
             <Button Content="Dry-Run SQL" Command="{Binding StageSqlDryRunCommand}" />
             <Button Content="Apply SQL" Command="{Binding StageSqlApplyCommand}" />
+            <Button Content="Apply &amp; Hot Reload" Command="{Binding ApplySqlAndHotReloadCommand}" ToolTip.Tip="Apply SQL to live world.db and reload Core server (Ctrl+Shift+S)" />
             <TextBlock Text="{Binding StatusMessage}" Foreground="#8B949E" FontSize="12" VerticalAlignment="Center" Margin="8,0,0,0" />
           </StackPanel>
           <TextBox AcceptsReturn="True" FontFamily="Consolas, Monospace" Text="{Binding StagedSqlText}" Background="#0D1117" Foreground="#E6EDF3" PlaceholderText="UPDATE table SET col = 'val' WHERE id = 1;" />

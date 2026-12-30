@@ -6,6 +6,7 @@
     <StackPanel Grid.Row="0" Grid.ColumnSpan="5" Orientation="Horizontal" Spacing="8">
       <TextBox x:Name="FieldFilterBox" Width="200" PlaceholderText="Filter fields..." Text="{Binding FieldFilterText}" />
       <Button Content="Validate" Command="{Binding ValidateAssetCommand}" />
+      <Button Content="Save &amp; Hot Reload" Command="{Binding SaveAndHotReloadCommand}" ToolTip.Tip="Apply edit, commit, and hot-reload via LECE (Ctrl+Shift+S)" />
       <Button Content="Refresh" Command="{Binding RefreshAssetsCommand}" />
       <TextBlock Text="{Binding StatusMessage}" Foreground="#D2A8FF" VerticalAlignment="Center" FontSize="12" Margin="8,0,0,0" />
     </StackPanel>

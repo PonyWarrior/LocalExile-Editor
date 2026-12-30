@@ -10,6 +10,13 @@ using LocalExile.Editor.LiveMcp;
 
 namespace LocalExile.Editor.App.ViewModels;
 
+public sealed record HotReloadOutcome(
+    bool Ok,
+    bool ReloadedLive,
+    string Channel,
+    string Message,
+    bool RequiresRestartOrZoneReload = false);
+
 /// <summary>
 /// Headless-testable ViewModel for the Live Bridge Panel.
 /// Connects to LECE <c>OverlayControlServer</c> and <c>GameServer.Gateway</c> <c>LiveEditorRpcServer</c>
@@ -35,8 +42,12 @@ public sealed class LiveBridgeViewModel : ViewModelBase, IDisposable
     private string _serverUrlText;
     private string _serverTokenText;
     private bool _isConnected;
+    private bool _isClientConnected;
+    private bool _isServerConnected;
     private string _clientStatus = "Disconnected";
     private string _serverStatus = "Disconnected";
+    private string _clientCapabilitiesText = "Not connected";
+    private string _serverCapabilitiesText = "Not connected";
     private string _sseTopicsFilter = "shader,reload";
     private string _overlayVirtualPath = "Art/Materials/live_override.mat";
     private string _overlayContentText = "{\n  \"version\": 1\n}";
@@ -67,9 +78,15 @@ public sealed class LiveBridgeViewModel : ViewModelBase, IDisposable
         DeleteMemoryFileCommand = new AsyncRelayCommand(() => DeleteMemoryFileAsync(), () => AllowWrites, reportError);
         HotReloadPathsCommand = new AsyncRelayCommand(() => TriggerHotReloadAsync(scopeAll: false), () => AllowWrites, reportError);
         HotReloadAllCommand = new AsyncRelayCommand(() => TriggerHotReloadAsync(scopeAll: true), () => AllowWrites, reportError);
+        ReloadCoreWorldCommand = new AsyncRelayCommand(() => TriggerCoreReloadAsync("/world/reload", "world.db"), () => AllowWrites, reportError);
+        ReloadCoreModsCommand = new AsyncRelayCommand(() => TriggerCoreReloadAsync("/mods/reload", "mods"), () => AllowWrites, reportError);
+        ReloadCoreModulesCommand = new AsyncRelayCommand(() => TriggerCoreReloadAsync("/modules/reload", "modules"), () => AllowWrites, reportError);
     }
 
     public bool AllowWrites { get; }
+
+    public bool HasConfiguredEndpoints =>
+        !string.IsNullOrWhiteSpace(ClientUrlText) || !string.IsNullOrWhiteSpace(ServerUrlText);
 
     public ObservableCollection<string> SseEventLog { get; } = [];
 
@@ -78,8 +95,12 @@ public sealed class LiveBridgeViewModel : ViewModelBase, IDisposable
     public string ServerUrlText { get => _serverUrlText; set => SetField(ref _serverUrlText, value); }
     public string ServerTokenText { get => _serverTokenText; set => SetField(ref _serverTokenText, value); }
     public bool IsConnected { get => _isConnected; private set => SetField(ref _isConnected, value); }
+    public bool IsClientConnected { get => _isClientConnected; private set => SetField(ref _isClientConnected, value); }
+    public bool IsServerConnected { get => _isServerConnected; private set => SetField(ref _isServerConnected, value); }
     public string ClientStatus { get => _clientStatus; private set => SetField(ref _clientStatus, value); }
     public string ServerStatus { get => _serverStatus; private set => SetField(ref _serverStatus, value); }
+    public string ClientCapabilitiesText { get => _clientCapabilitiesText; private set => SetField(ref _clientCapabilitiesText, value); }
+    public string ServerCapabilitiesText { get => _serverCapabilitiesText; private set => SetField(ref _serverCapabilitiesText, value); }
     public string SseTopicsFilter { get => _sseTopicsFilter; set => SetField(ref _sseTopicsFilter, value); }
     public string OverlayVirtualPath { get => _overlayVirtualPath; set => SetField(ref _overlayVirtualPath, value); }
     public string OverlayContentText { get => _overlayContentText; set => SetField(ref _overlayContentText, value); }
@@ -96,6 +117,9 @@ public sealed class LiveBridgeViewModel : ViewModelBase, IDisposable
     public ICommand DeleteMemoryFileCommand { get; }
     public ICommand HotReloadPathsCommand { get; }
     public ICommand HotReloadAllCommand { get; }
+    public ICommand ReloadCoreWorldCommand { get; }
+    public ICommand ReloadCoreModsCommand { get; }
+    public ICommand ReloadCoreModulesCommand { get; }
 
     public async Task ConnectAsync(CancellationToken ct = default)
     {
@@ -112,9 +136,12 @@ public sealed class LiveBridgeViewModel : ViewModelBase, IDisposable
                 ResolveCurrentEndpoints();
             using var bridge = new LiveBridgeClient(clientEp, serverEp);
 
-            bool anyConnected = false;
+            bool clientConnected = false;
+            bool serverConnected = false;
             string nextClientStatus = clientErrStatus ?? "Not Configured";
             string nextServerStatus = serverErrStatus ?? "Not Configured";
+            string nextClientCaps = "Not connected";
+            string nextServerCaps = "Not connected";
 
             if (clientEp is null)
             {
@@ -126,7 +153,8 @@ public sealed class LiveBridgeViewModel : ViewModelBase, IDisposable
                 {
                     JsonNode? health = await bridge.GetClientJsonAsync("/health", token).ConfigureAwait(false);
                     nextClientStatus = $"Connected ({clientEp.BaseUri.Authority})";
-                    anyConnected = true;
+                    clientConnected = true;
+                    nextClientCaps = FormatCapabilities(health, "overlay/memory-file, overlay/hot-reload, events/stream");
                     sb.AppendLine($"LECE Client ({clientEp.BaseUri}):");
                     sb.AppendLine(health?.ToJsonString(PrettyJson) ?? "{}");
                 }
@@ -137,11 +165,13 @@ public sealed class LiveBridgeViewModel : ViewModelBase, IDisposable
                 catch (EditorException ex)
                 {
                     nextClientStatus = $"Disconnected ({ex.ErrorCode})";
+                    nextClientCaps = ex.ErrorCode;
                     sb.AppendLine($"LECE Client ({clientEp.BaseUri}): {ex.Message}");
                 }
                 catch (Exception ex)
                 {
                     nextClientStatus = "Error";
+                    nextClientCaps = "Error";
                     sb.AppendLine($"LECE Client ({clientEp.BaseUri}): {ex.Message}");
                 }
             }
@@ -158,7 +188,8 @@ public sealed class LiveBridgeViewModel : ViewModelBase, IDisposable
                 {
                     JsonNode? health = await bridge.GetServerJsonAsync("/health", token).ConfigureAwait(false);
                     nextServerStatus = $"Connected ({serverEp.BaseUri.Authority})";
-                    anyConnected = true;
+                    serverConnected = true;
+                    nextServerCaps = FormatCapabilities(health, "world.reload, world-db.stage-sql, mods.reload");
                     sb.AppendLine($"Core Server ({serverEp.BaseUri}):");
                     sb.AppendLine(health?.ToJsonString(PrettyJson) ?? "{}");
                 }
@@ -169,11 +200,13 @@ public sealed class LiveBridgeViewModel : ViewModelBase, IDisposable
                 catch (EditorException ex)
                 {
                     nextServerStatus = $"Disconnected ({ex.ErrorCode})";
+                    nextServerCaps = ex.ErrorCode;
                     sb.AppendLine($"Core Server ({serverEp.BaseUri}): {ex.Message}");
                 }
                 catch (Exception ex)
                 {
                     nextServerStatus = "Error";
+                    nextServerCaps = "Error";
                     sb.AppendLine($"Core Server ({serverEp.BaseUri}): {ex.Message}");
                 }
             }
@@ -191,9 +224,13 @@ public sealed class LiveBridgeViewModel : ViewModelBase, IDisposable
                     return;
                 }
 
+                IsClientConnected = clientConnected;
+                IsServerConnected = serverConnected;
                 ClientStatus = nextClientStatus;
                 ServerStatus = nextServerStatus;
-                IsConnected = anyConnected;
+                ClientCapabilitiesText = nextClientCaps;
+                ServerCapabilitiesText = nextServerCaps;
+                IsConnected = clientConnected || serverConnected;
                 LiveDetailsText = details;
                 StatusMessage = $"Live Bridge — LECE: {nextClientStatus} | Core: {nextServerStatus}";
             });
@@ -206,8 +243,12 @@ public sealed class LiveBridgeViewModel : ViewModelBase, IDisposable
         RunOnUiThread(() =>
         {
             IsConnected = false;
+            IsClientConnected = false;
+            IsServerConnected = false;
             ClientStatus = "Disconnected";
             ServerStatus = "Disconnected";
+            ClientCapabilitiesText = "Not connected";
+            ServerCapabilitiesText = "Not connected";
             StatusMessage = "Disconnected from live endpoints.";
         });
     }
@@ -368,7 +409,7 @@ public sealed class LiveBridgeViewModel : ViewModelBase, IDisposable
                     ["invalidate"] = true,
                     ["clear"] = false,
                 };
-                JsonNode? resp = await bridge.PutClientJsonAsync("/overlay/memory-file", body, token).ConfigureAwait(false);
+                JsonNode? resp = await bridge.PostClientJsonAsync("/overlay/memory-file", body, token).ConfigureAwait(false);
                 if (!IsCurrentGeneration(generation) || token.IsCancellationRequested)
                 {
                     return;
@@ -549,6 +590,330 @@ public sealed class LiveBridgeViewModel : ViewModelBase, IDisposable
         }
     }
 
+    public async Task<HotReloadOutcome> TriggerCoreReloadAsync(string endpoint, string label, CancellationToken ct = default)
+    {
+        if (!AllowWrites)
+        {
+            string msg = $"Write blocked ({EditorErrorCodes.ReadOnlyMode}): launch with --allow-writes to reload Core {label}.";
+            RunOnUiThread(() => StatusMessage = msg);
+            return new HotReloadOutcome(false, false, "E-CORE-01", msg);
+        }
+
+        (CancellationTokenSource linkedCts, long generation) = BeginOperation(ct);
+        using (linkedCts)
+        {
+            CancellationToken token = linkedCts.Token;
+            if (token.IsCancellationRequested)
+            {
+                return new HotReloadOutcome(false, false, "E-CORE-01", "Core reload cancelled.");
+            }
+
+            (_, LiveEndpointConfig? serverEp, _, _, _) = ResolveCurrentEndpoints();
+            if (serverEp is null)
+            {
+                string msg = $"Core RPC endpoint not configured — cannot reload {label} live.";
+                RunOnUiThread(() => StatusMessage = msg);
+                return new HotReloadOutcome(false, false, "E-CORE-01", msg);
+            }
+
+            try
+            {
+                using var bridge = new LiveBridgeClient(null, serverEp);
+                JsonNode? resp = await bridge.PostServerJsonAsync(endpoint, new JsonObject(), token).ConfigureAwait(false);
+                if (!IsCurrentGeneration(generation) || token.IsCancellationRequested)
+                {
+                    return new HotReloadOutcome(false, false, "E-CORE-01", "Core reload cancelled.");
+                }
+
+                string json = resp?.ToJsonString(PrettyJson) ?? "{}";
+                bool ok = resp?["ok"]?.GetValue<bool>() ?? true;
+                string msg = ok
+                    ? $"Core RPC reloaded {label} live ({endpoint})."
+                    : $"Core RPC {endpoint} returned ok=false (see Live Bridge details).";
+
+                RunOnUiThread(() =>
+                {
+                    if (!IsCurrentGeneration(generation))
+                    {
+                        return;
+                    }
+
+                    LiveDetailsText = json;
+                    AppendEventLogCore($"[CORE RELOAD] {endpoint} ok={ok}");
+                    StatusMessage = msg;
+                });
+
+                return new HotReloadOutcome(ok, ok, "E-CORE-01", msg);
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+                return new HotReloadOutcome(false, false, "E-CORE-01", "Core reload cancelled.");
+            }
+            catch (Exception ex)
+            {
+                string msg = $"Core RPC {endpoint} failed: {ex.Message}";
+                if (IsCurrentGeneration(generation))
+                {
+                    RunOnUiThread(() => StatusMessage = msg);
+                }
+
+                return new HotReloadOutcome(false, false, "E-CORE-01", msg);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Pushes a saved workspace/overlay file to <c>E-LECE-01</c> (<c>POST /overlay/memory-file</c> +
+    /// <c>POST /overlay/hot-reload</c>) and reports honest engine reload semantics.
+    /// </summary>
+    public async Task<HotReloadOutcome> PushAndHotReloadAssetAsync(string virtualPath, byte[] bytes, CancellationToken ct = default)
+    {
+        string vp = (virtualPath ?? string.Empty).Trim().Replace('\\', '/');
+        if (string.IsNullOrEmpty(vp))
+        {
+            return new HotReloadOutcome(false, false, "E-LECE-01", "Virtual path is empty.");
+        }
+
+        if (!AllowWrites)
+        {
+            return new HotReloadOutcome(
+                false,
+                false,
+                "E-LECE-01",
+                $"Saved locally blocked ({EditorErrorCodes.ReadOnlyMode}): launch with --allow-writes for live hot-reload.");
+        }
+
+        (CancellationTokenSource linkedCts, long generation) = BeginOperation(ct);
+        using (linkedCts)
+        {
+            CancellationToken token = linkedCts.Token;
+            if (token.IsCancellationRequested)
+            {
+                return new HotReloadOutcome(false, false, "E-LECE-01", "Hot-reload cancelled.");
+            }
+
+            (LiveEndpointConfig? clientEp, _, _, _, _) = ResolveCurrentEndpoints();
+            if (clientEp is null)
+            {
+                return new HotReloadOutcome(
+                    false,
+                    false,
+                    "E-LECE-01",
+                    $"Saved '{vp}' to workspace (LECE client not configured — no live hot-reload sent).");
+            }
+
+            (bool requiresExtraStep, string caveat) = ClassifyClientAssetReloadCaveat(vp);
+
+            try
+            {
+                using var bridge = new LiveBridgeClient(clientEp, null);
+                var putBody = new JsonObject
+                {
+                    ["virtualPath"] = vp,
+                    ["contentBase64"] = Convert.ToBase64String(bytes),
+                    ["invalidate"] = true,
+                    ["clear"] = false,
+                };
+                JsonNode? putResp = await bridge.PostClientJsonAsync("/overlay/memory-file", putBody, token).ConfigureAwait(false);
+
+                var reloadBody = new JsonObject
+                {
+                    ["scope"] = "paths",
+                    ["paths"] = new JsonArray(vp),
+                };
+                JsonNode? reloadResp = await bridge.PostClientJsonAsync("/overlay/hot-reload", reloadBody, token).ConfigureAwait(false);
+
+                if (!IsCurrentGeneration(generation) || token.IsCancellationRequested)
+                {
+                    return new HotReloadOutcome(false, false, "E-LECE-01", "Hot-reload cancelled.");
+                }
+
+                string combinedJson = new JsonObject
+                {
+                    ["overlayPut"] = putResp?.DeepClone(),
+                    ["hotReload"] = reloadResp?.DeepClone(),
+                }.ToJsonString(PrettyJson);
+
+                string msg = requiresExtraStep
+                    ? $"Saved & pushed '{vp}' to LECE overlay ({caveat})."
+                    : $"Saved & hot-reloaded '{vp}' live via LECE.";
+
+                RunOnUiThread(() =>
+                {
+                    if (!IsCurrentGeneration(generation))
+                    {
+                        return;
+                    }
+
+                    IsClientConnected = true;
+                    ClientStatus = $"Connected ({clientEp.BaseUri.Authority})";
+                    IsConnected = true;
+                    LiveDetailsText = combinedJson;
+                    AppendEventLogCore($"[SAVE+RELOAD] {vp}{(requiresExtraStep ? $" ({caveat})" : string.Empty)}");
+                    StatusMessage = msg;
+                });
+
+                return new HotReloadOutcome(true, !requiresExtraStep, "E-LECE-01", msg, requiresExtraStep);
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+                return new HotReloadOutcome(false, false, "E-LECE-01", "Hot-reload cancelled.");
+            }
+            catch (Exception ex)
+            {
+                string msg = $"Saved '{vp}' to workspace, but LECE hot-reload failed: {ex.Message}";
+                if (IsCurrentGeneration(generation))
+                {
+                    RunOnUiThread(() => StatusMessage = msg);
+                }
+
+                return new HotReloadOutcome(false, false, "E-LECE-01", msg);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Applies SQL to the live <c>E-CORE-01</c> server via <c>POST /world-db/stage-sql</c> with
+    /// <c>reload: true</c> when targeting <c>world.db</c>, or reports honest restart requirements for other DBs.
+    /// </summary>
+    public async Task<HotReloadOutcome> ApplySqlAndHotReloadCoreAsync(string databasePath, string sql, CancellationToken ct = default)
+    {
+        string dbName = Path.GetFileName((databasePath ?? string.Empty).Replace('\\', '/'));
+        if (!string.Equals(dbName, "world.db", StringComparison.OrdinalIgnoreCase))
+        {
+            string caveatMsg = $"Applied SQL to workspace '{dbName}'. Live Core RPC only hot-reloads world.db — '{dbName}' changes require a server/client restart.";
+            RunOnUiThread(() => StatusMessage = caveatMsg);
+            return new HotReloadOutcome(true, false, "E-CORE-01", caveatMsg, RequiresRestartOrZoneReload: true);
+        }
+
+        if (!AllowWrites)
+        {
+            string msg = $"Write blocked ({EditorErrorCodes.ReadOnlyMode}): launch with --allow-writes to hot-reload world.db.";
+            RunOnUiThread(() => StatusMessage = msg);
+            return new HotReloadOutcome(false, false, "E-CORE-01", msg);
+        }
+
+        (CancellationTokenSource linkedCts, long generation) = BeginOperation(ct);
+        using (linkedCts)
+        {
+            CancellationToken token = linkedCts.Token;
+            if (token.IsCancellationRequested)
+            {
+                return new HotReloadOutcome(false, false, "E-CORE-01", "Core SQL hot-reload cancelled.");
+            }
+
+            (_, LiveEndpointConfig? serverEp, _, _, _) = ResolveCurrentEndpoints();
+            if (serverEp is null)
+            {
+                string msg = "Applied SQL to workspace world.db (Core RPC not configured — no live server reload sent).";
+                RunOnUiThread(() => StatusMessage = msg);
+                return new HotReloadOutcome(false, false, "E-CORE-01", msg);
+            }
+
+            try
+            {
+                using var bridge = new LiveBridgeClient(null, serverEp);
+                var body = new JsonObject
+                {
+                    ["sql"] = sql,
+                    ["dryRun"] = false,
+                    ["reload"] = true,
+                };
+                JsonNode? resp = await bridge.PostServerJsonAsync("/world-db/stage-sql", body, token).ConfigureAwait(false);
+                if (!IsCurrentGeneration(generation) || token.IsCancellationRequested)
+                {
+                    return new HotReloadOutcome(false, false, "E-CORE-01", "Core SQL hot-reload cancelled.");
+                }
+
+                bool ok = resp?["ok"]?.GetValue<bool>() ?? true;
+                bool reloaded = resp?["reloaded"]?.GetValue<bool>() ?? false;
+                string json = resp?.ToJsonString(PrettyJson) ?? "{}";
+                string msg = ok && reloaded
+                    ? "Applied SQL to live world.db & reloaded Core server live."
+                    : ok
+                        ? "Applied SQL to live world.db (Core server did not reload — check Live Bridge details)."
+                        : "Live Core world.db stage-sql returned ok=false (check Live Bridge details).";
+
+                RunOnUiThread(() =>
+                {
+                    if (!IsCurrentGeneration(generation))
+                    {
+                        return;
+                    }
+
+                    IsServerConnected = true;
+                    ServerStatus = $"Connected ({serverEp.BaseUri.Authority})";
+                    IsConnected = true;
+                    LiveDetailsText = json;
+                    AppendEventLogCore($"[CORE SQL+RELOAD] world.db ok={ok} reloaded={reloaded}");
+                    StatusMessage = msg;
+                });
+
+                return new HotReloadOutcome(ok, ok && reloaded, "E-CORE-01", msg);
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+                return new HotReloadOutcome(false, false, "E-CORE-01", "Core SQL hot-reload cancelled.");
+            }
+            catch (Exception ex)
+            {
+                string msg = $"Applied SQL to workspace world.db, but Core RPC hot-reload failed: {ex.Message}";
+                if (IsCurrentGeneration(generation))
+                {
+                    RunOnUiThread(() => StatusMessage = msg);
+                }
+
+                return new HotReloadOutcome(false, false, "E-CORE-01", msg);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Honest classification of what PoE 3.29.3d reloads immediately vs what requires zone reload / client restart.
+    /// </summary>
+    public static (bool RequiresExtraStep, string Caveat) ClassifyClientAssetReloadCaveat(string virtualPath)
+    {
+        string norm = (virtualPath ?? string.Empty).Trim().Replace('\\', '/');
+        string ext = Path.GetExtension(norm);
+
+        if (string.Equals(ext, ".datc64", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(norm, "art/uiimages1.txt", StringComparison.OrdinalIgnoreCase))
+        {
+            return (true, "startup-cached by PoE — client restart required");
+        }
+
+        if (string.Equals(ext, ".dgr", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(ext, ".tgr", StringComparison.OrdinalIgnoreCase))
+        {
+            return (true, "invalidated in LECE — takes effect on next zone/instance load");
+        }
+
+        if (string.Equals(ext, ".psg", StringComparison.OrdinalIgnoreCase))
+        {
+            return (true, "invalidated in LECE — reopen Passive/Atlas tree or reload zone to refresh");
+        }
+
+        return (false, string.Empty);
+    }
+
+    private static string FormatCapabilities(JsonNode? health, string fallback)
+    {
+        if (health is JsonObject obj)
+        {
+            if (obj.TryGetPropertyValue("capabilities", out JsonNode? capsNode) && capsNode is JsonArray arr && arr.Count > 0)
+            {
+                return string.Join(", ", arr.Select(static n => n?.ToString()).Where(static s => !string.IsNullOrWhiteSpace(s)));
+            }
+
+            if (obj.TryGetPropertyValue("version", out JsonNode? verNode) && verNode is not null)
+            {
+                return $"v{verNode} ({fallback})";
+            }
+        }
+
+        return fallback;
+    }
+
     public void Dispose()
     {
         RotateSessionCancellation(recreate: false);
@@ -615,7 +980,8 @@ public sealed class LiveBridgeViewModel : ViewModelBase, IDisposable
 
     private static void RunOnUiThread(Action action)
     {
-        if (Application.Current is not null && !Dispatcher.UIThread.CheckAccess())
+        if (Application.Current?.ApplicationLifetime is Avalonia.Controls.ApplicationLifetimes.IClassicDesktopStyleApplicationLifetime
+            && !Dispatcher.UIThread.CheckAccess())
         {
             Dispatcher.UIThread.Post(action);
         }

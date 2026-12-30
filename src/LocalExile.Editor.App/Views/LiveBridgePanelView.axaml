@@ -14,10 +14,14 @@
           <Button Content="Disconnect" Margin="0,0,0,4" Command="{Binding DisconnectCommand}" />
         </WrapPanel>
         <StackPanel Orientation="Horizontal" Spacing="16">
-          <TextBlock Text="{Binding ClientStatus, StringFormat='LECE: {0}'}" Foreground="#8AB4F8" FontSize="12" />
-          <TextBlock Text="{Binding ServerStatus, StringFormat='Core RPC: {0}'}" Foreground="#81C995" FontSize="12" />
+          <TextBlock Text="{Binding ClientStatus, StringFormat='LECE (E-LECE-01): {0}'}" Foreground="#8AB4F8" FontSize="12" FontWeight="SemiBold" />
+          <TextBlock Text="{Binding ServerStatus, StringFormat='Core RPC (E-CORE-01): {0}'}" Foreground="#81C995" FontSize="12" FontWeight="SemiBold" />
           <TextBlock Text="{Binding StatusMessage}" Foreground="#C9D1D9" FontSize="12" />
         </StackPanel>
+        <WrapPanel Orientation="Horizontal">
+          <TextBlock Text="{Binding ClientCapabilitiesText, StringFormat='LECE Capabilities: {0}'}" Foreground="#8B949E" FontSize="11" Margin="0,0,18,0" />
+          <TextBlock Text="{Binding ServerCapabilitiesText, StringFormat='Core Capabilities: {0}'}" Foreground="#8B949E" FontSize="11" />
+        </WrapPanel>
       </StackPanel>
     </Border>
 
@@ -56,6 +60,12 @@
           <StackPanel Orientation="Horizontal" Spacing="8">
             <Button Content="Hot-Reload (scope: paths)" Command="{Binding HotReloadPathsCommand}" />
             <Button Content="Hot-Reload (scope: all)" Command="{Binding HotReloadAllCommand}" />
+          </StackPanel>
+          <TextBlock Text="Core Server Live Reload (E-CORE-01)" FontWeight="SemiBold" Foreground="#81C995" Margin="0,8,0,0" />
+          <StackPanel Orientation="Horizontal" Spacing="8">
+            <Button Content="Reload World DB" Command="{Binding ReloadCoreWorldCommand}" />
+            <Button Content="Reload Mods" Command="{Binding ReloadCoreModsCommand}" />
+            <Button Content="Reload Modules" Command="{Binding ReloadCoreModulesCommand}" />
           </StackPanel>
         </StackPanel>
       </Border>

@@ -41,7 +41,7 @@ public sealed class StructuredAssetInspectorViewModel : ViewModelBase
     private string _structuredJsonText = "Select a .ui, .env, .ot/.ao/.it, .geal, .mat, .fxgraph, or .ffx asset.";
     private string _statusMessage = "Ready";
 
-    public StructuredAssetInspectorViewModel(IAssetService assets, Action onTransactionChanged)
+    public StructuredAssetInspectorViewModel(IAssetService assets, Action onTransactionChanged, Func<Task>? onSaveAndHotReload = null)
     {
         _assets = assets ?? throw new ArgumentNullException(nameof(assets));
         _onTransactionChanged = onTransactionChanged ?? throw new ArgumentNullException(nameof(onTransactionChanged));
@@ -49,6 +49,9 @@ public sealed class StructuredAssetInspectorViewModel : ViewModelBase
         RefreshAssetsCommand = new RelayCommand(RefreshAssets);
         ValidateAssetCommand = new RelayCommand(ValidateSelectedAsset);
         ApplyStructuredEditCommand = new RelayCommand(ApplyStructuredEdit);
+        SaveAndHotReloadCommand = new AsyncRelayCommand(
+            () => onSaveAndHotReload is not null ? onSaveAndHotReload() : Task.Run(ApplyStructuredEdit),
+            onError: ex => StatusMessage = $"Save & Hot Reload error: {ex.Message}");
 
         RefreshAssets();
     }
@@ -114,6 +117,7 @@ public sealed class StructuredAssetInspectorViewModel : ViewModelBase
     public ICommand RefreshAssetsCommand { get; }
     public ICommand ValidateAssetCommand { get; }
     public ICommand ApplyStructuredEditCommand { get; }
+    public ICommand SaveAndHotReloadCommand { get; }
 
     public void RefreshAssets()
     {

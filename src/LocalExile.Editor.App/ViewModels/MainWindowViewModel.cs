@@ -146,8 +146,8 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
         _clientUrlText = clientEp?.BaseUri.ToString() ?? string.Empty;
         _serverUrlText = serverEp?.BaseUri.ToString() ?? string.Empty;
 
-        DataTableEditor = new DataTableEditorViewModel(_assets, RefreshTransactionState);
-        GraphEditor = new GraphViewModel(_assets, RefreshTransactionState, JumpToPassiveSkillsFromGraph);
+        DataTableEditor = new DataTableEditorViewModel(_assets, RefreshTransactionState, () => SaveAndHotReloadActiveViewAsync());
+        GraphEditor = new GraphViewModel(_assets, RefreshTransactionState, JumpToPassiveSkillsFromGraph, () => SaveAndHotReloadActiveViewAsync());
         GraphEditor.PropertyChanged += (_, args) =>
         {
             if (args.PropertyName == nameof(GraphViewModel.ActiveExtensionFilter))
@@ -157,7 +157,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
                 OnPropertyChanged(nameof(ActiveSectionTitle));
             }
         };
-        StructuredInspector = new StructuredAssetInspectorViewModel(_assets, RefreshTransactionState);
+        StructuredInspector = new StructuredAssetInspectorViewModel(_assets, RefreshTransactionState, () => SaveAndHotReloadActiveViewAsync());
         LiveBridge = new LiveBridgeViewModel(_liveOptions, allowWrites: _assets.Workspace.AllowWrites);
 
         OpenPassiveTreesCommand = new RelayCommand(OpenPassiveTrees);
@@ -231,6 +231,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
         UndoCommand = new RelayCommand(ExecuteUndo);
         RedoCommand = new RelayCommand(ExecuteRedo);
         CommitStagedCommand = new RelayCommand(ExecuteCommitStaged);
+        SaveAndHotReloadActiveViewCommand = new AsyncRelayCommand(() => SaveAndHotReloadActiveViewAsync(), onError: ex => StatusMessage = $"Save & Hot Reload error: {ex.Message}");
         DiscardStagedCommand = new RelayCommand(ExecuteDiscardStaged);
         RefreshExternalToolsCommand = new RelayCommand(RefreshExternalTools);
         RefreshLiveStatusCommand = new AsyncRelayCommand(() => RefreshLiveStatusAsync());
@@ -251,11 +252,16 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
         _activeTab = explorerTab;
     }
 
-    public static MainWindowViewModel CreateDefault(string workspaceRoot, string? bundlesRoot = null, bool allowWrites = false)
+    public static MainWindowViewModel CreateDefault(
+        string workspaceRoot,
+        string? bundlesRoot = null,
+        bool allowWrites = false,
+        LiveMcpOptions? liveOptions = null)
     {
         var workspace = new EditorWorkspace(workspaceRoot, bundlesRoot, allowWrites);
         var assets = new AssetService(workspace);
-        return new MainWindowViewModel(assets, new LiveMcpOptions(SearchDirectory: workspaceRoot), ownsAssetService: true);
+        LiveMcpOptions resolvedLive = liveOptions ?? new LiveMcpOptions(SearchDirectory: workspaceRoot, AllowWrites: allowWrites);
+        return new MainWindowViewModel(assets, resolvedLive, ownsAssetService: true);
     }
 
     public string WorkspaceRoot => _assets.Workspace.WorkspaceRoot;
@@ -826,6 +832,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
     public ICommand UndoCommand { get; }
     public ICommand RedoCommand { get; }
     public ICommand CommitStagedCommand { get; }
+    public ICommand SaveAndHotReloadActiveViewCommand { get; }
     public ICommand DiscardStagedCommand { get; }
     public ICommand RefreshExternalToolsCommand { get; }
     public ICommand RefreshLiveStatusCommand { get; }
@@ -1560,6 +1567,177 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
                 }
                 break;
         }
+    }
+
+    public async Task SaveAndHotReloadActiveViewAsync(CancellationToken ct = default)
+    {
+        if (!_assets.Workspace.AllowWrites)
+        {
+            StatusMessage = $"Write blocked ({EditorErrorCodes.ReadOnlyMode}): launch with --allow-writes to save and hot-reload.";
+            return;
+        }
+
+        // 1. Database / SQLite Tables path -> E-CORE-01 live SQL apply + world.db reload
+        if (ActiveSection == EditorWorkspaceSection.DataSqlite)
+        {
+            string? dbPath = DataTableEditor.SelectedDatabase;
+            string sql = DataTableEditor.StagedSqlText?.Trim() ?? string.Empty;
+
+            if (!string.IsNullOrWhiteSpace(dbPath) && !string.IsNullOrWhiteSpace(sql))
+            {
+                DataTableEditor.ExecuteStageSql(dryRun: false);
+                if (DataTableEditor.StatusMessage.StartsWith("Stage SQL failed", StringComparison.OrdinalIgnoreCase)
+                    || DataTableEditor.StatusMessage.StartsWith("SQL error", StringComparison.OrdinalIgnoreCase))
+                {
+                    StatusMessage = DataTableEditor.StatusMessage;
+                    return;
+                }
+
+                HotReloadOutcome dbOutcome = await LiveBridge.ApplySqlAndHotReloadCoreAsync(dbPath, sql, ct).ConfigureAwait(false);
+                StatusMessage = dbOutcome.Message;
+                return;
+            }
+
+            if (StagedCount > 0)
+            {
+                ExecuteCommitStaged();
+            }
+
+            HotReloadOutcome reloadOutcome = await LiveBridge.TriggerCoreReloadAsync("/world/reload", "world.db", ct).ConfigureAwait(false);
+            StatusMessage = reloadOutcome.Message;
+            return;
+        }
+
+        // 2. Asset / Graph / Document / Structured / ShaderEnv path -> save to workspace/overlay + E-LECE-01 hot-reload
+        var pathsToReload = new List<string>();
+        void TrackPath(string? p)
+        {
+            if (string.IsNullOrWhiteSpace(p))
+            {
+                return;
+            }
+
+            string norm = p.Trim().Replace('\\', '/');
+            if (!pathsToReload.Contains(norm, StringComparer.OrdinalIgnoreCase))
+            {
+                pathsToReload.Add(norm);
+            }
+        }
+
+        switch (ActiveSection)
+        {
+            case EditorWorkspaceSection.GraphsLayouts:
+                GraphEditor.SaveToWorkspace();
+                if (GraphEditor.SelectedGraphAsset is not null)
+                {
+                    TrackPath(GraphEditor.SelectedGraphAsset.VirtualPath);
+                }
+                break;
+
+            case EditorWorkspaceSection.AssetsVfs:
+                if (CanStageTextEdit && SelectedAsset is not null)
+                {
+                    StageSelectedAssetEdit();
+                    TrackPath(SelectedAsset.VirtualPath);
+                }
+                else if (SelectedAsset is not null && StagedCount == 0)
+                {
+                    TrackPath(SelectedAsset.VirtualPath);
+                }
+                break;
+
+            case EditorWorkspaceSection.AssetDocument:
+                if (CanStageDocumentTextEdit && !string.IsNullOrWhiteSpace(DocumentVirtualPath))
+                {
+                    StageDocumentEdit();
+                    TrackPath(DocumentVirtualPath);
+                }
+                else if (!string.IsNullOrWhiteSpace(DocumentVirtualPath) && StagedCount == 0)
+                {
+                    TrackPath(DocumentVirtualPath);
+                }
+                break;
+
+            case EditorWorkspaceSection.ObjectsGeal:
+                if (!string.IsNullOrWhiteSpace(StructuredInspector.EditKeyInput))
+                {
+                    StructuredInspector.ApplyStructuredEdit();
+                }
+
+                if (StructuredInspector.SelectedAsset is not null)
+                {
+                    TrackPath(StructuredInspector.SelectedAsset.VirtualPath);
+                }
+                break;
+
+            case EditorWorkspaceSection.ShaderEnv:
+                if (!string.IsNullOrWhiteSpace(EnvPatchJsonPath) && SelectedShaderEnvAsset is not null)
+                {
+                    PatchSelectedEnv();
+                }
+
+                if (SelectedShaderEnvAsset is not null)
+                {
+                    TrackPath(SelectedShaderEnvAsset.VirtualPath);
+                }
+                break;
+        }
+
+        if (StagedCount > 0)
+        {
+            try
+            {
+                WorkspaceCommitResult commit = _assets.TransactionLog.CommitAll();
+                RefreshTransactionState();
+                foreach (string committedPath in commit.CommittedPaths)
+                {
+                    TrackPath(committedPath);
+                }
+            }
+            catch (Exception ex)
+            {
+                StatusMessage = $"Commit error: {ex.Message}";
+                return;
+            }
+        }
+
+        if (pathsToReload.Count == 0)
+        {
+            StatusMessage = "Nothing selected or staged to save and hot-reload.";
+            return;
+        }
+
+        int reloadedCount = 0;
+        int caveatCount = 0;
+        string lastMessage = string.Empty;
+
+        foreach (string vp in pathsToReload)
+        {
+            if (!_assets.Workspace.TryReadBytes(vp, out byte[] bytes, out _))
+            {
+                lastMessage = $"Could not read '{vp}' from workspace for hot-reload.";
+                continue;
+            }
+
+            HotReloadOutcome outcome = await LiveBridge.PushAndHotReloadAssetAsync(vp, bytes, ct).ConfigureAwait(false);
+            lastMessage = outcome.Message;
+            if (outcome.Ok)
+            {
+                reloadedCount++;
+                if (outcome.RequiresRestartOrZoneReload)
+                {
+                    caveatCount++;
+                }
+            }
+        }
+
+        StatusMessage = pathsToReload.Count == 1
+            ? lastMessage
+            : reloadedCount == pathsToReload.Count
+                ? caveatCount > 0
+                    ? $"Saved & pushed {reloadedCount} file(s) to LECE ({caveatCount} require zone reload or client restart)."
+                    : $"Saved & hot-reloaded {reloadedCount} file(s) live via LECE."
+                : lastMessage;
     }
 
     public void ExecuteCommitStaged()

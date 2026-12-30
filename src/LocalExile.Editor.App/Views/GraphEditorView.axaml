@@ -41,7 +41,8 @@
 
       <!-- Validate & Save -->
       <Button Content="Validate PSG" IsVisible="{Binding IsPsgLoaded}" Command="{Binding ValidateGraphCommand}" Margin="0,0,4,4" />
-      <Button Content="Save to Workspace" Command="{Binding SaveToWorkspaceCommand}" Margin="0,0,10,4" />
+      <Button Content="Save to Workspace" Command="{Binding SaveToWorkspaceCommand}" Margin="0,0,4,4" />
+      <Button Content="Save &amp; Hot Reload" Command="{Binding SaveAndHotReloadCommand}" ToolTip.Tip="Save graph to workspace overlay and push LECE hot-reload (Ctrl+Shift+S)" Margin="0,0,10,4" />
 
       <!-- Node / Edge Edit Controls -->
       <TextBox Width="90" PlaceholderText="Node ID/Tag" Text="{Binding NewNodeIdInput}" Margin="0,0,4,4" />

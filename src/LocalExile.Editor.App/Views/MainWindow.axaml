@@ -51,6 +51,7 @@
           <Button Content="Undo" Command="{Binding UndoCommand}" />
           <Button Content="Redo" Command="{Binding RedoCommand}" />
           <Button Content="Commit Staged" Command="{Binding CommitStagedCommand}" />
+          <Button Content="Save &amp; Hot Reload" Command="{Binding SaveAndHotReloadActiveViewCommand}" ToolTip.Tip="Save active edits and push live hot-reload (Ctrl+Shift+S)" />
           <Button Content="Discard Staged" Command="{Binding DiscardStagedCommand}" />
           <Button Content="Refresh Diff" Command="{Binding RefreshDiffCommand}" />
         </StackPanel>
@@ -202,6 +203,11 @@
                   IsVisible="{Binding CanStageTextEdit}"
                   Command="{Binding StageAssetEditCommand}"
                   Margin="0,0,8,4" />
+          <Button Content="Save &amp; Hot Reload"
+                  IsVisible="{Binding CanStageTextEdit}"
+                  Command="{Binding SaveAndHotReloadActiveViewCommand}"
+                  ToolTip.Tip="Save to workspace overlay and trigger LECE hot-reload (Ctrl+Shift+S)"
+                  Margin="0,0,8,4" />
           <Button Content="Open in Graph Editor"
                   IsVisible="{Binding CanOpenInGraphEditor}"
                   Command="{Binding OpenSelectedInGraphEditorCommand}"
@@ -298,6 +304,10 @@
               <Button Content="Save to Workspace"
                       IsVisible="{Binding CanStageDocumentTextEdit}"
                       Command="{Binding StageDocumentEditCommand}" />
+              <Button Content="Save &amp; Hot Reload"
+                      IsVisible="{Binding CanStageDocumentTextEdit}"
+                      Command="{Binding SaveAndHotReloadActiveViewCommand}"
+                      ToolTip.Tip="Save to workspace overlay and trigger LECE hot-reload (Ctrl+Shift+S)" />
             </StackPanel>
           </Grid>
         </Border>
@@ -373,6 +383,7 @@
           <TextBox Width="200" PlaceholderText="Env JSON path (e.g. fog.density)" Text="{Binding EnvPatchJsonPath}" />
           <TextBox Width="140" PlaceholderText="Value" Text="{Binding EnvPatchValue}" />
           <Button Content="Patch .env" Command="{Binding PatchSelectedEnvCommand}" />
+          <Button Content="Save &amp; Hot Reload" Command="{Binding SaveAndHotReloadActiveViewCommand}" ToolTip.Tip="Patch, commit, and hot-reload via LECE (Ctrl+Shift+S)" />
         </StackPanel>
 
         <Border Grid.Row="2" Grid.Column="0" Background="#1B1F26" BorderBrush="#2D333D" BorderThickness="1" CornerRadius="4">
@@ -397,6 +408,7 @@
           <Button Content="Undo" Command="{Binding UndoCommand}" />
           <Button Content="Redo" Command="{Binding RedoCommand}" />
           <Button Content="Commit Staged" Command="{Binding CommitStagedCommand}" />
+          <Button Content="Save &amp; Hot Reload" Command="{Binding SaveAndHotReloadActiveViewCommand}" ToolTip.Tip="Save active edits and push live hot-reload (Ctrl+Shift+S)" />
           <Button Content="Discard Staged" Command="{Binding DiscardStagedCommand}" />
           <Button Content="Refresh Diff" Command="{Binding RefreshDiffCommand}" />
         </StackPanel>

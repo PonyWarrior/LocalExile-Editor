@@ -216,11 +216,16 @@ public sealed class GraphViewModel : ViewModelBase
     public GraphViewModel(
         IAssetService assets,
         Action onTransactionChanged,
-        Action<GraphNodeViewModel>? onJumpToPassiveSkills = null)
+        Action<GraphNodeViewModel>? onJumpToPassiveSkills = null,
+        Func<Task>? onSaveAndHotReload = null)
     {
         _assets = assets ?? throw new ArgumentNullException(nameof(assets));
         _onTransactionChanged = onTransactionChanged ?? throw new ArgumentNullException(nameof(onTransactionChanged));
         _onJumpToPassiveSkills = onJumpToPassiveSkills;
+
+        SaveAndHotReloadCommand = new AsyncRelayCommand(
+            () => onSaveAndHotReload is not null ? onSaveAndHotReload() : Task.Run(SaveToWorkspace),
+            onError: ex => StatusMessage = $"Save & Hot Reload error: {ex.Message}");
 
         RefreshAssetsCommand = new RelayCommand(RefreshGraphAssets);
         SelectExtensionFilterCommand = new RelayCommand(p =>
@@ -412,6 +417,7 @@ public sealed class GraphViewModel : ViewModelBase
     public ICommand SearchNodesCommand { get; }
     public ICommand ValidateGraphCommand { get; }
     public ICommand SaveToWorkspaceCommand { get; }
+    public ICommand SaveAndHotReloadCommand { get; }
     public ICommand JumpToPassiveSkillsCommand { get; }
     public ICommand AddNodeCommand { get; }
     public ICommand RemoveSelectedNodeCommand { get; }

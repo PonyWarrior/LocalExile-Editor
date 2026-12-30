@@ -706,7 +706,7 @@ public sealed class Phase4ViewModelsAndE2ETests : IDisposable
             Assert.Equal("shader_error", sseFrames[0].EventType);
             Assert.Equal("reload_done", sseFrames[1].EventType);
 
-            // 3. PUT /overlay/memory-file via le-live-mcp
+            // 3. POST /overlay/memory-file via le-live-mcp
             JsonObject putResp = await CallLiveMcpToolAsync(liveMcp, "live_client_memory_file_put", new JsonObject
             {
                 ["virtualPath"] = "Art/Materials/e2e.mat",
@@ -714,7 +714,7 @@ public sealed class Phase4ViewModelsAndE2ETests : IDisposable
                 ["invalidate"] = true,
             });
             Assert.True(putResp["ok"]!.GetValue<bool>());
-            Assert.Contains(leceServer.Requests, r => r.Method == "PUT" && r.RawPath == "/overlay/memory-file");
+            Assert.Contains(leceServer.Requests, r => r.Method == "POST" && r.RawPath == "/overlay/memory-file");
             Assert.True(leceServer.MemoryFiles.ContainsKey("Art/Materials/e2e.mat"));
 
             // 4. POST /overlay/hot-reload for scope: "paths"
@@ -1273,9 +1273,9 @@ public sealed class Phase4ViewModelsAndE2ETests : IDisposable
         }, expectError: true);
         Assert.Equal(EditorErrorCodes.InvalidArgument, bothErr["errorCode"]!.GetValue<string>());
 
-        // LiveMcpToolCatalog advertises PUT /overlay/memory-file
+        // LiveMcpToolCatalog advertises POST /overlay/memory-file
         LiveMcpToolDefinition putTool = LiveMcpToolCatalog.All.Single(t => t.Name == "live_client_memory_file_put");
-        Assert.Contains("PUT /overlay/memory-file", putTool.Description);
+        Assert.Contains("POST /overlay/memory-file", putTool.Description);
     }
 
     private sealed class CustomLoopbackHttpServer : IDisposable
@@ -1401,6 +1401,175 @@ public sealed class Phase4ViewModelsAndE2ETests : IDisposable
         Assert.Equal(expectError, result["isError"]!.GetValue<bool>());
         return JsonNode.Parse(result["content"]![0]!["text"]!.GetValue<string>())!.AsObject();
     }
+
+    [Fact]
+    public async Task SaveAndHotReload_PushesLeceAssetAndCoreWorldDbAndReportsHonestCaveats()
+    {
+        var recordedRequests = new System.Collections.Concurrent.ConcurrentQueue<(string Method, string Path, string Body)>();
+
+        using var leceServer = StartLoopbackMockServer(recordedRequests, (method, path) => path switch
+        {
+            "/health" => """{"ok":true,"version":"1.9.0","capabilities":["overlay/memory-file","overlay/hot-reload","events/stream"]}""",
+            "/overlay/memory-file" => """{"ok":true,"invalidated":true}""",
+            "/overlay/hot-reload" => """{"ok":true,"reloaded":1}""",
+            _ => """{"ok":true}""",
+        });
+
+        using var coreServer = StartLoopbackMockServer(recordedRequests, (method, path) => path switch
+        {
+            "/health" => """{"ok":true,"version":"1.0.0","mutationsEnabled":true,"capabilities":["health","world.reload","world-db.stage-sql","mods.reload"]}""",
+            "/world-db/stage-sql" => """{"ok":true,"dryRun":false,"reloaded":true}""",
+            "/world/reload" => """{"ok":true}""",
+            _ => """{"ok":true}""",
+        });
+
+        var liveOpts = new LiveMcpOptions(
+            ClientUrl: leceServer.BaseUrl,
+            ClientToken: "test-lece-token",
+            ServerUrl: coreServer.BaseUrl,
+            ServerToken: "test-core-token",
+            SearchDirectory: _workspaceDir,
+            AllowWrites: true);
+
+        using var vm = MainWindowViewModel.CreateDefault(_workspaceDir, allowWrites: true, liveOptions: liveOpts);
+        Assert.True(vm.LiveBridge.HasConfiguredEndpoints);
+
+        await vm.LiveBridge.ConnectAsync();
+        Assert.True(vm.LiveBridge.IsClientConnected);
+        Assert.True(vm.LiveBridge.IsServerConnected);
+        Assert.Contains("overlay/hot-reload", vm.LiveBridge.ClientCapabilitiesText, StringComparison.Ordinal);
+        Assert.Contains("world-db.stage-sql", vm.LiveBridge.ServerCapabilitiesText, StringComparison.Ordinal);
+
+        // 1. Asset Document edit (.mat) -> saves + PUT /overlay/memory-file + POST /overlay/hot-reload
+        vm.OpenAssetTab("sample.mat");
+        vm.DocumentText = "{\n  \"version\": 2\n}\n";
+        await vm.SaveAndHotReloadActiveViewAsync();
+        Assert.Contains("hot-reloaded", vm.StatusMessage, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains(recordedRequests, r => r.Method == "POST" && r.Path == "/overlay/memory-file" && r.Body.Contains("sample.mat", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(recordedRequests, r => r.Method == "POST" && r.Path == "/overlay/hot-reload" && r.Body.Contains("sample.mat", StringComparison.OrdinalIgnoreCase));
+
+        // 2. Honest reload caveats for startup/zone-cached formats
+        (bool datCaveat, string datMsg) = LiveBridgeViewModel.ClassifyClientAssetReloadCaveat("Data/PassiveSkills.datc64");
+        Assert.True(datCaveat);
+        Assert.Contains("client restart", datMsg, StringComparison.OrdinalIgnoreCase);
+
+        (bool dgrCaveat, string dgrMsg) = LiveBridgeViewModel.ClassifyClientAssetReloadCaveat("Metadata/Terrain/test.dgr");
+        Assert.True(dgrCaveat);
+        Assert.Contains("zone", dgrMsg, StringComparison.OrdinalIgnoreCase);
+
+        (bool psgCaveat, string psgMsg) = LiveBridgeViewModel.ClassifyClientAssetReloadCaveat("Metadata/PassiveSkillGraph.psg");
+        Assert.True(psgCaveat);
+        Assert.Contains("tree", psgMsg, StringComparison.OrdinalIgnoreCase);
+
+        // 3. Data / SQLite Tables (world.db) -> applies locally + POST /world-db/stage-sql with reload=true
+        vm.ActiveSection = EditorWorkspaceSection.DataSqlite;
+        vm.DataTableEditor.SelectedDatabase = vm.DataTableEditor.Databases.First(d => d.EndsWith("world.db", StringComparison.OrdinalIgnoreCase));
+        vm.DataTableEditor.StagedSqlText = "UPDATE items SET name = 'Mirror of Kalandra' WHERE id = 1;";
+        await vm.SaveAndHotReloadActiveViewAsync();
+        Assert.Contains("reloaded Core server live", vm.StatusMessage, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains(recordedRequests, r => r.Method == "POST" && r.Path == "/world-db/stage-sql" && r.Body.Contains("\"reload\":true", StringComparison.Ordinal));
+
+        // 4. Non-world.db (client.db) -> honest restart caveat, never fakes a live reload
+        HotReloadOutcome clientDbOutcome = await vm.LiveBridge.ApplySqlAndHotReloadCoreAsync("data/client.db", "UPDATE foo SET a = 1;");
+        Assert.True(clientDbOutcome.Ok);
+        Assert.False(clientDbOutcome.ReloadedLive);
+        Assert.True(clientDbOutcome.RequiresRestartOrZoneReload);
+        Assert.Contains("restart", clientDbOutcome.Message, StringComparison.OrdinalIgnoreCase);
+
+        // 5. Explicit Core /world/reload action
+        HotReloadOutcome worldReload = await vm.LiveBridge.TriggerCoreReloadAsync("/world/reload", "world.db");
+        Assert.True(worldReload.Ok);
+        Assert.True(worldReload.ReloadedLive);
+        Assert.Contains(recordedRequests, r => r.Method == "POST" && r.Path == "/world/reload");
+    }
+
+    private sealed class MockLoopbackHttpServer : IDisposable
+    {
+        private readonly System.Net.Sockets.TcpListener _listener;
+        private readonly CancellationTokenSource _cts = new();
+
+        public string BaseUrl { get; }
+
+        public MockLoopbackHttpServer(
+            System.Collections.Concurrent.ConcurrentQueue<(string Method, string Path, string Body)> log,
+            Func<string, string, string> responder)
+        {
+            _listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+            _listener.Start();
+            int port = ((System.Net.IPEndPoint)_listener.LocalEndpoint).Port;
+            BaseUrl = $"http://127.0.0.1:{port}";
+
+            _ = Task.Run(async () =>
+            {
+                while (!_cts.IsCancellationRequested)
+                {
+                    System.Net.Sockets.TcpClient client;
+                    try { client = await _listener.AcceptTcpClientAsync(_cts.Token); }
+                    catch { break; }
+
+                    _ = Task.Run(async () =>
+                    {
+                        using (client)
+                        using (var stream = client.GetStream())
+                        using (var reader = new StreamReader(stream, Encoding.UTF8, leaveOpen: true))
+                        {
+                            string? reqLine = await reader.ReadLineAsync();
+                            if (string.IsNullOrEmpty(reqLine)) return;
+                            string[] parts = reqLine.Split(' ');
+                            string method = parts.Length > 0 ? parts[0] : "GET";
+                            string path = parts.Length > 1 ? parts[1] : "/";
+                            int contentLength = 0;
+                            while (true)
+                            {
+                                string? header = await reader.ReadLineAsync();
+                                if (string.IsNullOrEmpty(header)) break;
+                                if (header.StartsWith("Content-Length:", StringComparison.OrdinalIgnoreCase)
+                                    && int.TryParse(header["Content-Length:".Length..].Trim(), out int len))
+                                {
+                                    contentLength = len;
+                                }
+                            }
+
+                            string body = string.Empty;
+                            if (contentLength > 0)
+                            {
+                                char[] buf = new char[contentLength];
+                                int read = 0;
+                                while (read < contentLength)
+                                {
+                                    int n = await reader.ReadAsync(buf, read, contentLength - read);
+                                    if (n <= 0) break;
+                                    read += n;
+                                }
+                                body = new string(buf, 0, read);
+                            }
+
+                            log.Enqueue((method, path, body));
+                            string json = responder(method, path);
+                            byte[] jsonBytes = Encoding.UTF8.GetBytes(json);
+                            string resp = $"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {jsonBytes.Length}\r\nConnection: close\r\n\r\n";
+                            byte[] headBytes = Encoding.ASCII.GetBytes(resp);
+                            await stream.WriteAsync(headBytes);
+                            await stream.WriteAsync(jsonBytes);
+                            await stream.FlushAsync();
+                        }
+                    });
+                }
+            });
+        }
+
+        public void Dispose()
+        {
+            _cts.Cancel();
+            _listener.Stop();
+            _cts.Dispose();
+        }
+    }
+
+    private static MockLoopbackHttpServer StartLoopbackMockServer(
+        System.Collections.Concurrent.ConcurrentQueue<(string Method, string Path, string Body)> log,
+        Func<string, string, string> responder)
+        => new(log, responder);
 
     private static void SeedWorkspace(string dir)
     {

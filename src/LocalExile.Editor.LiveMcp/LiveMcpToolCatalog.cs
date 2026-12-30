@@ -48,7 +48,7 @@ public static class LiveMcpToolCatalog
             "sql"),
 
         // --- Mutating (gated behind --allow-writes) ---
-        Tool("live_client_memory_file_put", "Push an in-memory overlay file to LECE PUT /overlay/memory-file (requires --allow-writes).", false, true,
+        Tool("live_client_memory_file_put", "Push an in-memory overlay file to LECE POST /overlay/memory-file (requires --allow-writes).", false, true,
             Props(("virtualPath", "string", "Virtual asset path (e.g. Art/Materials/foo.mat)."), ("contentBase64", "string", "Base64-encoded file bytes."), ("text", "string", "Optional UTF-8 text content (used if contentBase64 omitted)."), ("invalidate", "boolean", "Invalidate game file cache immediately (default true).")),
             "virtualPath"),
 

@@ -43,7 +43,7 @@ public sealed class DataTableEditorViewModel : ViewModelBase
     private string _editColumnValue = string.Empty;
     private string _statusMessage = "Ready";
 
-    public DataTableEditorViewModel(IAssetService assets, Action onTransactionChanged)
+    public DataTableEditorViewModel(IAssetService assets, Action onTransactionChanged, Func<Task>? onSaveAndHotReload = null)
     {
         _assets = assets ?? throw new ArgumentNullException(nameof(assets));
         _onTransactionChanged = onTransactionChanged ?? throw new ArgumentNullException(nameof(onTransactionChanged));
@@ -52,6 +52,9 @@ public sealed class DataTableEditorViewModel : ViewModelBase
         RunQueryCommand = new RelayCommand(ExecuteSqlQuery);
         StageSqlDryRunCommand = new RelayCommand(() => ExecuteStageSql(dryRun: true));
         StageSqlApplyCommand = new RelayCommand(() => ExecuteStageSql(dryRun: false));
+        ApplySqlAndHotReloadCommand = new AsyncRelayCommand(
+            () => onSaveAndHotReload is not null ? onSaveAndHotReload() : Task.Run(() => ExecuteStageSql(dryRun: false)),
+            onError: ex => StatusMessage = $"Hot-reload error: {ex.Message}");
         StageRowEditCommand = new RelayCommand(StageSelectedRowEdit);
 
         RefreshDatabases();
@@ -178,6 +181,7 @@ public sealed class DataTableEditorViewModel : ViewModelBase
     public ICommand RunQueryCommand { get; }
     public ICommand StageSqlDryRunCommand { get; }
     public ICommand StageSqlApplyCommand { get; }
+    public ICommand ApplySqlAndHotReloadCommand { get; }
     public ICommand StageRowEditCommand { get; }
 
     public void RefreshDatabases()

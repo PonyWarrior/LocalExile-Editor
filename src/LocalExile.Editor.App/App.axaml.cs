@@ -6,6 +6,7 @@ using Avalonia.Media.Imaging;
 using Avalonia.Threading;
 using LocalExile.Editor.App.ViewModels;
 using LocalExile.Editor.App.Views;
+using LocalExile.Editor.LiveMcp;
 
 namespace LocalExile.Editor.App;
 
@@ -21,7 +22,15 @@ public sealed partial class App : Application
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
             string workspaceRoot = Program.StartupWorkspace ?? Directory.GetCurrentDirectory();
-            var vm = MainWindowViewModel.CreateDefault(workspaceRoot, Program.StartupBundles, Program.StartupAllowWrites);
+            var liveOptions = new LiveMcpOptions(
+                ClientUrl: Program.StartupLeceUrl,
+                ClientTokenFile: Program.StartupLeceTokenFile,
+                ServerUrl: Program.StartupLiveUrl,
+                ServerTokenFile: Program.StartupLiveTokenFile,
+                SearchDirectory: workspaceRoot,
+                AllowWrites: Program.StartupAllowWrites);
+
+            var vm = MainWindowViewModel.CreateDefault(workspaceRoot, Program.StartupBundles, Program.StartupAllowWrites, liveOptions);
             var win = new MainWindow { DataContext = vm };
 
             if (Program.StartupNoActivate)
@@ -30,6 +39,21 @@ public sealed partial class App : Application
                 win.ShowActivated = false;
                 win.WindowStartupLocation = WindowStartupLocation.Manual;
                 win.Position = new PixelPoint(-32000, -32000);
+            }
+
+            if (string.IsNullOrWhiteSpace(Program.StartupCaptureTabsDir) && vm.LiveBridge.HasConfiguredEndpoints)
+            {
+                win.Opened += async (_, _) =>
+                {
+                    try
+                    {
+                        await vm.LiveBridge.ConnectAsync();
+                    }
+                    catch
+                    {
+                        // LiveBridge.ConnectAsync already surfaces errors in StatusMessage/LiveDetailsText.
+                    }
+                };
             }
 
             if (!string.IsNullOrWhiteSpace(Program.StartupCaptureTabsDir))

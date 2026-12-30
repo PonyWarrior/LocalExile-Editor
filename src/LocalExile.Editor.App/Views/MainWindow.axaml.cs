@@ -28,6 +28,13 @@ public sealed partial class MainWindow : Window
             return;
         }
 
+        if (ctrl && shift && e.Key == Key.S)
+        {
+            vm.SaveAndHotReloadActiveViewCommand.Execute(null);
+            e.Handled = true;
+            return;
+        }
+
         if (ctrl && !shift && e.Key == Key.S)
         {
             vm.SaveActiveView();
