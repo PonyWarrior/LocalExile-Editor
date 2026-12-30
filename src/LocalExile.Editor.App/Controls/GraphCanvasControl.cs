@@ -4,7 +4,10 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Media;
+using Avalonia.Media.Imaging;
+using Avalonia.Threading;
 using LocalExile.Editor.App.ViewModels;
+using LocalExile.Editor.Core.Services;
 
 namespace LocalExile.Editor.App.Controls;
 
@@ -108,7 +111,54 @@ public sealed class GraphCanvasControl : Control
     private static readonly IBrush MiniMapSelectedDotBrush = new SolidColorBrush(Color.Parse("#F2CC60"));
     private static readonly IBrush MiniMapDefaultDotBrush = new SolidColorBrush(Color.Parse("#64748B"));
 
+    // In-Game Preview palettes & PoE virtual asset paths
+    private static readonly IBrush InGameBackdropBrush = new SolidColorBrush(Color.Parse("#090B10"));
+    private static readonly IBrush InGameMedallionBgBrush = new SolidColorBrush(Color.Parse("#141210"));
+    private static readonly IBrush InGameEdgeOuterBrush = new SolidColorBrush(Color.Parse("#221B13"));
+    private static readonly IBrush InGameEdgeBronzeBrush = new SolidColorBrush(Color.Parse("#6E5D46"));
+    private static readonly IBrush InGameAllocatedGoldBrush = new SolidColorBrush(Color.Parse("#E6B84C"));
+    private static readonly IBrush InGameAllocatedGlowBrush = new SolidColorBrush(Color.Parse("#55E6B84C"));
+    private static readonly IBrush InGameHoverGoldBrush = new SolidColorBrush(Color.Parse("#F7DF8B"));
+    private static readonly IBrush InGameHoverGlowBrush = new SolidColorBrush(Color.Parse("#44F7DF8B"));
+    private static readonly IPen InGameSelectedHaloOuterPen = new Pen(new SolidColorBrush(Color.Parse("#55E6B84C")), 7.0);
+    private static readonly IPen InGameSelectedHaloPen = new Pen(new SolidColorBrush(Color.Parse("#E6B84C")), 2.6);
+    private static readonly IPen InGameFrameBronzePen = new Pen(new SolidColorBrush(Color.Parse("#8C7352")), 2.0);
+    private static readonly IPen InGameFrameGoldPen = new Pen(new SolidColorBrush(Color.Parse("#C9A255")), 2.4);
+    private static readonly IPen InGameFrameKeystonePen = new Pen(new SolidColorBrush(Color.Parse("#DFB864")), 3.0);
+    private static readonly IPen InGameFrameJewelPen = new Pen(new SolidColorBrush(Color.Parse("#5EB5C4")), 2.4);
+    private static readonly IPen InGameFrameMasteryPen = new Pen(new SolidColorBrush(Color.Parse("#A78BFA")), 2.2);
+    private static readonly IPen InGameFrameRootPen = new Pen(new SolidColorBrush(Color.Parse("#74C69D")), 2.8);
+    private static readonly IPen AlignmentGuideRingPen = new Pen(new SolidColorBrush(Color.Parse("#4438BDF8")), 1.1, DashStyle.Dash);
+    private static readonly IPen AlignmentGuideCrossPen = new Pen(new SolidColorBrush(Color.Parse("#66F2CC60")), 1.2);
+    private static readonly IBrush TooltipBgBrush = new SolidColorBrush(Color.Parse("#EE0D1016"));
+    private static readonly IPen TooltipBorderPen = new Pen(new SolidColorBrush(Color.Parse("#B59352")), 1.2);
+    private static readonly IBrush TooltipHeaderBrush = new SolidColorBrush(Color.Parse("#F3D283"));
+    private static readonly IBrush TooltipMetaBrush = new SolidColorBrush(Color.Parse("#9AA5B4"));
+
+    private const string PassiveBgPath = "Art/Textures/Interface/2D/2DArt/UIImages/InGame/PassiveSkillScreen/Background2.dds";
+    private const string PassiveBgFallbackPath = "Art/Textures/Interface/2D/2DArt/UIImages/InGame/PassiveSkillScreen/Background1.dds";
+    private const string AtlasBgPath = "Art/Textures/Interface/2D/2DArt/UIImages/InGame/AtlasPassiveSkillTree/AtlasPassiveBackground.dds";
+
+    private const string PassiveGroupSmallSprite = "Art/2DArt/UIImages/InGame/PassiveSkillScreenGroupBackgroundSmall";
+    private const string PassiveGroupMediumSprite = "Art/2DArt/UIImages/InGame/PassiveSkillScreenGroupBackgroundMedium";
+    private const string PassiveGroupLargeHalfSprite = "Art/2DArt/UIImages/InGame/PassiveSkillScreenGroupBackgroundLargeHalf";
+
+    private const string AtlasGroupSmallSprite = "Art/2DArt/UIImages/InGame/AtlasPassiveSkillTree/AtlasPassiveGroupBackgroundSmall";
+    private const string AtlasGroupMediumSprite = "Art/2DArt/UIImages/InGame/AtlasPassiveSkillTree/AtlasPassiveGroupBackgroundMedium";
+    private const string AtlasGroupLargeHalfSprite = "Art/2DArt/UIImages/InGame/AtlasPassiveSkillTree/AtlasPassiveGroupBackgroundLargeHalf";
+
+    private const string PassiveFrameSmallNormal = "Art/2DArt/UIImages/InGame/PassiveSkillScreenPassiveFrameNormal";
+    private const string PassiveFrameSmallAllocated = "Art/2DArt/UIImages/InGame/PassiveSkillScreenPassiveFrameAllocated";
+    private const string PassiveFrameNotableNormal = "Art/2DArt/UIImages/InGame/PassiveSkillScreenNotableFrameNormal";
+    private const string PassiveFrameNotableAllocated = "Art/2DArt/UIImages/InGame/PassiveSkillScreenNotableFrameAllocated";
+    private const string PassiveFrameKeystoneNormal = "Art/2DArt/UIImages/InGame/PassiveSkillScreenKeystoneFrameNormal";
+    private const string PassiveFrameKeystoneAllocated = "Art/2DArt/UIImages/InGame/PassiveSkillScreenKeystoneFrameAllocated";
+    private const string PassiveFrameJewelNormal = "Art/2DArt/UIImages/InGame/PassiveSkillScreenJewelFrameNormal";
+    private const string PassiveFrameJewelAllocated = "Art/2DArt/UIImages/InGame/PassiveSkillScreenJewelFrameAllocated";
+
     private GraphViewModel? _vm;
+    private GameTextureCache? _textureCache;
+    private int _textureInvalidateScheduled;
     private bool _isPanning;
     private bool _panStartedWithLeftButton;
     private bool _panStartedWithRightButton;
@@ -167,11 +217,17 @@ public sealed class GraphCanvasControl : Control
             _vm.VisualChanged -= OnVmVisualChanged;
         }
 
+        DisposeTextureCache();
+
         _vm = vm;
         if (_vm is not null)
         {
             _vm.PropertyChanged += OnVmPropertyChanged;
             _vm.VisualChanged += OnVmVisualChanged;
+            _textureCache = new GameTextureCache(
+                _vm.TryReadAssetBytes,
+                ScheduleTextureInvalidate,
+                GameTextureCache.DefaultMaxEntries);
             if (Bounds.Width > 32 && Bounds.Height > 32)
             {
                 _vm.UpdateViewportSize(Bounds.Width, Bounds.Height);
@@ -179,6 +235,32 @@ public sealed class GraphCanvasControl : Control
         }
 
         InvalidateVisual();
+    }
+
+    protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        base.OnDetachedFromVisualTree(e);
+        DisposeTextureCache();
+    }
+
+    private void DisposeTextureCache()
+    {
+        GameTextureCache? cache = Interlocked.Exchange(ref _textureCache, null);
+        cache?.Dispose();
+    }
+
+    private void ScheduleTextureInvalidate()
+    {
+        if (Interlocked.Exchange(ref _textureInvalidateScheduled, 1) != 0)
+        {
+            return;
+        }
+
+        Dispatcher.UIThread.Post(() =>
+        {
+            Interlocked.Exchange(ref _textureInvalidateScheduled, 0);
+            InvalidateVisual();
+        }, DispatcherPriority.Render);
     }
 
     private void OnVmPropertyChanged(object? sender, PropertyChangedEventArgs e)
@@ -189,6 +271,9 @@ public sealed class GraphCanvasControl : Control
             or nameof(GraphViewModel.SelectedNode)
             or nameof(GraphViewModel.SelectedEdge)
             or nameof(GraphViewModel.IsMiniMapVisible)
+            or nameof(GraphViewModel.IsInGamePreview)
+            or nameof(GraphViewModel.IsInGamePreviewActive)
+            or nameof(GraphViewModel.ShowAlignmentGuides)
             or nameof(GraphViewModel.LoadedFormat))
         {
             InvalidateVisual();
@@ -220,19 +305,33 @@ public sealed class GraphCanvasControl : Control
             return;
         }
 
-        context.FillRectangle(CanvasBackgroundBrush, new Rect(0, 0, w, h));
-
         GraphViewModel? vm = _vm;
         if (vm is null)
         {
+            context.FillRectangle(CanvasBackgroundBrush, new Rect(0, 0, w, h));
             return;
         }
 
         double zoom = vm.Zoom;
         double panX = vm.PanX;
         double panY = vm.PanY;
+        bool isPsg = string.Equals(vm.LoadedFormat, "psg", StringComparison.OrdinalIgnoreCase);
+        bool inGamePreview = isPsg && vm.IsInGamePreviewActive;
 
-        DrawAdaptiveGrid(context, w, h, panX, panY, zoom);
+        if (inGamePreview)
+        {
+            _textureCache ??= new GameTextureCache(
+                vm.TryReadAssetBytes,
+                ScheduleTextureInvalidate,
+                GameTextureCache.DefaultMaxEntries);
+            _textureCache.DrainCompleted();
+            DrawInGameBackdrop(context, vm, w, h, panX, panY, zoom);
+        }
+        else
+        {
+            context.FillRectangle(CanvasBackgroundBrush, new Rect(0, 0, w, h));
+            DrawAdaptiveGrid(context, w, h, panX, panY, zoom);
+        }
 
         _hasMiniMapTransform = false;
         if (vm.Nodes.Count == 0)
@@ -240,10 +339,13 @@ public sealed class GraphCanvasControl : Control
             return;
         }
 
-        bool isPsg = string.Equals(vm.LoadedFormat, "psg", StringComparison.OrdinalIgnoreCase);
         bool isSpatial = string.Equals(vm.LoadedFormat, "dgr", StringComparison.OrdinalIgnoreCase)
             || string.Equals(vm.LoadedFormat, "tgr", StringComparison.OrdinalIgnoreCase);
-        if (isPsg)
+        if (inGamePreview)
+        {
+            RenderPsgInGamePreview(context, vm, w, h, panX, panY, zoom);
+        }
+        else if (isPsg)
         {
             RenderPsgGraph(context, vm, w, h, panX, panY, zoom);
         }
@@ -308,6 +410,582 @@ public sealed class GraphCanvasControl : Control
         {
             context.DrawLine(AxisPen, new Point(0, panY), new Point(w, panY));
         }
+    }
+
+    private void DrawInGameBackdrop(
+        DrawingContext context,
+        GraphViewModel vm,
+        double w,
+        double h,
+        double panX,
+        double panY,
+        double zoom)
+    {
+        context.FillRectangle(InGameBackdropBrush, new Rect(0, 0, w, h));
+
+        Bitmap? tile = null;
+        if (_textureCache is not null)
+        {
+            if (vm.IsAtlasPsg)
+            {
+                tile = _textureCache.TryGetBitmap(AtlasBgPath)
+                    ?? _textureCache.TryGetBitmap(PassiveBgPath)
+                    ?? _textureCache.TryGetBitmap(PassiveBgFallbackPath);
+            }
+            else
+            {
+                tile = _textureCache.TryGetBitmap(PassiveBgPath)
+                    ?? _textureCache.TryGetBitmap(PassiveBgFallbackPath);
+            }
+        }
+
+        if (tile is null)
+        {
+            return;
+        }
+
+        double baseTileW = Math.Max(128.0, tile.PixelSize.Width);
+        double baseTileH = Math.Max(128.0, tile.PixelSize.Height);
+        double tileW = baseTileW * Math.Max(zoom, 0.25);
+        double tileH = baseTileH * Math.Max(zoom, 0.25);
+        while (tileW < 180.0 || tileH < 180.0)
+        {
+            tileW *= 2.0;
+            tileH *= 2.0;
+        }
+
+        double startX = (panX % tileW);
+        if (startX > 0) startX -= tileW;
+        double startY = (panY % tileH);
+        if (startY > 0) startY -= tileH;
+
+        for (double y = startY; y < h; y += tileH)
+        {
+            for (double x = startX; x < w; x += tileW)
+            {
+                context.DrawImage(tile, new Rect(x, y, tileW, tileH));
+            }
+        }
+    }
+
+    private void RenderPsgInGamePreview(
+        DrawingContext context,
+        GraphViewModel vm,
+        double w,
+        double h,
+        double panX,
+        double panY,
+        double zoom)
+    {
+        var groupLookup = new Dictionary<int, GraphGroupViewModel>(vm.Groups.Count);
+        for (int i = 0; i < vm.Groups.Count; i++)
+        {
+            GraphGroupViewModel g = vm.Groups[i];
+            groupLookup[g.GroupIndex] = g;
+        }
+
+        var nodeLookup = new Dictionary<string, GraphNodeViewModel>(vm.Nodes.Count, StringComparer.OrdinalIgnoreCase);
+        for (int i = 0; i < vm.Nodes.Count; i++)
+        {
+            nodeLookup[vm.Nodes[i].Id] = vm.Nodes[i];
+        }
+
+        // 1. Group background art (rendered BEFORE edges and nodes at 1:1 PoE world scale)
+        RenderInGameGroupArt(context, vm, w, h, panX, panY, zoom);
+
+        // 2. Optional translucent orbit rings & group center crosshairs
+        bool showGuides = vm.ShowAlignmentGuides || _draggingNode is not null;
+        if (showGuides)
+        {
+            RenderInGameAlignmentGuides(context, vm, w, h, panX, panY, zoom);
+        }
+
+        // 3. PoE connectors (curved circular orbit arcs for same-group/same-orbit, straight metallic links otherwise)
+        string? hoveredNodeId = _hoveredNode?.Id;
+        GraphEdgeViewModel? selectedEdge = vm.SelectedEdge;
+        GraphEdgeViewModel? hoveredEdge = _hoveredEdge;
+
+        double baseThickness = Math.Clamp(6.0 * zoom, 1.2, 6.5);
+        var outerCasingPen = new Pen(InGameEdgeOuterBrush, baseThickness + 2.2);
+        var normalEdgePen = new Pen(InGameEdgeBronzeBrush, baseThickness);
+        var selectedGlowPen = new Pen(InGameAllocatedGlowBrush, Math.Max(baseThickness + 5.0, 6.0));
+        var selectedEdgePen = new Pen(InGameAllocatedGoldBrush, Math.Max(baseThickness + 1.0, 2.2));
+        var hoverGlowPen = new Pen(InGameHoverGlowBrush, Math.Max(baseThickness + 4.5, 5.5));
+        var hoverEdgePen = new Pen(InGameHoverGoldBrush, Math.Max(baseThickness + 0.8, 2.0));
+
+        var edges = vm.Edges;
+        for (int i = 0; i < edges.Count; i++)
+        {
+            GraphEdgeViewModel edge = edges[i];
+            double sx1 = edge.StartX * zoom + panX;
+            double sy1 = edge.StartY * zoom + panY;
+            double sx2 = edge.EndX * zoom + panX;
+            double sy2 = edge.EndY * zoom + panY;
+
+            // Generous margin for curved orbit arcs
+            if ((sx1 < -260 && sx2 < -260) || (sx1 > w + 260 && sx2 > w + 260)
+                || (sy1 < -260 && sy2 < -260) || (sy1 > h + 260 && sy2 > h + 260))
+            {
+                continue;
+            }
+
+            bool isDirectlySelected = ReferenceEquals(edge, selectedEdge);
+            bool isDirectlyHovered = ReferenceEquals(edge, hoveredEdge);
+            bool isConnectedToSelected = vm.SelectedNodeIds.Contains(edge.SourceId) || vm.SelectedNodeIds.Contains(edge.TargetId);
+            bool isConnectedToHover = hoveredNodeId is not null
+                && (string.Equals(edge.SourceId, hoveredNodeId, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(edge.TargetId, hoveredNodeId, StringComparison.OrdinalIgnoreCase));
+
+            StreamGeometry? arcGeom = null;
+            if (nodeLookup.TryGetValue(edge.SourceId, out GraphNodeViewModel? srcNode)
+                && nodeLookup.TryGetValue(edge.TargetId, out GraphNodeViewModel? dstNode)
+                && srcNode.GroupIndex >= 0
+                && srcNode.GroupIndex == dstNode.GroupIndex
+                && srcNode.Orbit > 0
+                && srcNode.Orbit == dstNode.Orbit
+                && groupLookup.TryGetValue(srcNode.GroupIndex, out GraphGroupViewModel? group)
+                && PsgArcGeometry.TryComputeOrbitArc(
+                    srcNode.GroupIndex, srcNode.Orbit, srcNode.X, srcNode.Y,
+                    dstNode.GroupIndex, dstNode.Orbit, dstNode.X, dstNode.Y,
+                    group.X, group.Y,
+                    out PsgOrbitArc arc))
+            {
+                arcGeom = BuildOrbitArcGeometry(arc, sx1, sy1, sx2, sy2, zoom);
+            }
+
+            var p0 = new Point(sx1, sy1);
+            var p1 = new Point(sx2, sy2);
+
+            if (arcGeom is not null)
+            {
+                if (isDirectlySelected || isConnectedToSelected)
+                {
+                    context.DrawGeometry(null, selectedGlowPen, arcGeom);
+                    context.DrawGeometry(null, selectedEdgePen, arcGeom);
+                }
+                else if (isDirectlyHovered || isConnectedToHover)
+                {
+                    context.DrawGeometry(null, hoverGlowPen, arcGeom);
+                    context.DrawGeometry(null, hoverEdgePen, arcGeom);
+                }
+                else
+                {
+                    if (zoom >= 0.22)
+                    {
+                        context.DrawGeometry(null, outerCasingPen, arcGeom);
+                    }
+
+                    context.DrawGeometry(null, normalEdgePen, arcGeom);
+                }
+            }
+            else
+            {
+                if (isDirectlySelected || isConnectedToSelected)
+                {
+                    context.DrawLine(selectedGlowPen, p0, p1);
+                    context.DrawLine(selectedEdgePen, p0, p1);
+                }
+                else if (isDirectlyHovered || isConnectedToHover)
+                {
+                    context.DrawLine(hoverGlowPen, p0, p1);
+                    context.DrawLine(hoverEdgePen, p0, p1);
+                }
+                else
+                {
+                    if (zoom >= 0.22)
+                    {
+                        context.DrawLine(outerCasingPen, p0, p1);
+                    }
+
+                    context.DrawLine(normalEdgePen, p0, p1);
+                }
+            }
+        }
+
+        // 4. Nodes (small passives first, special/selected/hovered on top)
+        var nodes = vm.Nodes;
+        for (int pass = 0; pass < 2; pass++)
+        {
+            for (int i = 0; i < nodes.Count; i++)
+            {
+                GraphNodeViewModel node = nodes[i];
+                bool isHovered = ReferenceEquals(node, _hoveredNode);
+                bool isSnapTarget = ReferenceEquals(node, _connectTargetNode);
+                bool isSpecial = !string.Equals(node.Kind, "psg_node", StringComparison.OrdinalIgnoreCase)
+                    || node.IsSelected || node.IsSearchMatch || isHovered || isSnapTarget;
+                if ((pass == 0 && isSpecial) || (pass == 1 && !isSpecial))
+                {
+                    continue;
+                }
+
+                double sx = node.X * zoom + panX;
+                double sy = node.Y * zoom + panY;
+                double r = GetPsgInGameScreenRadius(node.Kind, zoom);
+
+                if (sx + r * 1.6 < -24 || sx - r * 1.6 > w + 24 || sy + r * 1.6 < -24 || sy - r * 1.6 > h + 24)
+                {
+                    continue;
+                }
+
+                DrawInGameNode(context, node, sx, sy, r, zoom, isHovered, isSnapTarget);
+            }
+        }
+
+        // 5. PoE-style hover tooltip with Name + node type + ID/Group/Orbit
+        if (_hoveredNode is not null && _draggingNode is null)
+        {
+            DrawInGameHoverTooltip(context, _hoveredNode, w, h, panX, panY, zoom);
+        }
+    }
+
+    private void RenderInGameGroupArt(
+        DrawingContext context,
+        GraphViewModel vm,
+        double w,
+        double h,
+        double panX,
+        double panY,
+        double zoom)
+    {
+        if (_textureCache is null || vm.Groups.Count == 0)
+        {
+            return;
+        }
+
+        bool isAtlas = vm.IsAtlasPsg;
+        for (int i = 0; i < vm.Groups.Count; i++)
+        {
+            GraphGroupViewModel group = vm.Groups[i];
+            int bgTier = group.BackgroundOverride switch
+            {
+                1 => 1,
+                2 => 2,
+                3 => 3,
+                _ => 0,
+            };
+
+            if (bgTier == 0)
+            {
+                continue;
+            }
+
+            double cx = group.X * zoom + panX;
+            double cy = group.Y * zoom + panY;
+
+            // PoE group background world dimensions (1:1 with uiimages1.txt sprite sizes)
+            (double worldW, double worldHalfH, bool mirrorBottom) = bgTier switch
+            {
+                1 => (280.0, 140.0, false),
+                2 => (455.0, 227.5, false),
+                _ => (750.0, 375.0, true),
+            };
+
+            double screenW = worldW * zoom;
+            double screenHalfH = worldHalfH * zoom;
+            double screenHalfW = screenW * 0.5;
+
+            if (cx + screenHalfW < -24 || cx - screenHalfW > w + 24
+                || cy + screenHalfH < -24 || cy - screenHalfH > h + 24)
+            {
+                continue;
+            }
+
+            Bitmap? sprite = ResolveGroupBackgroundSprite(bgTier, isAtlas);
+            if (sprite is null)
+            {
+                continue;
+            }
+
+            if (mirrorBottom)
+            {
+                // PSGroupBackground3 / LargeHalf is a half-circle: draw top half + vertically mirrored bottom half
+                var topRect = new Rect(cx - screenHalfW, cy - screenHalfH, screenW, screenHalfH);
+                context.DrawImage(sprite, topRect);
+
+                Matrix mirror = Matrix.CreateTranslation(0.0, -cy)
+                    * Matrix.CreateScale(1.0, -1.0)
+                    * Matrix.CreateTranslation(0.0, cy);
+                using (context.PushTransform(mirror))
+                {
+                    context.DrawImage(sprite, topRect);
+                }
+            }
+            else
+            {
+                var fullRect = new Rect(cx - screenHalfW, cy - screenHalfH, screenW, screenHalfH * 2.0);
+                context.DrawImage(sprite, fullRect);
+            }
+        }
+    }
+
+    private Bitmap? ResolveGroupBackgroundSprite(int bgTier, bool isAtlas)
+    {
+        if (_textureCache is null)
+        {
+            return null;
+        }
+
+        if (isAtlas)
+        {
+            string atlasSprite = bgTier switch
+            {
+                1 => AtlasGroupSmallSprite,
+                2 => AtlasGroupMediumSprite,
+                _ => AtlasGroupLargeHalfSprite,
+            };
+            Bitmap? atlasBmp = _textureCache.TryGetUiSprite(atlasSprite);
+            if (atlasBmp is not null)
+            {
+                return atlasBmp;
+            }
+        }
+
+        string passiveSprite = bgTier switch
+        {
+            1 => PassiveGroupSmallSprite,
+            2 => PassiveGroupMediumSprite,
+            _ => PassiveGroupLargeHalfSprite,
+        };
+        return _textureCache.TryGetUiSprite(passiveSprite);
+    }
+
+    private static void RenderInGameAlignmentGuides(
+        DrawingContext context,
+        GraphViewModel vm,
+        double w,
+        double h,
+        double panX,
+        double panY,
+        double zoom)
+    {
+        double crossSize = Math.Clamp(14.0 * zoom, 5.0, 18.0);
+        for (int i = 0; i < vm.Groups.Count; i++)
+        {
+            GraphGroupViewModel group = vm.Groups[i];
+            int maxOrbit = Math.Max(group.MaxOrbit, group.BackgroundOverride > 0 ? (int)group.BackgroundOverride : 1);
+            double maxR = GraphService.GetPsgOrbitRadius(maxOrbit) * zoom;
+            double cx = group.X * zoom + panX;
+            double cy = group.Y * zoom + panY;
+
+            if (cx + maxR < -24 || cx - maxR > w + 24 || cy + maxR < -24 || cy - maxR > h + 24)
+            {
+                continue;
+            }
+
+            if (zoom >= 0.10)
+            {
+                var center = new Point(cx, cy);
+                for (int orbit = 1; orbit <= maxOrbit; orbit++)
+                {
+                    double r = GraphService.GetPsgOrbitRadius(orbit) * zoom;
+                    if (r >= 8.0)
+                    {
+                        context.DrawEllipse(null, AlignmentGuideRingPen, center, r, r);
+                    }
+                }
+            }
+
+            context.DrawLine(AlignmentGuideCrossPen, new Point(cx - crossSize, cy), new Point(cx + crossSize, cy));
+            context.DrawLine(AlignmentGuideCrossPen, new Point(cx, cy - crossSize), new Point(cx, cy + crossSize));
+        }
+    }
+
+    private static StreamGeometry BuildOrbitArcGeometry(
+        in PsgOrbitArc arc,
+        double sx1,
+        double sy1,
+        double sx2,
+        double sy2,
+        double zoom)
+    {
+        double screenR = Math.Max(1.0, arc.Radius * zoom);
+        var geom = new StreamGeometry();
+        using StreamGeometryContext sgc = geom.Open();
+        sgc.BeginFigure(new Point(sx1, sy1), isFilled: false);
+        sgc.ArcTo(
+            new Point(sx2, sy2),
+            new Size(screenR, screenR),
+            rotationAngle: 0.0,
+            isLargeArc: arc.IsLargeArc,
+            sweepDirection: arc.IsClockwise ? SweepDirection.Clockwise : SweepDirection.CounterClockwise);
+        sgc.EndFigure(isClosed: false);
+        return geom;
+    }
+
+    private void DrawInGameNode(
+        DrawingContext context,
+        GraphNodeViewModel node,
+        double sx,
+        double sy,
+        double r,
+        double zoom,
+        bool isHovered,
+        bool isSnapTarget)
+    {
+        var center = new Point(sx, sy);
+
+        if (node.IsSearchMatch)
+        {
+            context.DrawEllipse(null, SearchMatchRingPen, center, r + 6.0, r + 6.0);
+        }
+
+        if (node.IsSelected)
+        {
+            context.DrawEllipse(null, InGameSelectedHaloOuterPen, center, r + 4.5, r + 4.5);
+        }
+
+        // Dark circular medallion backing
+        context.DrawEllipse(InGameMedallionBgBrush, null, center, r, r);
+
+        // Viewport-culled lazy icon texture (skip decode at far-out tiny radii to keep overview instant)
+        Bitmap? iconBmp = null;
+        if (_textureCache is not null && r >= 5.0 && !string.IsNullOrWhiteSpace(node.IconPath))
+        {
+            iconBmp = _textureCache.TryGetBitmap(node.IconPath);
+        }
+
+        if (iconBmp is not null)
+        {
+            double iconR = r * 0.92;
+            var iconRect = new Rect(sx - iconR, sy - iconR, iconR * 2.0, iconR * 2.0);
+            using (context.PushGeometryClip(new EllipseGeometry(iconRect)))
+            {
+                context.DrawImage(iconBmp, iconRect);
+            }
+        }
+        else
+        {
+            (IBrush fill, _) = GetPsgNodeStyle(node.Kind);
+            context.DrawEllipse(fill, null, center, r * 0.85, r * 0.85);
+        }
+
+        // Overlay real PoE frame sprite when available; otherwise crisp metallic gold/bronze vector frame
+        Bitmap? frameBmp = r >= 7.0 ? ResolveNodeFrameSprite(node) : null;
+        if (frameBmp is not null)
+        {
+            double frameScale = node.Kind switch
+            {
+                "psg_keystone" => 1.32,
+                "psg_notable" => 1.28,
+                "psg_jewel" => 1.26,
+                _ => 1.24,
+            };
+            double fr = r * frameScale;
+            context.DrawImage(frameBmp, new Rect(sx - fr, sy - fr, fr * 2.0, fr * 2.0));
+        }
+        else if (r >= 3.0)
+        {
+            IPen framePen = node.Kind switch
+            {
+                "psg_keystone" => InGameFrameKeystonePen,
+                "psg_notable" => InGameFrameGoldPen,
+                "psg_jewel" => InGameFrameJewelPen,
+                "psg_mastery" => InGameFrameMasteryPen,
+                "psg_root" => InGameFrameRootPen,
+                _ => InGameFrameBronzePen,
+            };
+            context.DrawEllipse(null, framePen, center, r, r);
+        }
+
+        if (isSnapTarget)
+        {
+            context.DrawEllipse(null, SnapTargetRingPen, center, r + 6.0, r + 6.0);
+        }
+        else if (node.IsSelected)
+        {
+            context.DrawEllipse(null, InGameSelectedHaloPen, center, r + 3.8, r + 3.8);
+        }
+        else if (isHovered)
+        {
+            context.DrawEllipse(null, HoveredRingPen, center, r + 3.5, r + 3.5);
+        }
+
+        // Preserve drag-to-connect handle dot on hovered/selected node
+        if ((isHovered || node.IsSelected) && _connectingSourceNode is null)
+        {
+            var handlePt = new Point(sx + r + 5.0, sy);
+            context.DrawEllipse(HandleGlowBrush, null, handlePt, 7.5, 7.5);
+            context.DrawEllipse(HandleFillBrush, PortOutlinePen, handlePt, 4.2, 4.2);
+        }
+    }
+
+    private Bitmap? ResolveNodeFrameSprite(GraphNodeViewModel node)
+    {
+        if (_textureCache is null)
+        {
+            return null;
+        }
+
+        bool allocated = node.IsSelected;
+        string? sprite = node.Kind switch
+        {
+            "psg_keystone" => allocated ? PassiveFrameKeystoneAllocated : PassiveFrameKeystoneNormal,
+            "psg_notable" => allocated ? PassiveFrameNotableAllocated : PassiveFrameNotableNormal,
+            "psg_jewel" => allocated ? PassiveFrameJewelAllocated : PassiveFrameJewelNormal,
+            "psg_node" => allocated ? PassiveFrameSmallAllocated : PassiveFrameSmallNormal,
+            _ => null,
+        };
+        return sprite is not null ? _textureCache.TryGetUiSprite(sprite) : null;
+    }
+
+    private static void DrawInGameHoverTooltip(
+        DrawingContext context,
+        GraphNodeViewModel node,
+        double w,
+        double h,
+        double panX,
+        double panY,
+        double zoom)
+    {
+        double sx = node.X * zoom + panX;
+        double sy = node.Y * zoom + panY;
+        double r = GetPsgInGameScreenRadius(node.Kind, zoom);
+
+        string title = string.IsNullOrWhiteSpace(node.Label) ? $"Node {node.Id}" : node.Label;
+        string kindTag = node.Kind switch
+        {
+            "psg_keystone" => "Keystone",
+            "psg_notable" => "Notable",
+            "psg_jewel" => "Jewel Socket",
+            "psg_mastery" => "Mastery",
+            "psg_root" => "Root",
+            _ => "Passive",
+        };
+        string meta = $"ID {node.Id}  •  {kindTag}  •  G{node.GroupIndex} O{node.Orbit}:{node.OrbitIndex}";
+
+        var titleFt = new FormattedText(title, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, UiBoldTypeface, 12.5, TooltipHeaderBrush);
+        var metaFt = new FormattedText(meta, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, UiTypeface, 10.5, TooltipMetaBrush);
+
+        const double padX = 10.0;
+        const double padY = 7.0;
+        double boxW = Math.Max(titleFt.Width, metaFt.Width) + (padX * 2.0);
+        double boxH = titleFt.Height + metaFt.Height + (padY * 2.0) + 3.0;
+
+        double bx = Math.Clamp(sx - (boxW * 0.5), 8.0, Math.Max(8.0, w - boxW - 8.0));
+        double by = sy - r - boxH - 12.0;
+        if (by < 8.0)
+        {
+            by = Math.Min(h - boxH - 8.0, sy + r + 12.0);
+        }
+
+        var rect = new Rect(bx, by, boxW, boxH);
+        context.DrawRectangle(TooltipBgBrush, TooltipBorderPen, rect, 4.0, 4.0);
+        context.DrawText(titleFt, new Point(bx + padX, by + padY));
+        context.DrawText(metaFt, new Point(bx + padX, by + padY + titleFt.Height + 3.0));
+    }
+
+    private static double GetPsgInGameScreenRadius(string kind, double zoom)
+    {
+        (double worldR, double minR) = kind switch
+        {
+            "psg_root" => (54.0, 6.0),
+            "psg_keystone" => (52.0, 5.2),
+            "psg_mastery" => (42.0, 4.4),
+            "psg_notable" => (38.0, 4.0),
+            "psg_jewel" => (38.0, 4.0),
+            _ => (26.0, 2.4),
+        };
+        return Math.Clamp(worldR * zoom, minR, 72.0);
     }
 
     private void RenderPsgGraph(
@@ -1024,7 +1702,12 @@ public sealed class GraphCanvasControl : Control
         _ => (SmallFill, SmallStroke),
     };
 
-    private static Point GetNodeOutputHandleScreenPoint(
+    private double GetEffectivePsgScreenRadius(string kind, double zoom)
+        => _vm is { IsInGamePreviewActive: true }
+            ? GetPsgInGameScreenRadius(kind, zoom)
+            : GetPsgScreenRadius(kind, zoom);
+
+    private Point GetNodeOutputHandleScreenPoint(
         GraphNodeViewModel node,
         double panX,
         double panY,
@@ -1034,7 +1717,7 @@ public sealed class GraphCanvasControl : Control
     {
         if (isPsg)
         {
-            double r = GetPsgScreenRadius(node.Kind, zoom);
+            double r = GetEffectivePsgScreenRadius(node.Kind, zoom);
             return new Point(node.X * zoom + panX + r + 5.0, node.Y * zoom + panY);
         }
 
@@ -1141,7 +1824,7 @@ public sealed class GraphCanvasControl : Control
                 GraphNodeViewModel node = vm.Nodes[i];
                 double sx = node.X * zoom + panX;
                 double sy = node.Y * zoom + panY;
-                double hitR = Math.Max(GetPsgScreenRadius(node.Kind, zoom) + 5.0, 9.0);
+                double hitR = Math.Max(GetEffectivePsgScreenRadius(node.Kind, zoom) + 5.0, 9.0);
                 double dx = screenPt.X - sx;
                 double dy = screenPt.Y - sy;
                 double d2 = (dx * dx) + (dy * dy);
@@ -1194,9 +1877,63 @@ public sealed class GraphCanvasControl : Control
 
         if (isPsg)
         {
+            bool inGamePreview = vm.IsInGamePreviewActive;
+            Dictionary<int, GraphGroupViewModel>? groupLookup = null;
+            Dictionary<string, GraphNodeViewModel>? psgNodeLookup = null;
+            if (inGamePreview)
+            {
+                groupLookup = new Dictionary<int, GraphGroupViewModel>(vm.Groups.Count);
+                for (int i = 0; i < vm.Groups.Count; i++)
+                {
+                    groupLookup[vm.Groups[i].GroupIndex] = vm.Groups[i];
+                }
+
+                psgNodeLookup = new Dictionary<string, GraphNodeViewModel>(vm.Nodes.Count, StringComparer.OrdinalIgnoreCase);
+                for (int i = 0; i < vm.Nodes.Count; i++)
+                {
+                    psgNodeLookup[vm.Nodes[i].Id] = vm.Nodes[i];
+                }
+            }
+
             for (int i = 0; i < vm.Edges.Count; i++)
             {
                 GraphEdgeViewModel edge = vm.Edges[i];
+                if (inGamePreview
+                    && psgNodeLookup is not null
+                    && groupLookup is not null
+                    && psgNodeLookup.TryGetValue(edge.SourceId, out GraphNodeViewModel? srcNode)
+                    && psgNodeLookup.TryGetValue(edge.TargetId, out GraphNodeViewModel? dstNode)
+                    && srcNode.GroupIndex >= 0
+                    && srcNode.GroupIndex == dstNode.GroupIndex
+                    && srcNode.Orbit > 0
+                    && srcNode.Orbit == dstNode.Orbit
+                    && groupLookup.TryGetValue(srcNode.GroupIndex, out GraphGroupViewModel? group)
+                    && PsgArcGeometry.TryComputeOrbitArc(
+                        srcNode.GroupIndex, srcNode.Orbit, srcNode.X, srcNode.Y,
+                        dstNode.GroupIndex, dstNode.Orbit, dstNode.X, dstNode.Y,
+                        group.X, group.Y,
+                        out PsgOrbitArc arc))
+                {
+                    (double px, double py) = PsgArcGeometry.EvaluatePoint(arc, 0.0);
+                    var prev = new Point(px * zoom + panX, py * zoom + panY);
+                    const int arcSamples = 10;
+                    for (int s = 1; s <= arcSamples; s++)
+                    {
+                        (double cx, double cy) = PsgArcGeometry.EvaluatePoint(arc, (double)s / arcSamples);
+                        var curr = new Point(cx * zoom + panX, cy * zoom + panY);
+                        double d2 = DistanceToSegmentSquared(screenPt, prev, curr);
+                        if (d2 <= bestDistSq)
+                        {
+                            bestDistSq = d2;
+                            best = edge;
+                        }
+
+                        prev = curr;
+                    }
+
+                    continue;
+                }
+
                 var a = new Point(edge.StartX * zoom + panX, edge.StartY * zoom + panY);
                 var b = new Point(edge.EndX * zoom + panX, edge.EndY * zoom + panY);
                 if (!PointNearSegmentBounds(screenPt, a, b, EdgeHitTolerance))
@@ -1204,10 +1941,10 @@ public sealed class GraphCanvasControl : Control
                     continue;
                 }
 
-                double d2 = DistanceToSegmentSquared(screenPt, a, b);
-                if (d2 <= bestDistSq)
+                double segD2 = DistanceToSegmentSquared(screenPt, a, b);
+                if (segD2 <= bestDistSq)
                 {
-                    bestDistSq = d2;
+                    bestDistSq = segD2;
                     best = edge;
                 }
             }
@@ -1818,6 +2555,15 @@ public sealed class GraphCanvasControl : Control
             case Key.M when e.KeyModifiers == KeyModifiers.None:
                 _vm.IsMiniMapVisible = !_vm.IsMiniMapVisible;
                 e.Handled = true;
+                break;
+
+            case Key.P when e.KeyModifiers == KeyModifiers.None:
+                if (_vm.IsPsgLoaded)
+                {
+                    _vm.IsInGamePreview = !_vm.IsInGamePreview;
+                    e.Handled = true;
+                }
+
                 break;
         }
     }

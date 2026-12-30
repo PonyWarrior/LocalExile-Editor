@@ -75,6 +75,37 @@ public sealed class PassiveStatEntryViewModel : ViewModelBase
     }
 }
 
+public sealed class GraphGroupViewModel : ViewModelBase
+{
+    private double _x;
+    private double _y;
+
+    public GraphGroupViewModel(GraphGroupDto dto)
+    {
+        GroupIndex = dto.GroupIndex;
+        _x = dto.X;
+        _y = dto.Y;
+        BackgroundOverride = dto.BackgroundOverride;
+        MaxOrbit = dto.MaxOrbit;
+    }
+
+    public int GroupIndex { get; }
+    public uint BackgroundOverride { get; }
+    public int MaxOrbit { get; }
+
+    public double X
+    {
+        get => _x;
+        set => SetField(ref _x, value);
+    }
+
+    public double Y
+    {
+        get => _y;
+        set => SetField(ref _y, value);
+    }
+}
+
 public sealed class GraphNodeViewModel : ViewModelBase
 {
     private double _x;
@@ -90,6 +121,20 @@ public sealed class GraphNodeViewModel : ViewModelBase
 
     public string Id { get; }
     public string Kind { get; }
+    public string? IconPath { get; }
+    public int GroupIndex { get; } = -1;
+    public int Orbit { get; }
+    public int OrbitIndex { get; }
+    public uint GroupBackground { get; }
+    public double GroupX { get; }
+    public double GroupY { get; }
+    public bool IsRoot { get; }
+    public bool IsKeystone { get; }
+    public bool IsNotable { get; }
+    public bool IsJewelSocket { get; }
+    public bool IsMastery { get; }
+    public bool IsMultipleChoice { get; }
+    public bool IsAscendancyStartingNode { get; }
     public ObservableCollection<GraphPropertyItem> Properties { get; } = [];
 
     public GraphNodeViewModel(GraphNodeDto dto, string format = "")
@@ -107,6 +152,55 @@ public sealed class GraphNodeViewModel : ViewModelBase
             Properties.Add(new GraphPropertyItem(kv.Key, kv.Value, isReadOnly, hint, tooltip, shortDesc));
         }
 
+        if (dto.Properties.TryGetValue("iconPath", out string? iconPath) && !string.IsNullOrWhiteSpace(iconPath))
+        {
+            IconPath = iconPath;
+        }
+
+        if (dto.Properties.TryGetValue("groupIndex", out string? giText)
+            && int.TryParse(giText, NumberStyles.Integer, CultureInfo.InvariantCulture, out int gi))
+        {
+            GroupIndex = gi;
+        }
+
+        if (dto.Properties.TryGetValue("orbit", out string? orbText)
+            && int.TryParse(orbText, NumberStyles.Integer, CultureInfo.InvariantCulture, out int orb))
+        {
+            Orbit = orb;
+        }
+
+        if (dto.Properties.TryGetValue("orbitIndex", out string? orbIdxText)
+            && int.TryParse(orbIdxText, NumberStyles.Integer, CultureInfo.InvariantCulture, out int orbIdx))
+        {
+            OrbitIndex = orbIdx;
+        }
+
+        if (dto.Properties.TryGetValue("groupBackground", out string? bgText)
+            && uint.TryParse(bgText, NumberStyles.Integer, CultureInfo.InvariantCulture, out uint bg))
+        {
+            GroupBackground = bg;
+        }
+
+        if (dto.Properties.TryGetValue("groupX", out string? gxText)
+            && double.TryParse(gxText, NumberStyles.Float, CultureInfo.InvariantCulture, out double gx))
+        {
+            GroupX = gx;
+        }
+
+        if (dto.Properties.TryGetValue("groupY", out string? gyText)
+            && double.TryParse(gyText, NumberStyles.Float, CultureInfo.InvariantCulture, out double gy))
+        {
+            GroupY = gy;
+        }
+
+        IsRoot = ParseBoolProp(dto.Properties, "isRoot") || string.Equals(Kind, "psg_root", StringComparison.OrdinalIgnoreCase);
+        IsKeystone = ParseBoolProp(dto.Properties, "isKeystone") || string.Equals(Kind, "psg_keystone", StringComparison.OrdinalIgnoreCase);
+        IsNotable = ParseBoolProp(dto.Properties, "isNotable") || string.Equals(Kind, "psg_notable", StringComparison.OrdinalIgnoreCase);
+        IsJewelSocket = ParseBoolProp(dto.Properties, "isJewelSocket") || string.Equals(Kind, "psg_jewel", StringComparison.OrdinalIgnoreCase);
+        IsMastery = ParseBoolProp(dto.Properties, "isMastery") || string.Equals(Kind, "psg_mastery", StringComparison.OrdinalIgnoreCase);
+        IsMultipleChoice = ParseBoolProp(dto.Properties, "isMultipleChoice");
+        IsAscendancyStartingNode = ParseBoolProp(dto.Properties, "isAscendancyStartingNode");
+
         if (dto.Properties.TryGetValue("x", out string? rxText)
             && dto.Properties.TryGetValue("y", out string? ryText)
             && double.TryParse(rxText, NumberStyles.Float, CultureInfo.InvariantCulture, out double rx)
@@ -117,6 +211,9 @@ public sealed class GraphNodeViewModel : ViewModelBase
             _hasRawCoords = true;
         }
     }
+
+    private static bool ParseBoolProp(IReadOnlyDictionary<string, string> props, string key)
+        => props.TryGetValue(key, out string? v) && string.Equals(v, "true", StringComparison.OrdinalIgnoreCase);
 
     public string Label
     {
@@ -342,6 +439,8 @@ public sealed class GraphViewModel : ViewModelBase
     private double _quickAddWorldX;
     private double _quickAddWorldY;
     private bool _isMiniMapVisible = true;
+    private bool _isInGamePreview;
+    private bool _showAlignmentGuides;
     private readonly HashSet<string> _selectedNodeIds = new(StringComparer.OrdinalIgnoreCase);
     private bool _updatingMultiSelection;
 
@@ -387,6 +486,14 @@ public sealed class GraphViewModel : ViewModelBase
         ToggleAssetListCommand = new RelayCommand(() => IsAssetListCollapsed = !IsAssetListCollapsed);
         ToggleInspectorCommand = new RelayCommand(() => IsInspectorCollapsed = !IsInspectorCollapsed);
         ToggleMiniMapCommand = new RelayCommand(() => IsMiniMapVisible = !IsMiniMapVisible);
+        ToggleInGamePreviewCommand = new RelayCommand(() =>
+        {
+            if (IsPsgLoaded)
+            {
+                IsInGamePreview = !IsInGamePreview;
+            }
+        });
+        ToggleAlignmentGuidesCommand = new RelayCommand(() => ShowAlignmentGuides = !ShowAlignmentGuides);
         CloseQuickAddCommand = new RelayCommand(CloseQuickAdd);
         CommitQuickAddCommand = new RelayCommand(p => CommitQuickAdd(p as QuickAddItem));
 
@@ -484,6 +591,8 @@ public sealed class GraphViewModel : ViewModelBase
     public ObservableCollection<WorkspaceFileEntry> GraphAssets { get; } = [];
     public ObservableCollection<GraphNodeViewModel> Nodes { get; } = [];
     public ObservableCollection<GraphEdgeViewModel> Edges { get; } = [];
+    public ObservableCollection<GraphGroupViewModel> Groups { get; } = [];
+    public IReadOnlyList<byte> PsgOrbits { get; private set; } = [];
     public ObservableCollection<EditorDiagnostic> Diagnostics { get; } = [];
     public ObservableCollection<string> AvailablePropertyKeys { get; } = [];
     public ObservableCollection<string> AvailablePropertyValues { get; } = [];
@@ -524,6 +633,63 @@ public sealed class GraphViewModel : ViewModelBase
     }
 
     public string MiniMapToggleTooltip => IsMiniMapVisible ? "Hide mini-map (M)" : "Show mini-map (M)";
+
+    public bool IsInGamePreview
+    {
+        get => _isInGamePreview;
+        set
+        {
+            if (SetField(ref _isInGamePreview, value))
+            {
+                OnPropertyChanged(nameof(IsInGamePreviewActive));
+                OnPropertyChanged(nameof(InGamePreviewTooltip));
+                VisualChanged?.Invoke(this, EventArgs.Empty);
+            }
+        }
+    }
+
+    public bool IsInGamePreviewActive => IsPsgLoaded && IsInGamePreview;
+    public string InGamePreviewTooltip => IsInGamePreview
+        ? "Switch back to Schematic view (P)"
+        : "Switch to In-Game Preview with real PoE art (P)";
+
+    public bool ShowAlignmentGuides
+    {
+        get => _showAlignmentGuides;
+        set
+        {
+            if (SetField(ref _showAlignmentGuides, value))
+            {
+                OnPropertyChanged(nameof(AlignmentGuidesTooltip));
+                VisualChanged?.Invoke(this, EventArgs.Empty);
+            }
+        }
+    }
+
+    public string AlignmentGuidesTooltip => ShowAlignmentGuides
+        ? "Hide orbit & group center alignment guides"
+        : "Show orbit & group center alignment guides";
+
+    public bool IsAtlasPsg => IsPsgLoaded
+        && SelectedGraphAsset is not null
+        && SelectedGraphAsset.VirtualPath.Contains("atlas", StringComparison.OrdinalIgnoreCase);
+
+    public byte[]? TryReadAssetBytes(string virtualPath)
+    {
+        if (string.IsNullOrWhiteSpace(virtualPath))
+        {
+            return null;
+        }
+
+        try
+        {
+            return _assets.Workspace.TryReadBytes(virtualPath, out byte[] bytes, out _) ? bytes : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
 
     public bool IsQuickAddOpen
     {
@@ -843,6 +1009,8 @@ public sealed class GraphViewModel : ViewModelBase
             {
                 OnPropertyChanged(nameof(IsPsgLoaded));
                 OnPropertyChanged(nameof(IsNonPsgLoaded));
+                OnPropertyChanged(nameof(IsInGamePreviewActive));
+                OnPropertyChanged(nameof(IsAtlasPsg));
                 OnPropertyChanged(nameof(IsFxGraphLoaded));
                 OnPropertyChanged(nameof(IsMatLoaded));
                 OnPropertyChanged(nameof(CanAddNode));
@@ -1098,6 +1266,8 @@ public sealed class GraphViewModel : ViewModelBase
     public ICommand ToggleAssetListCommand { get; }
     public ICommand ToggleInspectorCommand { get; }
     public ICommand ToggleMiniMapCommand { get; }
+    public ICommand ToggleInGamePreviewCommand { get; }
+    public ICommand ToggleAlignmentGuidesCommand { get; }
     public ICommand CloseQuickAddCommand { get; }
     public ICommand CommitQuickAddCommand { get; }
     public ICommand AddNodeAtContextCommand { get; }
@@ -1297,6 +1467,8 @@ public sealed class GraphViewModel : ViewModelBase
     {
         Nodes.Clear();
         Edges.Clear();
+        Groups.Clear();
+        PsgOrbits = [];
         Diagnostics.Clear();
         _searchMatches.Clear();
         _searchMatchIndex = -1;
@@ -2329,9 +2501,30 @@ public sealed class GraphViewModel : ViewModelBase
     public void DragNodeTo(GraphNodeViewModel node, double x, double y)
     {
         ArgumentNullException.ThrowIfNull(node);
-        node.X = Math.Round(x, 2);
-        node.Y = Math.Round(y, 2);
-        if (IsSpatialGraphLoaded && _spatialDisplayScale > 0)
+        double nextX = Math.Round(x, 2);
+        double nextY = Math.Round(y, 2);
+        double dx = nextX - node.X;
+        double dy = nextY - node.Y;
+        node.X = nextX;
+        node.Y = nextY;
+        if (IsPsgLoaded && node.GroupIndex >= 0 && node.GroupIndex < Groups.Count && (dx != 0.0 || dy != 0.0))
+        {
+            // Moving a .psg node moves its parent group in world space; keep group art & sibling nodes aligned live.
+            GraphGroupViewModel group = Groups[node.GroupIndex];
+            group.X = Math.Round(group.X + dx, 2);
+            group.Y = Math.Round(group.Y + dy, 2);
+            for (int i = 0; i < Nodes.Count; i++)
+            {
+                GraphNodeViewModel sibling = Nodes[i];
+                if (!ReferenceEquals(sibling, node) && sibling.GroupIndex == node.GroupIndex)
+                {
+                    sibling.X = Math.Round(sibling.X + dx, 2);
+                    sibling.Y = Math.Round(sibling.Y + dy, 2);
+                    SyncEdgesForNode(sibling);
+                }
+            }
+        }
+        else if (IsSpatialGraphLoaded && _spatialDisplayScale > 0)
         {
             node.RawX = Math.Round(_spatialOriginX + ((node.X - node.SpatialRelaxOffsetX) / _spatialDisplayScale));
             node.RawY = Math.Round(_spatialOriginY + ((node.Y - node.SpatialRelaxOffsetY) / _spatialDisplayScale));
@@ -3208,6 +3401,14 @@ public sealed class GraphViewModel : ViewModelBase
             "psg" when k.Equals("passiveName", StringComparison.OrdinalIgnoreCase)
                 || k.Equals("passiveId", StringComparison.OrdinalIgnoreCase)
                 || k.Equals("nodeRole", StringComparison.OrdinalIgnoreCase)
+                || k.Equals("iconPath", StringComparison.OrdinalIgnoreCase)
+                || k.Equals("groupBackground", StringComparison.OrdinalIgnoreCase)
+                || k.Equals("isKeystone", StringComparison.OrdinalIgnoreCase)
+                || k.Equals("isNotable", StringComparison.OrdinalIgnoreCase)
+                || k.Equals("isJewelSocket", StringComparison.OrdinalIgnoreCase)
+                || k.Equals("isMastery", StringComparison.OrdinalIgnoreCase)
+                || k.Equals("isMultipleChoice", StringComparison.OrdinalIgnoreCase)
+                || k.Equals("isAscendancyStartingNode", StringComparison.OrdinalIgnoreCase)
                 => (true,
                     "Read-only metadata from PassiveSkills.datc64. Edit above in Passive Effect or click 'Open in PassiveSkills.datc64'.",
                     "Metadata resolved from PassiveSkills.datc64 — edit in the Passive Effect panel above.",
@@ -3347,7 +3548,19 @@ public sealed class GraphViewModel : ViewModelBase
         LoadedFormat = doc.Format;
         Nodes.Clear();
         Edges.Clear();
+        Groups.Clear();
+        PsgOrbits = doc.Orbits ?? [];
         Diagnostics.Clear();
+
+        if (doc.Groups is not null)
+        {
+            foreach (GraphGroupDto g in doc.Groups)
+            {
+                Groups.Add(new GraphGroupViewModel(g));
+            }
+        }
+
+        OnPropertyChanged(nameof(IsAtlasPsg));
 
         bool isPsg = string.Equals(doc.Format, "psg", StringComparison.OrdinalIgnoreCase);
         bool isSpatial = string.Equals(doc.Format, "dgr", StringComparison.OrdinalIgnoreCase)
