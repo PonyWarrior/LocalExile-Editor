@@ -12,6 +12,7 @@ public enum WorkspaceTabKind
     ItemCardEditor,
     ChangesSnapshots,
     SandboxRecipes,
+    ModTools,
     LiveBridge,
     UndoDiff,
     McpStatus,

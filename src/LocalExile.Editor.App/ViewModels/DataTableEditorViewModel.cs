@@ -74,11 +74,13 @@ public sealed class DataTableEditorViewModel : ViewModelBase
 
     private readonly IAssetService _assets;
     private readonly Action _onTransactionChanged;
+    private readonly Action<string>? _onFindUsages;
     private readonly List<SqliteTableInfo> _allTables = [];
     private readonly List<DataTableRowItem> _allRows = [];
     private readonly RelayCommand _applyRowChangesCommand;
     private readonly RelayCommand _stageRowEditCommand;
     private readonly RelayCommand _resetRowEditsCommand;
+    private readonly RelayCommand _findRowUsagesCommand;
 
     private string? _selectedDatabase;
     private SqliteTableInfo? _selectedTable;
@@ -90,10 +92,11 @@ public sealed class DataTableEditorViewModel : ViewModelBase
     private string _stagedSqlText = string.Empty;
     private string _statusMessage = "Ready";
 
-    public DataTableEditorViewModel(IAssetService assets, Action onTransactionChanged, Func<Task>? onSaveAndHotReload = null)
+    public DataTableEditorViewModel(IAssetService assets, Action onTransactionChanged, Func<Task>? onSaveAndHotReload = null, Action<string>? onFindUsages = null)
     {
         _assets = assets ?? throw new ArgumentNullException(nameof(assets));
         _onTransactionChanged = onTransactionChanged ?? throw new ArgumentNullException(nameof(onTransactionChanged));
+        _onFindUsages = onFindUsages;
 
         RefreshDatabasesCommand = new RelayCommand(RefreshDatabases);
         RunQueryCommand = new RelayCommand(ExecuteSqlQuery);
@@ -105,10 +108,12 @@ public sealed class DataTableEditorViewModel : ViewModelBase
         _applyRowChangesCommand = new RelayCommand(ApplyRowChanges, () => HasModifiedRowFields);
         _stageRowEditCommand = new RelayCommand(StageSelectedRowEdit, () => HasModifiedRowFields);
         _resetRowEditsCommand = new RelayCommand(ResetRowEdits, () => HasModifiedRowFields);
+        _findRowUsagesCommand = new RelayCommand(FindSelectedRowUsages, () => SelectedRow is not null);
 
         ApplyRowChangesCommand = _applyRowChangesCommand;
         StageRowEditCommand = _stageRowEditCommand;
         ResetRowEditsCommand = _resetRowEditsCommand;
+        FindRowUsagesCommand = _findRowUsagesCommand;
 
         RefreshDatabases();
     }
@@ -189,6 +194,7 @@ public sealed class DataTableEditorViewModel : ViewModelBase
                 }
 
                 OnRowFieldChanged();
+                _findRowUsagesCommand.RaiseCanExecuteChanged();
             }
         }
     }
@@ -225,6 +231,38 @@ public sealed class DataTableEditorViewModel : ViewModelBase
     public ICommand ApplyRowChangesCommand { get; }
     public ICommand StageRowEditCommand { get; }
     public ICommand ResetRowEditsCommand { get; }
+    public ICommand FindRowUsagesCommand { get; }
+
+    public void FindSelectedRowUsages()
+    {
+        if (SelectedRow is null)
+        {
+            return;
+        }
+
+        string? query = null;
+        if (SelectedRow.Values.TryGetValue("Id", out string? idVal) && !string.IsNullOrWhiteSpace(idVal))
+        {
+            query = idVal;
+        }
+        else if (SelectedRow.Values.TryGetValue("id", out string? lowerIdVal) && !string.IsNullOrWhiteSpace(lowerIdVal))
+        {
+            query = lowerIdVal;
+        }
+        else if (SelectedRow.Values.TryGetValue("Name", out string? nameVal) && !string.IsNullOrWhiteSpace(nameVal))
+        {
+            query = nameVal;
+        }
+        else
+        {
+            query = SelectedRow.Values.Values.FirstOrDefault(static v => !string.IsNullOrWhiteSpace(v));
+        }
+
+        if (!string.IsNullOrWhiteSpace(query))
+        {
+            _onFindUsages?.Invoke(query);
+        }
+    }
 
     public void RefreshDatabases()
     {

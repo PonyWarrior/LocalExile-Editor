@@ -532,21 +532,30 @@
                 </Border>
               </Grid>
 
-              <!-- Sync Status Pill (Synced with server DB vs Client tooltip only) -->
-              <StackPanel Orientation="Horizontal" Spacing="6" IsVisible="{Binding HasPassiveEffect}">
-                <Border Classes="BadgePill success" IsVisible="{Binding IsServerDbSyncConfigured}">
-                  <TextBlock Text="{Binding PassiveSyncStatusLabel}"
-                             FontSize="10"
-                             FontWeight="SemiBold"
-                             Foreground="{DynamicResource SuccessFg}" />
-                </Border>
-                <Border Classes="BadgePill warning" IsVisible="{Binding !IsServerDbSyncConfigured}">
-                  <TextBlock Text="{Binding PassiveSyncStatusLabel}"
-                             FontSize="10"
-                             FontWeight="SemiBold"
-                             Foreground="{DynamicResource WarningFg}" />
-                </Border>
-              </StackPanel>
+              <!-- Sync Status Pill (Synced with server DB vs Client tooltip only) + Find Usages -->
+              <Grid ColumnDefinitions="*,Auto" IsVisible="{Binding HasPassiveEffect}">
+                <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                  <Border Classes="BadgePill success" IsVisible="{Binding IsServerDbSyncConfigured}">
+                    <TextBlock Text="{Binding PassiveSyncStatusLabel}"
+                               FontSize="10"
+                               FontWeight="SemiBold"
+                               Foreground="{DynamicResource SuccessFg}" />
+                  </Border>
+                  <Border Classes="BadgePill warning" IsVisible="{Binding !IsServerDbSyncConfigured}">
+                    <TextBlock Text="{Binding PassiveSyncStatusLabel}"
+                               FontSize="10"
+                               FontWeight="SemiBold"
+                               Foreground="{DynamicResource WarningFg}" />
+                  </Border>
+                </StackPanel>
+                <Button Grid.Column="1"
+                        Classes="SubtleButton"
+                        Content="Find Usages"
+                        Command="{Binding FindPassiveUsagesCommand}"
+                        Padding="8,2"
+                        FontSize="11"
+                        ToolTip.Tip="Find all references to this passive skill across tables, graphs, and text files" />
+              </Grid>
 
               <!-- Matched PassiveSkills.datc64 Editor -->
               <StackPanel IsVisible="{Binding HasPassiveEffect}" Spacing="6">

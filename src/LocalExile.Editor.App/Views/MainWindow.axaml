@@ -404,6 +404,12 @@
                     Command="{Binding SelectSectionCommand}"
                     CommandParameter="ChangesSnapshots" />
 
+            <Button Content="Mod Tools &amp; Packager"
+                    Classes="nav-item"
+                    Classes.active="{Binding IsModToolsSelected}"
+                    Command="{Binding SelectSectionCommand}"
+                    CommandParameter="ModTools" />
+
             <Border Classes="SectionDivider" />
 
             <Button Content="Undo / Redo &amp; Diff"
@@ -476,6 +482,12 @@
                     Content="Open in Data Table"
                     IsVisible="{Binding IsDatPreviewVisible}"
                     Command="{Binding OpenSelectedInDataTablesCommand}"
+                    Margin="0,0,6,4" />
+            <Button Classes="SubtleButton"
+                    Content="Copy"
+                    IsVisible="{Binding IsTextPreviewVisible}"
+                    Click="OnCopyPreviewTextClicked"
+                    ToolTip.Tip="Copy preview text to clipboard"
                     Margin="0,0,6,4" />
             <TextBlock Text="{Binding ValidationSummary}"
                        VerticalAlignment="Center"
@@ -603,6 +615,20 @@
                              VerticalAlignment="Center"
                              Margin="4,0,0,0" />
                 </StackPanel>
+                <Button Classes="SubtleButton"
+                        Content="Open in Graph Editor"
+                        IsVisible="{Binding CanOpenDocumentInGraphEditor}"
+                        Command="{Binding OpenDocumentInGraphEditorCommand}" />
+                <Button Classes="SubtleButton"
+                        Content="Line #"
+                        IsVisible="{Binding IsDocumentTextVisible}"
+                        Command="{Binding ToggleDocumentLineNumbersCommand}"
+                        ToolTip.Tip="Toggle line-numbered read-only view" />
+                <Button Classes="SubtleButton"
+                        Content="Copy"
+                        IsVisible="{Binding IsDocumentTextVisible}"
+                        Click="OnCopyDocumentTextClicked"
+                        ToolTip.Tip="Copy document text to clipboard" />
                 <Button Classes="SubtleButton" Content="Validate" Command="{Binding ValidateDocumentCommand}" />
                 <Button Classes="SubtleButton" Content="Reveal in VFS" Command="{Binding RevealDocumentInVfsCommand}" />
                 <Button Classes="PrimaryButton"
@@ -653,11 +679,20 @@
             </Grid>
           </Border>
 
-          <!-- Full-Pane Text / Code / Hex Document View -->
+          <!-- Full-Pane Text / Code / Hex Document View (Raw or Line-Numbered) -->
           <TextBox Grid.Row="4"
-                   IsVisible="{Binding IsDocumentTextVisible}"
+                   IsVisible="{Binding ShowRawDocumentTextBox}"
                    Text="{Binding DocumentText}"
                    IsReadOnly="{Binding IsDocumentTextReadOnly}"
+                   AcceptsReturn="True"
+                   TextWrapping="NoWrap"
+                   FontFamily="{StaticResource MonoFont}"
+                   Background="{DynamicResource SurfaceCanvas}"
+                   Foreground="{DynamicResource TextPrimary}" />
+          <TextBox Grid.Row="4"
+                   IsVisible="{Binding ShowLineNumberedDocumentTextBox}"
+                   Text="{Binding DocumentLineNumberedText, Mode=OneWay}"
+                   IsReadOnly="True"
                    AcceptsReturn="True"
                    TextWrapping="NoWrap"
                    FontFamily="{StaticResource MonoFont}"
@@ -811,6 +846,11 @@
         <!-- 6d. One-Click Sandbox Recipes -->
         <Border Grid.Row="1" IsVisible="{Binding IsSandboxRecipesSelected}">
           <views:SandboxRecipesView DataContext="{Binding SandboxRecipes}" />
+        </Border>
+
+        <!-- 6e. Mod Tools (Packager, Conflict & Drift, Find Usages) -->
+        <Border Grid.Row="1" IsVisible="{Binding IsModToolsSelected}">
+          <views:ModPackagerView DataContext="{Binding ModPackager}" />
         </Border>
 
         <!-- 7a. Live Sandbox & Telemetry Console -->

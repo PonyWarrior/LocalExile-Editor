@@ -181,6 +181,7 @@ public sealed class MainWindowViewModelTests : IDisposable
                 (EditorWorkspaceSection.ItemsUniques, vm.IsItemsUniquesSelected),
                 (EditorWorkspaceSection.ChangesSnapshots, vm.IsChangesSnapshotsSelected),
                 (EditorWorkspaceSection.SandboxRecipes, vm.IsSandboxRecipesSelected),
+                (EditorWorkspaceSection.ModTools, vm.IsModToolsSelected),
                 (EditorWorkspaceSection.UndoDiff, vm.IsUndoDiffSelected),
                 (EditorWorkspaceSection.LiveConsole, vm.IsLiveConsoleSelected),
                 (EditorWorkspaceSection.LiveInspector, vm.IsLiveInspectorSelected),

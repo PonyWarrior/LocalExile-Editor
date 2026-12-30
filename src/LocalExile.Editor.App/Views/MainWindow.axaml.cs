@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using Avalonia.Controls;
 using Avalonia.Input;
+using Avalonia.Input.Platform;
 using Avalonia.Interactivity;
 using LocalExile.Editor.App.ViewModels;
 
@@ -261,6 +262,32 @@ public sealed partial class MainWindow : Window
             case EditorWorkspaceSection.LiveConsole:
                 LiveConsoleViewControl.FocusSearchBox();
                 break;
+        }
+    }
+
+    private async void OnCopyPreviewTextClicked(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is not MainWindowViewModel vm || string.IsNullOrEmpty(vm.AssetPreviewText))
+        {
+            return;
+        }
+
+        if (Clipboard is not null)
+        {
+            await Clipboard.SetTextAsync(vm.AssetPreviewText);
+        }
+    }
+
+    private async void OnCopyDocumentTextClicked(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is not MainWindowViewModel vm || string.IsNullOrEmpty(vm.DocumentText))
+        {
+            return;
+        }
+
+        if (Clipboard is not null)
+        {
+            await Clipboard.SetTextAsync(vm.DocumentText);
         }
     }
 }

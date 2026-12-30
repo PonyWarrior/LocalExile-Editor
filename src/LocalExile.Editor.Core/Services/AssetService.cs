@@ -61,6 +61,10 @@ public interface IAssetService : IDisposable
     StatDescriptionService StatDescriptions { get; }
     WorkspaceSnapshotService Snapshots { get; }
     SandboxRecipeService Recipes { get; }
+    DatPatchExportService DatPatchExport { get; }
+    ModPackagerService ModPackager { get; }
+    AssetReferenceIndexService ReferenceIndex { get; }
+    ModConflictService ModConflicts { get; }
     ExternalToolRegistry ExternalTools { get; }
 
     AssetReadResult ReadAsset(string virtualPath);
@@ -88,6 +92,10 @@ public sealed class AssetService : IAssetService
     public StatDescriptionService StatDescriptions { get; }
     public WorkspaceSnapshotService Snapshots { get; }
     public SandboxRecipeService Recipes { get; }
+    public DatPatchExportService DatPatchExport { get; }
+    public ModPackagerService ModPackager { get; }
+    public AssetReferenceIndexService ReferenceIndex { get; }
+    public ModConflictService ModConflicts { get; }
     public ExternalToolRegistry ExternalTools { get; }
 
     public AssetService(EditorWorkspace workspace, ExternalToolRegistry? externalTools = null)
@@ -109,6 +117,10 @@ public sealed class AssetService : IAssetService
         StatDescriptions = new StatDescriptionService(session.Workspace);
         Snapshots = new WorkspaceSnapshotService(session.Workspace);
         Recipes = new SandboxRecipeService(this);
+        DatPatchExport = new DatPatchExportService(session.Workspace);
+        ModPackager = new ModPackagerService(session.Workspace, Preflight, DatPatchExport);
+        ReferenceIndex = new AssetReferenceIndexService(session.Workspace);
+        ModConflicts = new ModConflictService(session.Workspace, DatPatchExport);
         ExternalTools = externalTools ?? new ExternalToolRegistry();
     }
 

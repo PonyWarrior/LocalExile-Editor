@@ -32,6 +32,7 @@ public enum EditorWorkspaceSection
     ItemsUniques,
     ChangesSnapshots,
     SandboxRecipes,
+    ModTools,
     UndoDiff,
     LiveConsole,
     LiveInspector,
@@ -104,6 +105,8 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
     private bool _isDocumentTextVisible = true;
     private bool _isDocumentTextReadOnly = true;
     private bool _canStageDocumentTextEdit;
+    private bool _canOpenDocumentInGraphEditor;
+    private bool _showDocumentLineNumbers;
     private double _documentImageZoom = 1.0;
     private bool _isDocumentImageFit = true;
     private int _documentImagePixelWidth;
@@ -225,7 +228,11 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
         UndoCommand = new RelayCommand(ExecuteUndo);
         RedoCommand = new RelayCommand(ExecuteRedo);
 
-        DataTableEditor = new DataTableEditorViewModel(_assets, RefreshTransactionState, () => SaveAndHotReloadActiveViewAsync());
+        DataTableEditor = new DataTableEditorViewModel(
+            _assets,
+            RefreshTransactionState,
+            () => SaveAndHotReloadActiveViewAsync(),
+            onFindUsages: OpenFindUsagesFromAnywhere);
         GraphEditor = new GraphViewModel(
             _assets,
             RefreshTransactionState,
@@ -236,7 +243,8 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
             restartServerCommand: RestartServerCommand,
             canRestartServer: () => CanRestartServer,
             undoCommand: UndoCommand,
-            redoCommand: RedoCommand);
+            redoCommand: RedoCommand,
+            onFindUsages: OpenFindUsagesFromAnywhere);
         GraphEditor.PropertyChanged += (_, args) =>
         {
             if (args.PropertyName == nameof(GraphViewModel.ActiveExtensionFilter))
@@ -264,7 +272,12 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
             _assets,
             RefreshAfterM3WorkspaceMutation,
             OpenAssetFromPalette,
-            serverPassiveSync);
+            serverPassiveSync,
+            onExportDatPatch: ExportDatPatchFromChanges);
+        ModPackager = new ModPackagerViewModel(
+            _assets,
+            NavigateToUsageHit,
+            _serverDbPath);
         SandboxRecipes = new SandboxRecipesViewModel(
             _assets,
             RefreshAfterM3WorkspaceMutation,
@@ -315,6 +328,8 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
 
         OpenPassiveTreesCommand = new RelayCommand(OpenPassiveTrees);
         OpenSelectedInGraphEditorCommand = new RelayCommand(OpenSelectedInGraphEditor);
+        OpenDocumentInGraphEditorCommand = new RelayCommand(OpenDocumentInGraphEditor);
+        ToggleDocumentLineNumbersCommand = new RelayCommand(() => ShowDocumentLineNumbers = !ShowDocumentLineNumbers);
 
         SelectSectionCommand = new RelayCommand(p =>
         {
@@ -673,6 +688,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
                 OnPropertyChanged(nameof(IsItemsUniquesSelected));
                 OnPropertyChanged(nameof(IsChangesSnapshotsSelected));
                 OnPropertyChanged(nameof(IsSandboxRecipesSelected));
+                OnPropertyChanged(nameof(IsModToolsSelected));
                 OnPropertyChanged(nameof(IsUndoDiffSelected));
                 OnPropertyChanged(nameof(IsLiveConsoleSelected));
                 OnPropertyChanged(nameof(IsLiveInspectorSelected));
@@ -714,6 +730,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
         EditorWorkspaceSection.ItemsUniques => "Items, Uniques & Passives — Visual Card Editor",
         EditorWorkspaceSection.ChangesSnapshots => "What Changed? & Named Snapshots",
         EditorWorkspaceSection.SandboxRecipes => "One-Click Sandbox Recipes",
+        EditorWorkspaceSection.ModTools => "Mod Tools — Packager, Conflicts & Find Usages",
         EditorWorkspaceSection.UndoDiff => "Undo / Redo & Unified Diff",
         EditorWorkspaceSection.LiveConsole => "Live Sandbox & Telemetry Console",
         EditorWorkspaceSection.LiveInspector => "Live Client / Server Inspector",
@@ -732,6 +749,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
     public bool IsItemsUniquesSelected => ActiveSection == EditorWorkspaceSection.ItemsUniques;
     public bool IsChangesSnapshotsSelected => ActiveSection == EditorWorkspaceSection.ChangesSnapshots;
     public bool IsSandboxRecipesSelected => ActiveSection == EditorWorkspaceSection.SandboxRecipes;
+    public bool IsModToolsSelected => ActiveSection == EditorWorkspaceSection.ModTools;
     public bool IsUndoDiffSelected => ActiveSection == EditorWorkspaceSection.UndoDiff;
     public bool IsLiveConsoleSelected => ActiveSection == EditorWorkspaceSection.LiveConsole;
     public bool IsLiveInspectorSelected => ActiveSection == EditorWorkspaceSection.LiveInspector;
@@ -740,6 +758,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
     public ItemCardEditorViewModel ItemCardEditor { get; }
     public ChangesSummaryViewModel ChangesSummary { get; }
     public SandboxRecipesViewModel SandboxRecipes { get; }
+    public ModPackagerViewModel ModPackager { get; }
     public LiveConsoleViewModel LiveConsole { get; }
     public CommandPaletteViewModel CommandPalette { get; }
 
@@ -890,12 +909,40 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
         get => _documentText;
         set
         {
-            if (SetField(ref _documentText, value) && CanStageDocumentTextEdit && !string.IsNullOrWhiteSpace(DocumentVirtualPath))
+            if (SetField(ref _documentText, value))
             {
-                SyncOpenTabDirtyStates();
+                OnPropertyChanged(nameof(DocumentLineNumberedText));
+                if (CanStageDocumentTextEdit && !string.IsNullOrWhiteSpace(DocumentVirtualPath))
+                {
+                    SyncOpenTabDirtyStates();
+                }
             }
         }
     }
+
+    public bool CanOpenDocumentInGraphEditor
+    {
+        get => _canOpenDocumentInGraphEditor;
+        private set => SetField(ref _canOpenDocumentInGraphEditor, value);
+    }
+
+    public bool ShowDocumentLineNumbers
+    {
+        get => _showDocumentLineNumbers;
+        set
+        {
+            if (SetField(ref _showDocumentLineNumbers, value))
+            {
+                OnPropertyChanged(nameof(ShowRawDocumentTextBox));
+                OnPropertyChanged(nameof(ShowLineNumberedDocumentTextBox));
+                OnPropertyChanged(nameof(DocumentLineNumberedText));
+            }
+        }
+    }
+
+    public bool ShowRawDocumentTextBox => IsDocumentTextVisible && !ShowDocumentLineNumbers;
+    public bool ShowLineNumberedDocumentTextBox => IsDocumentTextVisible && ShowDocumentLineNumbers;
+    public string DocumentLineNumberedText => AssetPreviewMetadataService.FormatWithLineNumbers(DocumentText);
 
     public Bitmap? DocumentBitmap
     {
@@ -921,7 +968,14 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
     public bool IsDocumentTextVisible
     {
         get => _isDocumentTextVisible;
-        private set => SetField(ref _isDocumentTextVisible, value);
+        private set
+        {
+            if (SetField(ref _isDocumentTextVisible, value))
+            {
+                OnPropertyChanged(nameof(ShowRawDocumentTextBox));
+                OnPropertyChanged(nameof(ShowLineNumberedDocumentTextBox));
+            }
+        }
     }
 
     public bool IsDocumentTextReadOnly
@@ -1175,6 +1229,8 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
     public ICommand SelectSectionCommand { get; }
     public ICommand OpenPassiveTreesCommand { get; }
     public ICommand OpenSelectedInGraphEditorCommand { get; }
+    public ICommand OpenDocumentInGraphEditorCommand { get; }
+    public ICommand ToggleDocumentLineNumbersCommand { get; }
     public ICommand OpenAssetTabCommand { get; }
     public ICommand CloseTabCommand { get; }
     public ICommand SelectTabCommand { get; }
@@ -1338,6 +1394,10 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
             case WorkspaceTabKind.SandboxRecipes:
                 ActiveSection = EditorWorkspaceSection.SandboxRecipes;
                 SandboxRecipes.EnsureInitialized();
+                break;
+
+            case WorkspaceTabKind.ModTools:
+                ActiveSection = EditorWorkspaceSection.ModTools;
                 break;
 
             default:
@@ -2646,6 +2706,109 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
                 }
             },
             keywords: "server gateway reload");
+        CommandPalette.RegisterAction(
+            "Export .datc64 Patch JSON",
+            "Generate minimal LECE .datpatch.json from modified workspace .datc64 tables",
+            () => ExportDatPatchFromChanges(null),
+            keywords: "datc64 datpatch json export diff lece mod");
+        CommandPalette.RegisterAction(
+            "Open Mod Tools & Packager",
+            "Package workspace into mod.json / .zip, check conflicts & drift, or find usages",
+            () =>
+            {
+                ActiveSection = EditorWorkspaceSection.ModTools;
+                ModPackager.ActiveSubTabIndex = 0;
+            },
+            keywords: "mod package zip mod.json publish export");
+        CommandPalette.RegisterAction(
+            "Find All Usages…",
+            "Scan workspace and stock tables, PSG graphs, and text assets for references",
+            () =>
+            {
+                ActiveSection = EditorWorkspaceSection.ModTools;
+                ModPackager.ActiveSubTabIndex = 2;
+            },
+            keywords: "find usages references grep stat passive item");
+        CommandPalette.RegisterAction(
+            "Check Mod Conflicts & Stock Drift",
+            "Compare workspace overrides against stock or another mod folder",
+            () =>
+            {
+                ActiveSection = EditorWorkspaceSection.ModTools;
+                ModPackager.ActiveSubTabIndex = 1;
+                ModPackager.RunConflictCheck();
+            },
+            keywords: "conflict drift check compare mod overlap");
+    }
+
+    public void OpenFindUsagesFromAnywhere(string query)
+    {
+        ActiveSection = EditorWorkspaceSection.ModTools;
+        ModPackager.OpenFindUsages(query);
+        StatusMessage = $"Searching references for '{query}'…";
+    }
+
+    private void ExportDatPatchFromChanges(string? virtualPath)
+    {
+        ActiveSection = EditorWorkspaceSection.ModTools;
+        ModPackager.ActiveSubTabIndex = 0;
+        if (!string.IsNullOrWhiteSpace(virtualPath))
+        {
+            ModPackager.ExportSingleDatPatchJson(virtualPath);
+        }
+        else
+        {
+            ModPackager.ExportDatPatchJson();
+        }
+
+        StatusMessage = ModPackager.PackagerStatus;
+    }
+
+    public void NavigateToUsageHit(AssetUsageHit hit)
+    {
+        ArgumentNullException.ThrowIfNull(hit);
+        switch (hit.NavigationKind)
+        {
+            case UsageNavigationKind.GraphNode:
+            {
+                string[] parts = hit.NavigationTarget.Split('|', 2);
+                string psgPath = parts.Length > 0 && !string.IsNullOrWhiteSpace(parts[0]) ? parts[0] : hit.VirtualPath;
+                string nodeId = parts.Length > 1 ? parts[1] : string.Empty;
+                OpenPassiveTrees();
+                GraphEditor.LoadGraphByPath(psgPath);
+                if (!string.IsNullOrWhiteSpace(nodeId))
+                {
+                    GraphEditor.NodeSearchQuery = nodeId;
+                    GraphEditor.SearchNodesCommand.Execute(null);
+                }
+
+                StatusMessage = $"Jumped to node #{nodeId} in '{psgPath}'.";
+                break;
+            }
+
+            case UsageNavigationKind.DataTable:
+                ActiveSection = EditorWorkspaceSection.DataSqlite;
+                DataTableEditor.LoadDatTable(hit.VirtualPath, filter: hit.NavigationTarget);
+                StatusMessage = $"Jumped to '{hit.Location}' in '{hit.VirtualPath}'.";
+                break;
+
+            default:
+                OpenAssetTab(hit.VirtualPath);
+                StatusMessage = $"Opened '{hit.VirtualPath}' ({hit.Location}).";
+                break;
+        }
+    }
+
+    public void OpenDocumentInGraphEditor()
+    {
+        if (string.IsNullOrWhiteSpace(DocumentVirtualPath) || !GraphService.IsGraphExtension(Path.GetExtension(DocumentVirtualPath)))
+        {
+            return;
+        }
+
+        ActiveSection = EditorWorkspaceSection.GraphsLayouts;
+        GraphEditor.LoadGraphByPath(DocumentVirtualPath);
+        StatusMessage = $"Opened '{DocumentVirtualPath}' in Graph Editor.";
     }
 
     private void OpenAssetFromPalette(string virtualPath)
@@ -2694,12 +2857,26 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
         IsDocumentTextVisible = true;
         IsDocumentTextReadOnly = true;
         CanStageDocumentTextEdit = false;
+        CanOpenDocumentInGraphEditor = GraphService.IsGraphExtension(Path.GetExtension(canonical));
         DocumentMetadataText = string.Empty;
 
         try
         {
             AssetReadResult read = _assets.ReadAsset(canonical);
             string ext = Path.GetExtension(read.VirtualPath).ToLowerInvariant();
+
+            if (ext is ".psg" or ".dgr" or ".tgr")
+            {
+                GraphAssetPreviewSummary? graphSummary = AssetPreviewMetadataService.TryBuildGraphPreviewSummary(_assets.Workspace, read.VirtualPath);
+                if (graphSummary is not null)
+                {
+                    DocumentMetadataText = graphSummary.HeaderLine;
+                    DocumentText = graphSummary.SummaryText;
+                    ShowDocumentLineNumbers = false;
+                    StatusMessage = $"Opened graph preview '{read.VirtualPath}' ({graphSummary.NodeCount} nodes, {graphSummary.EdgeCount} edges).";
+                    return;
+                }
+            }
 
             if (ImageDocumentExtensions.Contains(ext) && !string.IsNullOrEmpty(read.Base64))
             {
@@ -2957,6 +3134,18 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
                 return;
             }
 
+            if (ext is ".psg" or ".dgr" or ".tgr")
+            {
+                GraphAssetPreviewSummary? graphSummary = AssetPreviewMetadataService.TryBuildGraphPreviewSummary(_assets.Workspace, read.VirtualPath);
+                if (graphSummary is not null)
+                {
+                    PreviewMetadataText = graphSummary.HeaderLine;
+                    AssetPreviewText = graphSummary.SummaryText;
+                    StatusMessage = $"Previewed graph '{read.VirtualPath}' ({graphSummary.NodeCount} nodes, {graphSummary.EdgeCount} edges).";
+                    return;
+                }
+            }
+
             if (ext is ".datc64" or ".datcl64" or ".dat64" or ".dat")
             {
                 IsDatPreviewVisible = true;
@@ -3049,9 +3238,20 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
         height = 0;
 
         string fmtLabel = ext.TrimStart('.').ToUpperInvariant();
-        metadata = ext == ".dds"
-            ? FormatDdsMetadata(virtualPath, imgBytes, source)
-            : $"{fmtLabel} Image  •  {imgBytes.Length:N0} bytes  •  source={source}";
+        if (ext == ".dds")
+        {
+            DdsHeaderInfo ddsInfo = AssetPreviewMetadataService.ParseDdsHeader(imgBytes);
+            metadata = AssetPreviewMetadataService.FormatDdsSummary(ddsInfo, source);
+        }
+        else if (ext == ".png")
+        {
+            PngHeaderInfo pngInfo = AssetPreviewMetadataService.ParsePngHeader(imgBytes);
+            metadata = AssetPreviewMetadataService.FormatPngSummary(pngInfo, source);
+        }
+        else
+        {
+            metadata = $"{fmtLabel} Image  •  {imgBytes.Length:N0} bytes  •  source={source}";
+        }
 
         try
         {
@@ -3081,7 +3281,10 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
                 var bmp = new Bitmap(ms);
                 width = bmp.PixelSize.Width;
                 height = bmp.PixelSize.Height;
-                metadata = $"{fmtLabel} Image  •  {width}×{height}  •  {imgBytes.Length:N0} bytes  •  source={source}";
+                if (ext != ".png")
+                {
+                    metadata = $"{fmtLabel} Image  •  {width}×{height}  •  {imgBytes.Length:N0} bytes  •  source={source}";
+                }
                 bitmap = bmp;
                 return true;
             }
@@ -3091,7 +3294,10 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
                 {
                     width = decoded.Width;
                     height = decoded.Height;
-                    metadata = $"{fmtLabel} Image  •  {width}×{height}  •  {imgBytes.Length:N0} bytes  •  source={source}";
+                    if (ext != ".png")
+                    {
+                        metadata = $"{fmtLabel} Image  •  {width}×{height}  •  {imgBytes.Length:N0} bytes  •  source={source}";
+                    }
                     bitmap = CreateAvaloniaBitmap(decoded);
                     return true;
                 }
@@ -3518,6 +3724,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
         PreviewBitmap = null;
         DocumentBitmap = null;
         LiveConsole.Dispose();
+        ModPackager.Dispose();
         LiveBridge.Dispose();
         if (_ownsAssetService)
         {

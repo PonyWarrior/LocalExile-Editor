@@ -117,11 +117,20 @@
                   CornerRadius="4"
                   Padding="8">
             <DockPanel>
-              <TextBlock DockPanel.Dock="Top"
-                         Text="Row Inspector"
-                         FontWeight="SemiBold"
-                         Foreground="{DynamicResource TextPrimary}"
-                         Margin="0,0,0,6" />
+              <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto" Margin="0,0,0,6">
+                <TextBlock Grid.Column="0"
+                           Text="Row Inspector"
+                           FontWeight="SemiBold"
+                           Foreground="{DynamicResource TextPrimary}"
+                           VerticalAlignment="Center" />
+                <Button Grid.Column="1"
+                        Classes="SubtleButton"
+                        Content="Find Usages"
+                        Command="{Binding FindRowUsagesCommand}"
+                        Padding="8,2"
+                        FontSize="11"
+                        ToolTip.Tip="Find all references to this row's ID across workspace and stock assets" />
+              </Grid>
               <StackPanel DockPanel.Dock="Bottom" Spacing="5" Margin="0,8,0,0">
                 <Button Classes="PrimaryButton"
                         Content="Apply Row Changes"

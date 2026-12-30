@@ -371,6 +371,7 @@ public sealed class GraphViewModel : ViewModelBase
     private readonly IAssetService _assets;
     private readonly Action _onTransactionChanged;
     private readonly Action<GraphNodeViewModel>? _onJumpToPassiveSkills;
+    private readonly Action<string>? _onFindUsages;
     private readonly Func<bool>? _isLiveMode;
     private readonly ServerPassiveSyncService? _serverPassiveSync;
     private readonly Func<bool>? _canRestartServer;
@@ -463,11 +464,13 @@ public sealed class GraphViewModel : ViewModelBase
         ICommand? restartServerCommand = null,
         Func<bool>? canRestartServer = null,
         ICommand? undoCommand = null,
-        ICommand? redoCommand = null)
+        ICommand? redoCommand = null,
+        Action<string>? onFindUsages = null)
     {
         _assets = assets ?? throw new ArgumentNullException(nameof(assets));
         _onTransactionChanged = onTransactionChanged ?? throw new ArgumentNullException(nameof(onTransactionChanged));
         _onJumpToPassiveSkills = onJumpToPassiveSkills;
+        _onFindUsages = onFindUsages;
         _isLiveMode = isLiveMode;
         _serverPassiveSync = serverPassiveSync;
         _canRestartServer = canRestartServer;
@@ -503,6 +506,16 @@ public sealed class GraphViewModel : ViewModelBase
             }
         });
         ToggleAlignmentGuidesCommand = new RelayCommand(() => ShowAlignmentGuides = !ShowAlignmentGuides);
+        FindPassiveUsagesCommand = new RelayCommand(() =>
+        {
+            string? query = !string.IsNullOrWhiteSpace(_loadedPassiveEffect?.Id)
+                ? _loadedPassiveEffect.Id
+                : SelectedNode?.Id;
+            if (!string.IsNullOrWhiteSpace(query))
+            {
+                _onFindUsages?.Invoke(query);
+            }
+        });
         CloseQuickAddCommand = new RelayCommand(CloseQuickAdd);
         CommitQuickAddCommand = new RelayCommand(p => CommitQuickAdd(p as QuickAddItem));
 
@@ -1285,6 +1298,7 @@ public sealed class GraphViewModel : ViewModelBase
     public ICommand ToggleMiniMapCommand { get; }
     public ICommand ToggleInGamePreviewCommand { get; }
     public ICommand ToggleAlignmentGuidesCommand { get; }
+    public ICommand FindPassiveUsagesCommand { get; }
     public ICommand CloseQuickAddCommand { get; }
     public ICommand CommitQuickAddCommand { get; }
     public ICommand AddNodeAtContextCommand { get; }

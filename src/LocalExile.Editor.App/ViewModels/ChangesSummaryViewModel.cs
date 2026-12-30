@@ -10,14 +10,19 @@ public sealed class ChangedFileItemViewModel : ViewModelBase
     public ChangedFileItemViewModel(
         WorkspaceFileChangeSummary summary,
         Action<string> onRevert,
-        Action<string> onOpen)
+        Action<string> onOpen,
+        Action<string>? onExportDatPatch = null)
     {
         Summary = summary;
         RevertCommand = new RelayCommand(() => onRevert(summary.VirtualPath), () => summary.CanRevertToStock);
         OpenCommand = new RelayCommand(() => onOpen(summary.VirtualPath));
+        IsDatFile = summary.VirtualPath.EndsWith(".datc64", StringComparison.OrdinalIgnoreCase);
+        ExportDatPatchCommand = new RelayCommand(() => onExportDatPatch?.Invoke(summary.VirtualPath), () => IsDatFile && onExportDatPatch is not null);
     }
 
     public WorkspaceFileChangeSummary Summary { get; }
+    public bool IsDatFile { get; }
+    public ICommand ExportDatPatchCommand { get; }
     public string VirtualPath => Summary.VirtualPath;
     public string FileName => Summary.FileName;
     public string ChangeKind => Summary.ChangeKind;
@@ -62,6 +67,7 @@ public sealed class ChangesSummaryViewModel : ViewModelBase
     private readonly IAssetService _assets;
     private readonly Action _onWorkspaceChanged;
     private readonly Action<string> _onOpenFile;
+    private readonly Action<string?>? _onExportDatPatch;
     private readonly ServerPassiveSyncService? _serverPassiveSync;
 
     private string _newSnapshotName = string.Empty;
@@ -72,15 +78,18 @@ public sealed class ChangesSummaryViewModel : ViewModelBase
         IAssetService assets,
         Action onWorkspaceChanged,
         Action<string> onOpenFile,
-        ServerPassiveSyncService? serverPassiveSync = null)
+        ServerPassiveSyncService? serverPassiveSync = null,
+        Action<string?>? onExportDatPatch = null)
     {
         _assets = assets ?? throw new ArgumentNullException(nameof(assets));
         _onWorkspaceChanged = onWorkspaceChanged ?? throw new ArgumentNullException(nameof(onWorkspaceChanged));
         _onOpenFile = onOpenFile ?? throw new ArgumentNullException(nameof(onOpenFile));
         _serverPassiveSync = serverPassiveSync;
+        _onExportDatPatch = onExportDatPatch;
 
         RefreshCommand = new RelayCommand(Refresh);
         CreateSnapshotCommand = new RelayCommand(CreateSnapshot);
+        ExportDatPatchCommand = new RelayCommand(() => _onExportDatPatch?.Invoke(null));
         RequestResetAllCommand = new RelayCommand(() => IsConfirmingResetAll = true);
         CancelResetAllCommand = new RelayCommand(() => IsConfirmingResetAll = false);
         ConfirmResetAllCommand = new RelayCommand(ExecuteResetAllToStock);
@@ -91,6 +100,7 @@ public sealed class ChangesSummaryViewModel : ViewModelBase
 
     public ICommand RefreshCommand { get; }
     public ICommand CreateSnapshotCommand { get; }
+    public ICommand ExportDatPatchCommand { get; }
     public ICommand RequestResetAllCommand { get; }
     public ICommand CancelResetAllCommand { get; }
     public ICommand ConfirmResetAllCommand { get; }
@@ -124,7 +134,7 @@ public sealed class ChangesSummaryViewModel : ViewModelBase
         WorkspaceChangesReport report = _assets.Snapshots.BuildChangesSummary();
         foreach (WorkspaceFileChangeSummary file in report.Files)
         {
-            ChangedFiles.Add(new ChangedFileItemViewModel(file, RevertSingleFile, _onOpenFile));
+            ChangedFiles.Add(new ChangedFileItemViewModel(file, RevertSingleFile, _onOpenFile, path => _onExportDatPatch?.Invoke(path)));
         }
 
         Snapshots.Clear();
