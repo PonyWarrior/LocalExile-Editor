@@ -115,6 +115,10 @@ public sealed class OsServerRestartRunner : IServerRestartRunner
             }
         };
 
+        var exitedTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        proc.EnableRaisingEvents = true;
+        proc.Exited += (_, _) => exitedTcs.TrySetResult();
+
         if (!proc.Start())
         {
             throw new InvalidOperationException($"Process.Start returned false for '{psi.FileName}'.");
@@ -122,13 +126,19 @@ public sealed class OsServerRestartRunner : IServerRestartRunner
 
         proc.BeginOutputReadLine();
         proc.BeginErrorReadLine();
+        if (proc.HasExited)
+        {
+            exitedTcs.TrySetResult();
+        }
 
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeoutCts.CancelAfter(TimeSpan.FromSeconds(30));
+        timeoutCts.CancelAfter(TimeSpan.FromSeconds(45));
 
         try
         {
-            await proc.WaitForExitAsync(timeoutCts.Token).ConfigureAwait(false);
+            // Await proc.Exited rather than WaitForExitAsync, which also waits for redirected stream EOF
+            // and would stall until timeout when a detached child server inherits stdout/stderr handles.
+            await exitedTcs.Task.WaitAsync(timeoutCts.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
@@ -144,7 +154,7 @@ public sealed class OsServerRestartRunner : IServerRestartRunner
                 // Ignore cleanup failure on timeout.
             }
 
-            return new ServerRestartRunResult(-1, "Server restart script timed out after 30s.");
+            return new ServerRestartRunResult(-1, "Server restart script timed out after 45s.");
         }
         catch (OperationCanceledException)
         {
