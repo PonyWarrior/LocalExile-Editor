@@ -1,10 +1,16 @@
+using System.Buffers.Binary;
 using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Windows.Input;
+using Avalonia;
+using Avalonia.Media.Imaging;
+using Avalonia.Platform;
+using LocalExile.Client.AssetPipeline.Dds;
 using LocalExile.Editor.Core.Diagnostics;
 using LocalExile.Editor.Core.Services;
 using LocalExile.Editor.Core.Tools;
@@ -54,6 +60,11 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
         ".mat", ".fxgraph", ".ffx", ".env",
     };
 
+    private static readonly HashSet<string> SqliteExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".db", ".sqlite", ".sqlite3",
+    };
+
     private readonly IAssetService _assets;
     private readonly bool _ownsAssetService;
     private LiveMcpOptions _liveOptions;
@@ -64,6 +75,13 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
     private string _extensionFilter = string.Empty;
     private WorkspaceFileEntry? _selectedAsset;
     private string _assetPreviewText = "Select an asset from the VFS browser to preview its content and diagnostics.";
+    private string _previewMetadataText = string.Empty;
+    private Bitmap? _previewBitmap;
+    private bool _isImagePreviewVisible;
+    private bool _isTextPreviewVisible = true;
+    private bool _isTextPreviewReadOnly = true;
+    private bool _isDatPreviewVisible;
+    private bool _canStageTextEdit;
     private string _validationSummary = string.Empty;
 
     private string? _selectedSqliteDatabase;
@@ -163,6 +181,8 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
 
         RefreshAssetsCommand = new RelayCommand(RefreshAssets);
         ValidateSelectedAssetCommand = new RelayCommand(ValidateSelectedAsset);
+        StageAssetEditCommand = new RelayCommand(StageSelectedAssetEdit);
+        OpenSelectedInDataTablesCommand = new RelayCommand(OpenSelectedInDataTables);
         RunSqlQueryCommand = new RelayCommand(ExecuteSqlQuery);
         ValidateSelectedGraphCommand = new RelayCommand(ValidateSelectedGraph);
         AddPsgNodeCommand = new RelayCommand(AddPsgNode);
@@ -343,7 +363,58 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
     public string AssetPreviewText
     {
         get => _assetPreviewText;
-        private set => SetField(ref _assetPreviewText, value);
+        set => SetField(ref _assetPreviewText, value);
+    }
+
+    public string PreviewMetadataText
+    {
+        get => _previewMetadataText;
+        private set => SetField(ref _previewMetadataText, value);
+    }
+
+    public Bitmap? PreviewBitmap
+    {
+        get => _previewBitmap;
+        private set
+        {
+            if (!ReferenceEquals(_previewBitmap, value))
+            {
+                Bitmap? old = _previewBitmap;
+                _previewBitmap = value;
+                OnPropertyChanged();
+                old?.Dispose();
+            }
+        }
+    }
+
+    public bool IsImagePreviewVisible
+    {
+        get => _isImagePreviewVisible;
+        private set => SetField(ref _isImagePreviewVisible, value);
+    }
+
+    public bool IsTextPreviewVisible
+    {
+        get => _isTextPreviewVisible;
+        private set => SetField(ref _isTextPreviewVisible, value);
+    }
+
+    public bool IsTextPreviewReadOnly
+    {
+        get => _isTextPreviewReadOnly;
+        private set => SetField(ref _isTextPreviewReadOnly, value);
+    }
+
+    public bool IsDatPreviewVisible
+    {
+        get => _isDatPreviewVisible;
+        private set => SetField(ref _isDatPreviewVisible, value);
+    }
+
+    public bool CanStageTextEdit
+    {
+        get => _canStageTextEdit;
+        private set => SetField(ref _canStageTextEdit, value);
     }
 
     public string ValidationSummary
@@ -551,6 +622,8 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
     public ICommand SelectTabCommand { get; }
     public ICommand RefreshAssetsCommand { get; }
     public ICommand ValidateSelectedAssetCommand { get; }
+    public ICommand StageAssetEditCommand { get; }
+    public ICommand OpenSelectedInDataTablesCommand { get; }
     public ICommand RunSqlQueryCommand { get; }
     public ICommand ValidateSelectedGraphCommand { get; }
     public ICommand AddPsgNodeCommand { get; }
@@ -733,14 +806,9 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
     public void RefreshSqliteDatabases()
     {
         SqliteDatabases.Clear();
-        foreach (WorkspaceFileEntry entry in _assets.Workspace.ListFiles(limit: 500, includeStock: false))
+        foreach (WorkspaceFileEntry entry in _assets.Workspace.ListFilesByExtensions(SqliteExtensions, limit: 200, includeStock: false))
         {
-            if (entry.Extension.Equals(".db", StringComparison.OrdinalIgnoreCase)
-                || entry.Extension.Equals(".sqlite", StringComparison.OrdinalIgnoreCase)
-                || entry.Extension.Equals(".sqlite3", StringComparison.OrdinalIgnoreCase))
-            {
-                SqliteDatabases.Add(entry.VirtualPath);
-            }
+            SqliteDatabases.Add(entry.VirtualPath);
         }
 
         if (SqliteDatabases.Count > 0 && SelectedSqliteDatabase is null)
@@ -1285,9 +1353,72 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
         StatusMessage = $"Live status refreshed — Client: {ClientConnectionStatus} | Server: {ServerConnectionStatus}";
     }
 
+    public void StageSelectedAssetEdit()
+    {
+        if (SelectedAsset is null)
+        {
+            StatusMessage = "No asset selected to stage.";
+            return;
+        }
+
+        if (!AllowWrites)
+        {
+            StatusMessage = $"Write blocked ({EditorErrorCodes.ReadOnlyMode}): launch with --allow-writes to stage edits.";
+            return;
+        }
+
+        if (!CanStageTextEdit)
+        {
+            StatusMessage = "Only text/structured files can be edited directly here.";
+            return;
+        }
+
+        try
+        {
+            AssetOperationResult<AssetReadResult> res = _assets.PatchAsset(
+                SelectedAsset.VirtualPath,
+                new AssetPatchRequest(Text: AssetPreviewText));
+            RefreshTransactionState();
+            StatusMessage = res.Ok
+                ? $"Saved/staged edit to '{SelectedAsset.VirtualPath}' ({res.TransactionId})."
+                : $"Stage edit failed ({res.ErrorCode}): {res.ErrorMessage}";
+        }
+        catch (Exception ex)
+        {
+            StatusMessage = $"Stage edit error: {ex.Message}";
+        }
+    }
+
+    public void OpenSelectedInDataTables()
+    {
+        if (SelectedAsset is null)
+        {
+            return;
+        }
+
+        ActiveSection = EditorWorkspaceSection.DataSqlite;
+        string ext = Path.GetExtension(SelectedAsset.VirtualPath).ToLowerInvariant();
+        if (ext is ".db" or ".sqlite" or ".sqlite3")
+        {
+            DataTableEditor.SelectedDatabase = SelectedAsset.VirtualPath;
+        }
+        else
+        {
+            StatusMessage = $"Switched to Data Tables (inspecting '{SelectedAsset.VirtualPath}' in Workspace Explorer).";
+        }
+    }
+
     private void LoadSelectedAssetPreview()
     {
         ValidationSummary = string.Empty;
+        PreviewBitmap = null;
+        IsImagePreviewVisible = false;
+        IsDatPreviewVisible = false;
+        IsTextPreviewVisible = true;
+        IsTextPreviewReadOnly = true;
+        CanStageTextEdit = false;
+        PreviewMetadataText = string.Empty;
+
         if (SelectedAsset is null)
         {
             AssetPreviewText = "Select an asset from the VFS browser to preview its content.";
@@ -1297,26 +1428,215 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
         try
         {
             AssetReadResult read = _assets.ReadAsset(SelectedAsset.VirtualPath);
+            string ext = Path.GetExtension(read.VirtualPath).ToLowerInvariant();
+
+            if (ext == ".dds" && !string.IsNullOrEmpty(read.Base64))
+            {
+                byte[] ddsBytes = Convert.FromBase64String(read.Base64);
+                string meta = FormatDdsMetadata(read.VirtualPath, ddsBytes, read.Source);
+                PreviewMetadataText = meta;
+
+                try
+                {
+                    if (PureImageCodec.TryDecode(ddsBytes, ".dds", out RgbaImage? img) && img is not null)
+                    {
+                        PreviewBitmap = CreateAvaloniaBitmap(img);
+                        IsImagePreviewVisible = true;
+                        IsTextPreviewVisible = false;
+                        StatusMessage = $"Previewed DDS texture '{read.VirtualPath}' ({img.Width}x{img.Height}, {ddsBytes.Length} bytes).";
+                        return;
+                    }
+                }
+                catch (Exception decodeEx)
+                {
+                    meta += $"\nDecode warning: {decodeEx.Message}";
+                    PreviewMetadataText = meta;
+                }
+
+                AssetPreviewText = $"{meta}\n\n{FormatHexDump(ddsBytes, 512)}";
+                StatusMessage = $"Previewed DDS metadata/hex for '{read.VirtualPath}' ({ddsBytes.Length} bytes).";
+                return;
+            }
+
+            if (ext is ".datc64" or ".datcl64" or ".db" or ".sqlite" or ".sqlite3" && read.Parsed is not null)
+            {
+                IsDatPreviewVisible = true;
+                PreviewMetadataText = $"Structured table '{read.VirtualPath}' ({read.Format.ToUpperInvariant()}, {read.SizeBytes:N0} bytes, source={read.Source})";
+                AssetPreviewText = JsonSerializer.Serialize(read.Parsed, PrettyJson);
+                StatusMessage = $"Previewed structured table '{read.VirtualPath}' ({read.SizeBytes:N0} bytes).";
+                return;
+            }
+
             if (!read.IsBinary && read.Text is not null)
             {
+                PreviewMetadataText = $"{read.VirtualPath}  •  {read.Format.ToUpperInvariant()}  •  {read.SizeBytes:N0} bytes  •  source={read.Source}" +
+                                      (AllowWrites ? "  •  editable" : "  •  read-only");
+                IsTextPreviewReadOnly = !AllowWrites;
+                CanStageTextEdit = AllowWrites;
                 AssetPreviewText = read.Text;
             }
             else if (read.Parsed is not null)
             {
+                PreviewMetadataText = $"Binary structured asset '{read.VirtualPath}' ({read.Format.ToUpperInvariant()}, {read.SizeBytes:N0} bytes, source={read.Source})";
                 AssetPreviewText = JsonSerializer.Serialize(read.Parsed, PrettyJson);
+            }
+            else if (!string.IsNullOrEmpty(read.Base64))
+            {
+                byte[] rawBytes = Convert.FromBase64String(read.Base64);
+                string headerSummary = read.VirtualPath.EndsWith(".dds.header", StringComparison.OrdinalIgnoreCase)
+                    ? FormatDdsHeaderFileSummary(rawBytes)
+                    : string.Empty;
+                PreviewMetadataText = $"Binary asset '{read.VirtualPath}' ({read.Format.ToUpperInvariant()}, {read.SizeBytes:N0} bytes, source={read.Source})";
+                var sb = new StringBuilder();
+                sb.AppendLine(PreviewMetadataText);
+                if (!string.IsNullOrEmpty(headerSummary))
+                {
+                    sb.AppendLine();
+                    sb.AppendLine(headerSummary);
+                }
+
+                sb.AppendLine();
+                sb.AppendLine("Hex / ASCII Dump (first 512 bytes):");
+                sb.Append(FormatHexDump(rawBytes, 512));
+                AssetPreviewText = sb.ToString();
             }
             else
             {
-                AssetPreviewText = $"Binary asset '{read.VirtualPath}' ({read.Format}, {read.SizeBytes} bytes, source={read.Source}).";
+                PreviewMetadataText = $"Binary asset '{read.VirtualPath}' ({read.Format.ToUpperInvariant()}, {read.SizeBytes:N0} bytes, source={read.Source})";
+                AssetPreviewText = PreviewMetadataText;
             }
 
-            StatusMessage = $"Previewed '{read.VirtualPath}' ({read.SizeBytes} bytes).";
+            StatusMessage = $"Previewed '{read.VirtualPath}' ({read.SizeBytes:N0} bytes).";
         }
         catch (Exception ex)
         {
+            PreviewMetadataText = string.Empty;
             AssetPreviewText = $"Failed to read '{SelectedAsset.VirtualPath}': {ex.Message}";
             StatusMessage = AssetPreviewText;
         }
+    }
+
+    private static Bitmap CreateAvaloniaBitmap(RgbaImage image)
+    {
+        var pixelSize = new PixelSize(image.Width, image.Height);
+        var wb = new WriteableBitmap(pixelSize, new Vector(96, 96), PixelFormat.Rgba8888, AlphaFormat.Unpremul);
+        using ILockedFramebuffer fb = wb.Lock();
+        int rowBytes = image.Width * 4;
+        for (int y = 0; y < image.Height; y++)
+        {
+            Marshal.Copy(image.Pixels, y * rowBytes, fb.Address + (y * fb.RowBytes), rowBytes);
+        }
+
+        return wb;
+    }
+
+    private static string FormatDdsMetadata(string path, ReadOnlySpan<byte> bytes, string source)
+    {
+        if (bytes.Length < 128 || BinaryPrimitives.ReadUInt32LittleEndian(bytes[..4]) != 0x20534444u)
+        {
+            return $"DDS Texture: {path}  •  {bytes.Length:N0} bytes  •  source={source} (unrecognized header)";
+        }
+
+        uint height = BinaryPrimitives.ReadUInt32LittleEndian(bytes.Slice(12, 4));
+        uint width = BinaryPrimitives.ReadUInt32LittleEndian(bytes.Slice(16, 4));
+        uint mipCount = BinaryPrimitives.ReadUInt32LittleEndian(bytes.Slice(28, 4));
+        uint fourCc = BinaryPrimitives.ReadUInt32LittleEndian(bytes.Slice(84, 4));
+        string formatDesc;
+
+        if (fourCc == 0x30315844u && bytes.Length >= 148)
+        {
+            uint dxgi = BinaryPrimitives.ReadUInt32LittleEndian(bytes.Slice(128, 4));
+            formatDesc = $"DXGI {dxgi} ({DescribeDxgiFormat(dxgi)})";
+        }
+        else if (fourCc != 0)
+        {
+            string cc = Encoding.ASCII.GetString(bytes.Slice(84, 4));
+            formatDesc = $"FourCC '{cc}'";
+        }
+        else
+        {
+            uint bitCount = BinaryPrimitives.ReadUInt32LittleEndian(bytes.Slice(88, 4));
+            formatDesc = $"Uncompressed {bitCount}-bit";
+        }
+
+        return $"DDS Texture  •  {width}×{height}  •  {formatDesc}  •  Mips: {Math.Max(1u, mipCount)}  •  {bytes.Length:N0} bytes  •  source={source}";
+    }
+
+    private static string FormatDdsHeaderFileSummary(ReadOnlySpan<byte> bytes)
+    {
+        if (bytes.Length < 28)
+        {
+            return "PoE .dds.header (short header < 28 bytes)";
+        }
+
+        uint version = BinaryPrimitives.ReadUInt32LittleEndian(bytes.Slice(0, 4));
+        uint width = BinaryPrimitives.ReadUInt32LittleEndian(bytes.Slice(4, 4));
+        uint height = BinaryPrimitives.ReadUInt32LittleEndian(bytes.Slice(8, 4));
+        uint mips = BinaryPrimitives.ReadUInt32LittleEndian(bytes.Slice(12, 4));
+        uint poeFormat = BinaryPrimitives.ReadUInt32LittleEndian(bytes.Slice(16, 4));
+        uint embeddedLen = BinaryPrimitives.ReadUInt32LittleEndian(bytes.Slice(20, 4));
+        uint fullLen = BinaryPrimitives.ReadUInt32LittleEndian(bytes.Slice(24, 4));
+        return $"PoE DDS Header (v{version}): {width}×{height}, mips={mips}, poeFormat={poeFormat} (0x{poeFormat:X}), embeddedMipTail={embeddedLen:N0}B, fullDdsLen={fullLen:N0}B";
+    }
+
+    private static string DescribeDxgiFormat(uint dxgi) => dxgi switch
+    {
+        28 => "R8G8B8A8_UNORM",
+        29 => "R8G8B8A8_UNORM_SRGB",
+        71 => "BC1_UNORM",
+        72 => "BC1_UNORM_SRGB",
+        74 => "BC2_UNORM",
+        77 => "BC3_UNORM",
+        78 => "BC3_UNORM_SRGB",
+        80 => "BC4_UNORM",
+        83 => "BC5_UNORM",
+        87 => "B8G8R8A8_UNORM",
+        98 => "BC7_UNORM",
+        99 => "BC7_UNORM_SRGB",
+        _ => "Unknown",
+    };
+
+    public static string FormatHexDump(ReadOnlySpan<byte> bytes, int maxBytes = 512)
+    {
+        int len = Math.Min(bytes.Length, maxBytes);
+        var sb = new StringBuilder(len * 4);
+        for (int offset = 0; offset < len; offset += 16)
+        {
+            sb.Append($"{offset:X8}  ");
+            int lineLen = Math.Min(16, len - offset);
+            for (int i = 0; i < 16; i++)
+            {
+                if (i == 8)
+                {
+                    sb.Append(' ');
+                }
+
+                if (i < lineLen)
+                {
+                    sb.Append($"{bytes[offset + i]:X2} ");
+                }
+                else
+                {
+                    sb.Append("   ");
+                }
+            }
+
+            sb.Append(" |");
+            for (int i = 0; i < lineLen; i++)
+            {
+                byte b = bytes[offset + i];
+                sb.Append(b is >= 0x20 and <= 0x7E ? (char)b : '.');
+            }
+
+            sb.AppendLine("|");
+        }
+
+        if (bytes.Length > len)
+        {
+            sb.AppendLine($"... ({bytes.Length - len:N0} more bytes)");
+        }
+
+        return sb.ToString().TrimEnd();
     }
 
     private static LiveEndpointConfig? SafeResolve(Func<LiveEndpointConfig?> resolver)
@@ -1348,6 +1668,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
 
     public void Dispose()
     {
+        PreviewBitmap = null;
         LiveBridge.Dispose();
         if (_ownsAssetService)
         {

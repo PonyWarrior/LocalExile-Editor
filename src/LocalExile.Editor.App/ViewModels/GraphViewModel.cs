@@ -118,8 +118,12 @@ public sealed class GraphEdgeViewModel : ViewModelBase
 /// </summary>
 public sealed class GraphViewModel : ViewModelBase
 {
-    private const double NodeCenterOffsetX = 72.0;
-    private const double NodeCenterOffsetY = 24.0;
+    private const double NodeWidth = 168.0;
+    private const double NodeHeight = 56.0;
+    private const double NodeCenterOffsetX = NodeWidth / 2.0;
+    private const double NodeCenterOffsetY = NodeHeight / 2.0;
+
+    public event EventHandler? GraphLoaded;
 
     private readonly IAssetService _assets;
     private readonly Action _onTransactionChanged;
@@ -160,6 +164,11 @@ public sealed class GraphViewModel : ViewModelBase
     public ObservableCollection<GraphNodeViewModel> Nodes { get; } = [];
     public ObservableCollection<GraphEdgeViewModel> Edges { get; } = [];
     public ObservableCollection<EditorDiagnostic> Diagnostics { get; } = [];
+
+    public bool HasNoNodes => Nodes.Count == 0;
+    public string GraphStatsText => string.IsNullOrEmpty(LoadedFormat)
+        ? "No graph loaded"
+        : $"{LoadedFormat.ToUpperInvariant()}  •  {Nodes.Count} node(s), {Edges.Count} edge(s)";
 
     public WorkspaceFileEntry? SelectedGraphAsset
     {
@@ -298,10 +307,13 @@ public sealed class GraphViewModel : ViewModelBase
         {
             GraphDocumentResult doc = _assets.Graph.Inspect(SelectedGraphAsset.VirtualPath);
             ApplyDocument(doc);
+            GraphLoaded?.Invoke(this, EventArgs.Empty);
             StatusMessage = $"Loaded '{doc.VirtualPath}' ({doc.Format}): {doc.Nodes.Count} node(s), {doc.Edges.Count} edge(s).";
         }
         catch (Exception ex)
         {
+            OnPropertyChanged(nameof(HasNoNodes));
+            OnPropertyChanged(nameof(GraphStatsText));
             StatusMessage = $"Failed to load graph: {ex.Message}";
         }
     }
@@ -317,6 +329,33 @@ public sealed class GraphViewModel : ViewModelBase
         PanX = 0;
         PanY = 0;
         Zoom = 1.0;
+    }
+
+    public void FitToView(double viewportWidth, double viewportHeight, double padding = 48.0)
+    {
+        if (Nodes.Count == 0 || viewportWidth <= 0 || viewportHeight <= 0)
+        {
+            ResetView();
+            return;
+        }
+
+        double minX = Nodes.Min(static n => n.X);
+        double minY = Nodes.Min(static n => n.Y);
+        double maxX = Nodes.Max(static n => n.X + NodeWidth);
+        double maxY = Nodes.Max(static n => n.Y + NodeHeight);
+
+        double contentW = Math.Max(NodeWidth, maxX - minX);
+        double contentH = Math.Max(NodeHeight, maxY - minY);
+        double availW = Math.Max(100.0, viewportWidth - (padding * 2.0));
+        double availH = Math.Max(100.0, viewportHeight - (padding * 2.0));
+
+        double fitZoom = Math.Clamp(Math.Min(availW / contentW, availH / contentH), 0.25, 1.5);
+        Zoom = Math.Round(fitZoom, 3);
+
+        double scaledW = contentW * Zoom;
+        double scaledH = contentH * Zoom;
+        PanX = Math.Round(((viewportWidth - scaledW) / 2.0) - (minX * Zoom), 1);
+        PanY = Math.Round(((viewportHeight - scaledH) / 2.0) - (minY * Zoom), 1);
     }
 
     public bool SelectNode(string nodeId)
@@ -587,6 +626,9 @@ public sealed class GraphViewModel : ViewModelBase
         {
             Diagnostics.Add(d);
         }
+
+        OnPropertyChanged(nameof(HasNoNodes));
+        OnPropertyChanged(nameof(GraphStatsText));
     }
 
     private void SyncEdgesForNode(GraphNodeViewModel node)

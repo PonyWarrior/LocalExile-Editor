@@ -101,8 +101,17 @@ public sealed class AssetService : IAssetService
     public AssetReadResult ReadAsset(string virtualPath)
     {
         string canonical = Workspace.NormalizeVirtualPath(virtualPath);
-        byte[] bytes = Workspace.ReadBytes(canonical, out string source);
         string ext = Path.GetExtension(canonical).ToLowerInvariant();
+
+        if (ext is ".db" or ".sqlite" or ".sqlite3")
+        {
+            string full = Workspace.ResolveWorkspaceFullPath(canonical);
+            int sizeBytes = File.Exists(full) ? (int)Math.Min(new FileInfo(full).Length, int.MaxValue) : -1;
+            SqliteSchemaResult schema = Data.GetSqliteSchema(canonical);
+            return new AssetReadResult(canonical, "workspace", "sqlite", sizeBytes, IsBinary: true, Parsed: schema);
+        }
+
+        byte[] bytes = Workspace.ReadBytes(canonical, out string source);
 
         if (ext == ".psg")
         {
@@ -116,13 +125,9 @@ public sealed class AssetService : IAssetService
             return new AssetReadResult(canonical, source, ext.TrimStart('.'), bytes.Length, IsBinary: true, Parsed: dat);
         }
 
-        if (ext is ".db" or ".sqlite" or ".sqlite3")
-        {
-            SqliteSchemaResult schema = Data.GetSqliteSchema(canonical);
-            return new AssetReadResult(canonical, source, "sqlite", bytes.Length, IsBinary: true, Parsed: schema);
-        }
-
-        if (ext is ".dds" or ".smd" or ".fmt" or ".ast" or ".ogg" or ".bank" or ".bk2")
+        if (ext is ".dds" or ".smd" or ".fmt" or ".ast" or ".ogg" or ".bank" or ".bk2"
+            || canonical.EndsWith(".dds.header", StringComparison.OrdinalIgnoreCase)
+            || IsLikelyBinary(bytes, ext))
         {
             return new AssetReadResult(canonical, source, ext.TrimStart('.'), bytes.Length, IsBinary: true, Base64: Convert.ToBase64String(bytes));
         }
@@ -280,6 +285,44 @@ public sealed class AssetService : IAssetService
             transactionId: rec.Id,
             mutated: result.RestoredPaths,
             diff: rec.Diff);
+    }
+
+    private static bool IsLikelyBinary(ReadOnlySpan<byte> bytes, string ext)
+    {
+        if (ext is ".header" or ".fnt" or ".ttf" or ".otf" or ".wav" or ".mp3" or ".fsb" or ".gpk"
+            or ".bundle" or ".epk" or ".bin" or ".tgm" or ".tdt" or ".tgt" or ".png" or ".jpg" or ".webp" or ".bmp" or ".tga")
+        {
+            return true;
+        }
+
+        if (bytes.Length == 0)
+        {
+            return false;
+        }
+
+        // Preserve UTF-16 LE/BE text files (.ao, .ot, .it, etc.)
+        if (bytes.Length >= 2 && ((bytes[0] == 0xFF && bytes[1] == 0xFE) || (bytes[0] == 0xFE && bytes[1] == 0xFF)))
+        {
+            return false;
+        }
+
+        int sampleLen = Math.Min(bytes.Length, 2048);
+        int controlCount = 0;
+        for (int i = 0; i < sampleLen; i++)
+        {
+            byte b = bytes[i];
+            if (b == 0)
+            {
+                return true;
+            }
+
+            if (b < 0x20 && b is not (0x09 or 0x0A or 0x0D))
+            {
+                controlCount++;
+            }
+        }
+
+        return controlCount > (sampleLen / 20);
     }
 
     private static byte[] EncodeTextForPath(string canonical, string text)

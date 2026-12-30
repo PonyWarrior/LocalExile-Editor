@@ -166,35 +166,76 @@
       <TextBlock Grid.Row="0" Text="{Binding ActiveSectionTitle}" FontSize="18" FontWeight="SemiBold" Foreground="#F0F6FC" Margin="0,0,0,10" />
 
       <!-- 1. Assets & VFS Explorer -->
-      <Grid Grid.Row="1" IsVisible="{Binding IsAssetsVfsSelected}" ColumnDefinitions="320,12,*" RowDefinitions="Auto,8,*">
-        <StackPanel Grid.Row="0" Grid.ColumnSpan="3" Orientation="Horizontal" Spacing="8">
-          <TextBox Width="240" PlaceholderText="Search virtual paths..." Text="{Binding SearchQuery}" />
-          <TextBox Width="110" PlaceholderText=".ui / .psg" Text="{Binding ExtensionFilter}" />
-          <Button Content="Refresh" Command="{Binding RefreshAssetsCommand}" />
-          <Button Content="Open In Tab" Command="{Binding OpenAssetTabCommand}" />
-          <Button Content="Validate Selected" Command="{Binding ValidateSelectedAssetCommand}" />
-          <TextBlock Text="{Binding ValidationSummary}" VerticalAlignment="Center" Foreground="#D2A8FF" Margin="8,0,0,0" />
-        </StackPanel>
+      <Grid Grid.Row="1" IsVisible="{Binding IsAssetsVfsSelected}" ColumnDefinitions="360,12,*" RowDefinitions="Auto,8,*">
+        <WrapPanel Grid.Row="0" Grid.ColumnSpan="3" Orientation="Horizontal">
+          <TextBox Width="240" PlaceholderText="Search virtual paths..." Text="{Binding SearchQuery}" Margin="0,0,8,4" />
+          <TextBox Width="110" PlaceholderText=".ui / .psg / .dds" Text="{Binding ExtensionFilter}" Margin="0,0,8,4" />
+          <Button Content="Refresh" Command="{Binding RefreshAssetsCommand}" Margin="0,0,8,4" />
+          <Button Content="Open In Tab" Command="{Binding OpenAssetTabCommand}" Margin="0,0,8,4" />
+          <Button Content="Validate Selected" Command="{Binding ValidateSelectedAssetCommand}" Margin="0,0,8,4" />
+          <Button Content="Save to Workspace"
+                  IsVisible="{Binding CanStageTextEdit}"
+                  Command="{Binding StageAssetEditCommand}"
+                  Margin="0,0,8,4" />
+          <Button Content="Open in Data Tables"
+                  IsVisible="{Binding IsDatPreviewVisible}"
+                  Command="{Binding OpenSelectedInDataTablesCommand}"
+                  Margin="0,0,8,4" />
+          <TextBlock Text="{Binding ValidationSummary}" VerticalAlignment="Center" Foreground="#D2A8FF" Margin="4,0,0,4" />
+        </WrapPanel>
 
-        <ListBox Grid.Row="2" Grid.Column="0" ItemsSource="{Binding AssetEntries}" SelectedItem="{Binding SelectedAsset}" Background="#1B1F26">
-          <ListBox.ItemTemplate>
-            <DataTemplate>
-              <StackPanel Orientation="Horizontal" Spacing="6">
-                <TextBlock Text="{Binding VirtualPath}" Foreground="#E6EDF3" />
-                <TextBlock Text="{Binding Source, StringFormat='[{0}]'}" Foreground="#8B949E" FontSize="11" />
-              </StackPanel>
-            </DataTemplate>
-          </ListBox.ItemTemplate>
-        </ListBox>
+        <Border Grid.Row="2" Grid.Column="0" Background="#1B1F26" BorderBrush="#2D333D" BorderThickness="1" CornerRadius="4">
+          <ListBox ItemsSource="{Binding AssetEntries}"
+                   SelectedItem="{Binding SelectedAsset}"
+                   Background="Transparent"
+                   ScrollViewer.HorizontalScrollBarVisibility="Auto">
+            <ListBox.ItemTemplate>
+              <DataTemplate>
+                <StackPanel Orientation="Horizontal" Spacing="6" ToolTip.Tip="{Binding VirtualPath}">
+                  <TextBlock Text="{Binding VirtualPath}" Foreground="#E6EDF3" />
+                  <TextBlock Text="{Binding Source, StringFormat='[{0}]'}" Foreground="#8B949E" FontSize="11" />
+                </StackPanel>
+              </DataTemplate>
+            </ListBox.ItemTemplate>
+          </ListBox>
+        </Border>
 
-        <TextBox Grid.Row="2" Grid.Column="2"
-                 Text="{Binding AssetPreviewText}"
-                 IsReadOnly="True"
-                 AcceptsReturn="True"
-                 TextWrapping="NoWrap"
-                 FontFamily="Consolas, Monospace"
-                 Background="#0D1117"
-                 Foreground="#E6EDF3" />
+        <Grid Grid.Row="2" Grid.Column="2" RowDefinitions="Auto,6,*">
+          <Border Grid.Row="0"
+                  IsVisible="{Binding PreviewMetadataText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                  Background="#1B1F26"
+                  BorderBrush="#2D333D"
+                  BorderThickness="1"
+                  CornerRadius="4"
+                  Padding="8,5">
+            <TextBlock Text="{Binding PreviewMetadataText}" Foreground="#8AB4F8" FontSize="12" TextWrapping="Wrap" />
+          </Border>
+
+          <!-- DDS Texture Visual Preview -->
+          <Border Grid.Row="2"
+                  IsVisible="{Binding IsImagePreviewVisible}"
+                  Background="#0D1117"
+                  BorderBrush="#2D333D"
+                  BorderThickness="1"
+                  CornerRadius="4"
+                  Padding="12">
+            <Image Source="{Binding PreviewBitmap}"
+                   Stretch="Uniform"
+                   HorizontalAlignment="Center"
+                   VerticalAlignment="Center" />
+          </Border>
+
+          <!-- Text / Structured / Hex Dump Preview -->
+          <TextBox Grid.Row="2"
+                   IsVisible="{Binding IsTextPreviewVisible}"
+                   Text="{Binding AssetPreviewText}"
+                   IsReadOnly="{Binding IsTextPreviewReadOnly}"
+                   AcceptsReturn="True"
+                   TextWrapping="NoWrap"
+                   FontFamily="Consolas, Monospace"
+                   Background="#0D1117"
+                   Foreground="#E6EDF3" />
+        </Grid>
       </Grid>
 
       <!-- 2. Data / SQLite Table Editor View -->
@@ -213,7 +254,7 @@
       </Border>
 
       <!-- 5. Shaders, Materials & Env Quick Patch View -->
-      <Grid Grid.Row="1" IsVisible="{Binding IsShaderEnvSelected}" ColumnDefinitions="300,12,*" RowDefinitions="Auto,8,*">
+      <Grid Grid.Row="1" IsVisible="{Binding IsShaderEnvSelected}" ColumnDefinitions="340,12,*" RowDefinitions="Auto,8,*">
         <StackPanel Grid.Row="0" Grid.ColumnSpan="3" Orientation="Horizontal" Spacing="8">
           <Button Content="Inspect" Command="{Binding InspectSelectedShaderEnvCommand}" />
           <TextBox Width="200" PlaceholderText="Env JSON path (e.g. fog.density)" Text="{Binding EnvPatchJsonPath}" />
@@ -221,15 +262,20 @@
           <Button Content="Patch .env" Command="{Binding PatchSelectedEnvCommand}" />
         </StackPanel>
 
-        <ListBox Grid.Row="2" Grid.Column="0" ItemsSource="{Binding ShaderEnvAssets}" SelectedItem="{Binding SelectedShaderEnvAsset}" Background="#1B1F26">
-          <ListBox.ItemTemplate>
-            <DataTemplate>
-              <TextBlock Text="{Binding VirtualPath}" Foreground="#E6EDF3" />
-            </DataTemplate>
-          </ListBox.ItemTemplate>
-        </ListBox>
+        <Border Grid.Row="2" Grid.Column="0" Background="#1B1F26" BorderBrush="#2D333D" BorderThickness="1" CornerRadius="4">
+          <ListBox ItemsSource="{Binding ShaderEnvAssets}"
+                   SelectedItem="{Binding SelectedShaderEnvAsset}"
+                   Background="Transparent"
+                   ScrollViewer.HorizontalScrollBarVisibility="Auto">
+            <ListBox.ItemTemplate>
+              <DataTemplate>
+                <TextBlock Text="{Binding VirtualPath}" ToolTip.Tip="{Binding VirtualPath}" Foreground="#E6EDF3" FontSize="12" TextTrimming="CharacterEllipsis" />
+              </DataTemplate>
+            </ListBox.ItemTemplate>
+          </ListBox>
+        </Border>
 
-        <TextBox Grid.Row="2" Grid.Column="2" IsReadOnly="True" AcceptsReturn="True" FontFamily="Consolas, Monospace" Text="{Binding ShaderEnvInspectionText}" Background="#0D1117" />
+        <TextBox Grid.Row="2" Grid.Column="2" IsReadOnly="True" AcceptsReturn="True" FontFamily="Consolas, Monospace" Text="{Binding ShaderEnvInspectionText}" Background="#0D1117" Foreground="#E6EDF3" />
       </Grid>
 
       <!-- 6. Undo / Redo & Diff -->
@@ -266,7 +312,7 @@
                      IsHitTestVisible="False" />
         </Grid>
 
-        <TextBox Grid.Row="2" Grid.Column="2" IsReadOnly="True" AcceptsReturn="True" FontFamily="Consolas, Monospace" Text="{Binding UnifiedDiffText}" Background="#0D1117" />
+        <TextBox Grid.Row="2" Grid.Column="2" IsReadOnly="True" AcceptsReturn="True" FontFamily="Consolas, Monospace" Text="{Binding UnifiedDiffText}" Background="#0D1117" Foreground="#E6EDF3" />
       </Grid>
 
       <!-- 7. Live Bridge Panel View -->

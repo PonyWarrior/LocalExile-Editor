@@ -21,6 +21,11 @@ public sealed record DataTableRowItem(
 /// </summary>
 public sealed class DataTableEditorViewModel : ViewModelBase
 {
+    private static readonly HashSet<string> SqliteExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".db", ".sqlite", ".sqlite3",
+    };
+
     private readonly IAssetService _assets;
     private readonly Action _onTransactionChanged;
     private readonly List<SqliteTableInfo> _allTables = [];
@@ -178,14 +183,9 @@ public sealed class DataTableEditorViewModel : ViewModelBase
     public void RefreshDatabases()
     {
         Databases.Clear();
-        foreach (WorkspaceFileEntry entry in _assets.Workspace.ListFiles(limit: 500, includeStock: false))
+        foreach (WorkspaceFileEntry entry in _assets.Workspace.ListFilesByExtensions(SqliteExtensions, limit: 200, includeStock: false))
         {
-            if (entry.Extension.Equals(".db", StringComparison.OrdinalIgnoreCase)
-                || entry.Extension.Equals(".sqlite", StringComparison.OrdinalIgnoreCase)
-                || entry.Extension.Equals(".sqlite3", StringComparison.OrdinalIgnoreCase))
-            {
-                Databases.Add(entry.VirtualPath);
-            }
+            Databases.Add(entry.VirtualPath);
         }
 
         OnPropertyChanged(nameof(HasNoDatabases));

@@ -1,28 +1,48 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              x:Class="LocalExile.Editor.App.Views.GraphEditorView">
-  <Grid ColumnDefinitions="230,10,*,10,270" RowDefinitions="Auto,8,*">
+  <UserControl.Styles>
+    <Style Selector="Border.graph-node">
+      <Setter Property="Background" Value="#1F2630" />
+      <Setter Property="BorderBrush" Value="#58A6FF" />
+      <Setter Property="BorderThickness" Value="1.5" />
+    </Style>
+    <Style Selector="Border.graph-node.selected">
+      <Setter Property="Background" Value="#273447" />
+      <Setter Property="BorderBrush" Value="#F2CC60" />
+      <Setter Property="BorderThickness" Value="2.5" />
+    </Style>
+  </UserControl.Styles>
+  <Grid ColumnDefinitions="320,8,*,8,280" RowDefinitions="Auto,8,*">
     <!-- Top Graph Toolbar -->
-    <StackPanel Grid.Row="0" Grid.ColumnSpan="5" Orientation="Horizontal" Spacing="6">
-      <Button Content="Zoom +" Command="{Binding ZoomInCommand}" />
-      <Button Content="Zoom -" Command="{Binding ZoomOutCommand}" />
-      <Button Content="Reset View" Command="{Binding ResetViewCommand}" />
-      <TextBlock Text="{Binding ZoomPercentText}" Foreground="#8AB4F8" VerticalAlignment="Center" Margin="4,0,8,0" />
-      <TextBox Width="90" PlaceholderText="Node ID/Tag" Text="{Binding NewNodeIdInput}" />
-      <TextBox Width="115" PlaceholderText="Fx Node Type" Text="{Binding NewNodeTypeInput}" />
-      <Button Content="Add Node" Command="{Binding AddNodeCommand}" />
-      <Button Content="Remove Node" Command="{Binding RemoveSelectedNodeCommand}" />
-      <TextBox Width="105" PlaceholderText="Target Node ID" Text="{Binding ConnectTargetNodeIdInput}" />
-      <Button Content="Connect" Command="{Binding ConnectSelectedNodeCommand}" />
-      <Button Content="Disconnect" Command="{Binding DisconnectSelectedNodeCommand}" />
-    </StackPanel>
+    <WrapPanel Grid.Row="0" Grid.ColumnSpan="5" Orientation="Horizontal">
+      <Button Content="Zoom +" Command="{Binding ZoomInCommand}" Margin="0,0,6,4" />
+      <Button Content="Zoom -" Command="{Binding ZoomOutCommand}" Margin="0,0,6,4" />
+      <Button Content="Fit View" Click="OnFitViewClicked" Margin="0,0,6,4" />
+      <Button Content="Reset View" Command="{Binding ResetViewCommand}" Margin="0,0,6,4" />
+      <TextBlock Text="{Binding ZoomPercentText}" Foreground="#8AB4F8" VerticalAlignment="Center" Margin="2,0,10,4" />
+      <TextBox Width="96" PlaceholderText="Node ID/Tag" Text="{Binding NewNodeIdInput}" Margin="0,0,6,4" />
+      <TextBox Width="120" PlaceholderText="Fx Node Type" Text="{Binding NewNodeTypeInput}" Margin="0,0,6,4" />
+      <Button Content="Add Node" Command="{Binding AddNodeCommand}" Margin="0,0,6,4" />
+      <Button Content="Remove Node" Command="{Binding RemoveSelectedNodeCommand}" Margin="0,0,6,4" />
+      <TextBox Width="110" PlaceholderText="Target Node ID" Text="{Binding ConnectTargetNodeIdInput}" Margin="0,0,6,4" />
+      <Button Content="Connect" Command="{Binding ConnectSelectedNodeCommand}" Margin="0,0,6,4" />
+      <Button Content="Disconnect" Command="{Binding DisconnectSelectedNodeCommand}" Margin="0,0,0,4" />
+    </WrapPanel>
 
     <!-- Left Graph Asset List (.mat, .fxgraph, .psg, .dgr, .tgr) -->
     <Border Grid.Row="2" Grid.Column="0" Background="#1B1F26" BorderBrush="#2D333D" BorderThickness="1" CornerRadius="4">
-      <ListBox ItemsSource="{Binding GraphAssets}" SelectedItem="{Binding SelectedGraphAsset}" Background="Transparent">
+      <ListBox ItemsSource="{Binding GraphAssets}"
+               SelectedItem="{Binding SelectedGraphAsset}"
+               Background="Transparent"
+               ScrollViewer.HorizontalScrollBarVisibility="Auto">
         <ListBox.ItemTemplate>
           <DataTemplate>
-            <TextBlock Text="{Binding VirtualPath}" Foreground="#E6EDF3" FontSize="12" />
+            <TextBlock Text="{Binding VirtualPath}"
+                       ToolTip.Tip="{Binding VirtualPath}"
+                       Foreground="#E6EDF3"
+                       FontSize="12"
+                       TextTrimming="CharacterEllipsis" />
           </DataTemplate>
         </ListBox.ItemTemplate>
       </ListBox>
@@ -31,65 +51,136 @@
     <!-- Center Interactive Canvas (Pan, Zoom, Select, Drag-Move, Edges) -->
     <Border Grid.Row="2" Grid.Column="2" Background="#0D1117" BorderBrush="#2D333D" BorderThickness="1" CornerRadius="4" ClipToBounds="True"
             x:Name="CanvasViewport"
+            SizeChanged="OnViewportSizeChanged"
             PointerPressed="OnViewportPointerPressed"
             PointerMoved="OnViewportPointerMoved"
             PointerReleased="OnViewportPointerReleased"
             PointerCaptureLost="OnViewportPointerCaptureLost"
             PointerWheelChanged="OnViewportPointerWheelChanged">
-      <Canvas x:Name="GraphCanvas" Width="4000" Height="4000" Background="Transparent" RenderTransformOrigin="0,0">
-        <Canvas.RenderTransform>
-          <TransformGroup>
-            <ScaleTransform ScaleX="{Binding Zoom}" ScaleY="{Binding Zoom}" />
-            <TranslateTransform X="{Binding PanX}" Y="{Binding PanY}" />
-          </TransformGroup>
-        </Canvas.RenderTransform>
+      <Panel Background="Transparent" ClipToBounds="True">
+        <!-- Anchor Canvas at Top-Left so (0,0) is NEVER centered off-screen -->
+        <Canvas x:Name="GraphCanvas"
+                Width="4000"
+                Height="4000"
+                HorizontalAlignment="Left"
+                VerticalAlignment="Top"
+                Background="Transparent"
+                RenderTransformOrigin="0,0">
+          <Canvas.RenderTransform>
+            <TransformGroup>
+              <ScaleTransform ScaleX="{Binding Zoom}" ScaleY="{Binding Zoom}" />
+              <TranslateTransform X="{Binding PanX}" Y="{Binding PanY}" />
+            </TransformGroup>
+          </Canvas.RenderTransform>
 
-        <!-- Edges Layer -->
-        <ItemsControl ItemsSource="{Binding Edges}">
-          <ItemsControl.ItemsPanel>
-            <ItemsPanelTemplate>
-              <Canvas />
-            </ItemsPanelTemplate>
-          </ItemsControl.ItemsPanel>
-          <ItemsControl.ItemTemplate>
-            <DataTemplate>
-              <Line StartPoint="{Binding StartPoint}" EndPoint="{Binding EndPoint}" Stroke="#58A6FF" StrokeThickness="2" Opacity="0.7" IsHitTestVisible="False" />
-            </DataTemplate>
-          </ItemsControl.ItemTemplate>
-        </ItemsControl>
+          <!-- Edges Layer -->
+          <ItemsControl ItemsSource="{Binding Edges}"
+                        Width="4000"
+                        Height="4000"
+                        Canvas.Left="0"
+                        Canvas.Top="0"
+                        ClipToBounds="False"
+                        IsHitTestVisible="False">
+            <ItemsControl.ItemsPanel>
+              <ItemsPanelTemplate>
+                <Canvas Width="4000" Height="4000" ClipToBounds="False" />
+              </ItemsPanelTemplate>
+            </ItemsControl.ItemsPanel>
+            <ItemsControl.ItemContainerTheme>
+              <ControlTheme TargetType="ContentPresenter">
+                <Setter Property="Canvas.Left" Value="0" />
+                <Setter Property="Canvas.Top" Value="0" />
+                <Setter Property="ClipToBounds" Value="False" />
+              </ControlTheme>
+            </ItemsControl.ItemContainerTheme>
+            <ItemsControl.ItemTemplate>
+              <DataTemplate>
+                <Line StartPoint="{Binding StartPoint}"
+                      EndPoint="{Binding EndPoint}"
+                      Stroke="#58A6FF"
+                      StrokeThickness="2.2"
+                      Opacity="0.85"
+                      IsHitTestVisible="False" />
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
 
-        <!-- Nodes Layer -->
-        <ItemsControl ItemsSource="{Binding Nodes}">
-          <ItemsControl.ItemsPanel>
-            <ItemsPanelTemplate>
-              <Canvas />
-            </ItemsPanelTemplate>
-          </ItemsControl.ItemsPanel>
-          <ItemsControl.ItemContainerTheme>
-            <ControlTheme TargetType="ContentPresenter">
-              <Setter Property="Canvas.Left" Value="{Binding X}" />
-              <Setter Property="Canvas.Top" Value="{Binding Y}" />
-            </ControlTheme>
-          </ItemsControl.ItemContainerTheme>
-          <ItemsControl.ItemTemplate>
-            <DataTemplate>
-              <Border Width="144" MinHeight="48" Padding="8,6" CornerRadius="6"
-                      Background="#1F2630"
-                      BorderBrush="#58A6FF"
-                      BorderThickness="1.5"
-                      PointerPressed="OnNodePointerPressed"
-                      PointerMoved="OnNodePointerMoved"
-                      PointerReleased="OnNodePointerReleased"
-                      PointerCaptureLost="OnNodePointerCaptureLost">
-                <StackPanel Spacing="2">
-                  <TextBlock Text="{Binding Label}" FontWeight="SemiBold" FontSize="12" Foreground="#F0F6FC" TextTrimming="CharacterEllipsis" />
-                  <TextBlock Text="{Binding Kind}" FontSize="10" Foreground="#8B949E" />
-                </StackPanel>
-              </Border>
-            </DataTemplate>
-          </ItemsControl.ItemTemplate>
-        </ItemsControl>
-      </Canvas>
+          <!-- Nodes Layer -->
+          <ItemsControl ItemsSource="{Binding Nodes}"
+                        Width="4000"
+                        Height="4000"
+                        Canvas.Left="0"
+                        Canvas.Top="0"
+                        ClipToBounds="False">
+            <ItemsControl.ItemsPanel>
+              <ItemsPanelTemplate>
+                <Canvas Width="4000" Height="4000" ClipToBounds="False" />
+              </ItemsPanelTemplate>
+            </ItemsControl.ItemsPanel>
+            <ItemsControl.ItemContainerTheme>
+              <ControlTheme TargetType="ContentPresenter">
+                <Setter Property="Canvas.Left" Value="{Binding X}" />
+                <Setter Property="Canvas.Top" Value="{Binding Y}" />
+              </ControlTheme>
+            </ItemsControl.ItemContainerTheme>
+            <ItemsControl.ItemTemplate>
+              <DataTemplate>
+                <Grid Width="168" MinHeight="56">
+                  <Border Margin="6,0"
+                          Padding="10,7"
+                          CornerRadius="6"
+                          Classes="graph-node"
+                          Classes.selected="{Binding IsSelected}"
+                          Cursor="Hand"
+                          ToolTip.Tip="{Binding Id}"
+                          PointerPressed="OnNodePointerPressed"
+                          PointerMoved="OnNodePointerMoved"
+                          PointerReleased="OnNodePointerReleased"
+                          PointerCaptureLost="OnNodePointerCaptureLost">
+                    <StackPanel Spacing="2">
+                      <TextBlock Text="{Binding Label}" FontWeight="SemiBold" FontSize="12" Foreground="#F0F6FC" TextTrimming="CharacterEllipsis" />
+                      <TextBlock Text="{Binding Kind}" FontSize="10" Foreground="#8B949E" TextTrimming="CharacterEllipsis" />
+                    </StackPanel>
+                  </Border>
+                  <!-- Input Port (left) -->
+                  <Ellipse Width="10" Height="10"
+                           Fill="#58A6FF"
+                           Stroke="#0D1117"
+                           StrokeThickness="1.5"
+                           HorizontalAlignment="Left"
+                           VerticalAlignment="Center"
+                           IsHitTestVisible="False" />
+                  <!-- Output Port (right) -->
+                  <Ellipse Width="10" Height="10"
+                           Fill="#81C995"
+                           Stroke="#0D1117"
+                           StrokeThickness="1.5"
+                           HorizontalAlignment="Right"
+                           VerticalAlignment="Center"
+                           IsHitTestVisible="False" />
+                </Grid>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+        </Canvas>
+
+        <!-- Empty/Info Overlay -->
+        <TextBlock Text="{Binding StatusMessage}"
+                   IsVisible="{Binding HasNoNodes}"
+                   Foreground="#8B949E"
+                   FontSize="12"
+                   TextWrapping="Wrap"
+                   HorizontalAlignment="Center"
+                   VerticalAlignment="Center"
+                   TextAlignment="Center"
+                   Margin="24"
+                   IsHitTestVisible="False" />
+
+        <!-- Subtle Canvas HUD Badge -->
+        <Border HorizontalAlignment="Left" VerticalAlignment="Top" Margin="8" Padding="8,3" CornerRadius="4" Background="#CC161B22" BorderBrush="#2D333D" BorderThickness="1" IsHitTestVisible="False">
+          <TextBlock Text="{Binding GraphStatsText}" FontSize="11" Foreground="#8AB4F8" />
+        </Border>
+      </Panel>
     </Border>
 
     <!-- Right Property Inspector -->
