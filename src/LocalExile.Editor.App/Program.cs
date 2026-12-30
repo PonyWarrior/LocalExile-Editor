@@ -18,7 +18,11 @@ public sealed record EditorStartupOptions(
     string? ClientArgs = null,
     string? ClientPidFile = null,
     int? LecePort = null,
-    string? LeceOverlayDir = null);
+    string? LeceOverlayDir = null,
+    string? ServerDb = null,
+    string? ServerRestartScript = null,
+    string? ServerRestartWorkdir = null,
+    int? ServerGatewayPort = null);
 
 public static class Program
 {
@@ -39,6 +43,10 @@ public static class Program
     public static string? StartupClientPidFile => StartupOptions.ClientPidFile;
     public static int? StartupLecePort => StartupOptions.LecePort;
     public static string? StartupLeceOverlayDir => StartupOptions.LeceOverlayDir;
+    public static string? StartupServerDb => StartupOptions.ServerDb;
+    public static string? StartupServerRestartScript => StartupOptions.ServerRestartScript;
+    public static string? StartupServerRestartWorkdir => StartupOptions.ServerRestartWorkdir;
+    public static int? StartupServerGatewayPort => StartupOptions.ServerGatewayPort;
 
     public static EditorStartupOptions ParseArgs(string[] args)
     {
@@ -57,6 +65,10 @@ public static class Program
         string? clientPidFile = null;
         int? lecePort = null;
         string? leceOverlayDir = null;
+        string? serverDb = null;
+        string? serverRestartScript = null;
+        string? serverRestartWorkdir = null;
+        int? serverGatewayPort = null;
 
         for (int i = 0; i < args.Length; i++)
         {
@@ -106,6 +118,21 @@ public static class Program
                 case "--lece-overlay-dir" when i + 1 < args.Length:
                     leceOverlayDir = args[++i];
                     break;
+                case "--server-db" when i + 1 < args.Length:
+                    serverDb = args[++i];
+                    break;
+                case "--server-restart-script" when i + 1 < args.Length:
+                    serverRestartScript = args[++i];
+                    break;
+                case "--server-restart-workdir" when i + 1 < args.Length:
+                    serverRestartWorkdir = args[++i];
+                    break;
+                case "--server-gateway-port" when i + 1 < args.Length:
+                    if (int.TryParse(args[++i], NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsedGwPort) && parsedGwPort is > 0 and <= 65535)
+                    {
+                        serverGatewayPort = parsedGwPort;
+                    }
+                    break;
                 case "--allow-writes":
                     allowWrites = true;
                     break;
@@ -137,7 +164,11 @@ public static class Program
             ClientArgs: clientArgs,
             ClientPidFile: clientPidFile,
             LecePort: lecePort,
-            LeceOverlayDir: leceOverlayDir);
+            LeceOverlayDir: leceOverlayDir,
+            ServerDb: serverDb,
+            ServerRestartScript: serverRestartScript,
+            ServerRestartWorkdir: serverRestartWorkdir,
+            ServerGatewayPort: serverGatewayPort);
     }
 
     [STAThread]

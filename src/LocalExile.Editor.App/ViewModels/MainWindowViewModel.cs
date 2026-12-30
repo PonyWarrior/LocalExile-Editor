@@ -138,7 +138,10 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
         LiveMcpOptions? liveOptions = null,
         bool ownsAssetService = false,
         ClientRestartConfig? clientRestartConfig = null,
-        IClientProcessRunner? clientProcessRunner = null)
+        IClientProcessRunner? clientProcessRunner = null,
+        string? serverDbPath = null,
+        ServerRestartConfig? serverRestartConfig = null,
+        IServerRestartRunner? serverRestartRunner = null)
     {
         _assets = assets ?? throw new ArgumentNullException(nameof(assets));
         _ownsAssetService = ownsAssetService;
@@ -149,14 +152,34 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
         _clientUrlText = clientEp?.BaseUri.ToString() ?? string.Empty;
         _serverUrlText = serverEp?.BaseUri.ToString() ?? string.Empty;
 
-        LiveBridge = new LiveBridgeViewModel(_liveOptions, allowWrites: _assets.Workspace.AllowWrites, clientRestartConfig: clientRestartConfig, processRunner: clientProcessRunner);
+        LiveBridge = new LiveBridgeViewModel(
+            _liveOptions,
+            allowWrites: _assets.Workspace.AllowWrites,
+            clientRestartConfig: clientRestartConfig,
+            processRunner: clientProcessRunner,
+            serverRestartConfig: serverRestartConfig,
+            serverRestartRunner: serverRestartRunner);
         LiveBridge.PropertyChanged += (_, args) =>
         {
-            if (args.PropertyName == nameof(LiveBridgeViewModel.StatusMessage) && LiveBridge.IsRestartingClient)
+            if (args.PropertyName == nameof(LiveBridgeViewModel.StatusMessage)
+                && (LiveBridge.IsRestartingClient || LiveBridge.IsRestartingServer))
             {
                 StatusMessage = LiveBridge.StatusMessage;
             }
         };
+
+        RestartServerCommand = new AsyncRelayCommand(
+            async () =>
+            {
+                await LiveBridge.RestartServerAsync();
+                StatusMessage = LiveBridge.StatusMessage;
+            },
+            () => CanRestartServer,
+            onError: ex => StatusMessage = $"Server restart error: {ex.Message}");
+
+        ServerPassiveSyncService? serverPassiveSync = !string.IsNullOrWhiteSpace(serverDbPath)
+            ? new ServerPassiveSyncService(serverDbPath, _assets.Workspace.WorkspaceRoot)
+            : null;
 
         DataTableEditor = new DataTableEditorViewModel(_assets, RefreshTransactionState, () => SaveAndHotReloadActiveViewAsync());
         GraphEditor = new GraphViewModel(
@@ -164,7 +187,10 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
             RefreshTransactionState,
             JumpToPassiveSkillsFromGraph,
             () => SaveAndHotReloadActiveViewAsync(),
-            isLiveMode: () => LiveBridge.HasConfiguredEndpoints || LiveBridge.IsConnected);
+            isLiveMode: () => LiveBridge.HasConfiguredEndpoints || LiveBridge.IsConnected,
+            serverPassiveSync: serverPassiveSync,
+            restartServerCommand: RestartServerCommand,
+            canRestartServer: () => CanRestartServer);
         GraphEditor.PropertyChanged += (_, args) =>
         {
             if (args.PropertyName == nameof(GraphViewModel.ActiveExtensionFilter))
@@ -296,12 +322,23 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
         bool allowWrites = false,
         LiveMcpOptions? liveOptions = null,
         ClientRestartConfig? clientRestartConfig = null,
-        IClientProcessRunner? clientProcessRunner = null)
+        IClientProcessRunner? clientProcessRunner = null,
+        string? serverDbPath = null,
+        ServerRestartConfig? serverRestartConfig = null,
+        IServerRestartRunner? serverRestartRunner = null)
     {
         var workspace = new EditorWorkspace(workspaceRoot, bundlesRoot, allowWrites);
         var assets = new AssetService(workspace);
         LiveMcpOptions resolvedLive = liveOptions ?? new LiveMcpOptions(SearchDirectory: workspaceRoot, AllowWrites: allowWrites);
-        return new MainWindowViewModel(assets, resolvedLive, ownsAssetService: true, clientRestartConfig: clientRestartConfig, clientProcessRunner: clientProcessRunner);
+        return new MainWindowViewModel(
+            assets,
+            resolvedLive,
+            ownsAssetService: true,
+            clientRestartConfig: clientRestartConfig,
+            clientProcessRunner: clientProcessRunner,
+            serverDbPath: serverDbPath,
+            serverRestartConfig: serverRestartConfig,
+            serverRestartRunner: serverRestartRunner);
     }
 
     public string WorkspaceRoot => _assets.Workspace.WorkspaceRoot;
@@ -320,6 +357,8 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
     public LiveBridgeViewModel LiveBridge { get; }
     public bool CanRestartClient => LiveBridge.CanRestartClient;
     public ICommand RestartClientCommand { get; }
+    public bool CanRestartServer => LiveBridge.CanRestartServer;
+    public ICommand RestartServerCommand { get; }
     public bool CanResetActiveToDefault
     {
         get

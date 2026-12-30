@@ -39,9 +39,13 @@ public sealed class LiveBridgeViewModel : ViewModelBase, IDisposable
     private LiveMcpOptions _liveOptions;
     private readonly ClientRestartConfig? _clientRestartConfig;
     private readonly IClientProcessRunner _processRunner;
+    private readonly ServerRestartConfig? _serverRestartConfig;
+    private readonly IServerRestartRunner _serverRestartRunner;
     private int? _lastLaunchedClientPid;
     private bool _isRestartingClient;
+    private bool _isRestartingServer;
     private readonly AsyncRelayCommand _restartClientCommand;
+    private readonly AsyncRelayCommand _restartServerCommand;
     private string _clientUrlText;
     private string _clientTokenText;
     private string _serverUrlText;
@@ -64,12 +68,16 @@ public sealed class LiveBridgeViewModel : ViewModelBase, IDisposable
         LiveMcpOptions? liveOptions = null,
         bool allowWrites = false,
         ClientRestartConfig? clientRestartConfig = null,
-        IClientProcessRunner? processRunner = null)
+        IClientProcessRunner? processRunner = null,
+        ServerRestartConfig? serverRestartConfig = null,
+        IServerRestartRunner? serverRestartRunner = null)
     {
         AllowWrites = allowWrites;
         _liveOptions = liveOptions ?? new LiveMcpOptions();
         _clientRestartConfig = clientRestartConfig;
         _processRunner = processRunner ?? OsClientProcessRunner.Instance;
+        _serverRestartConfig = serverRestartConfig;
+        _serverRestartRunner = serverRestartRunner ?? OsServerRestartRunner.Instance;
         LiveEndpointConfig? clientEp = SafeResolve(() => LiveEndpointDiscovery.ResolveClientEndpoint(_liveOptions));
         LiveEndpointConfig? serverEp = SafeResolve(() => LiveEndpointDiscovery.ResolveServerEndpoint(_liveOptions));
 
@@ -87,6 +95,11 @@ public sealed class LiveBridgeViewModel : ViewModelBase, IDisposable
             () => CanRestartClient && !IsRestartingClient,
             onError: reportError);
         RestartClientCommand = _restartClientCommand;
+        _restartServerCommand = new AsyncRelayCommand(
+            () => RestartServerAsync(),
+            () => CanRestartServer && !IsRestartingServer,
+            onError: reportError);
+        RestartServerCommand = _restartServerCommand;
         TailClientSseCommand = new AsyncRelayCommand(() => TailClientSseAsync(), onError: reportError);
         TailServerPacketsCommand = new AsyncRelayCommand(() => TailServerPacketsAsync(), onError: reportError);
         ClearEventLogCommand = new RelayCommand(() => RunOnUiThread(() => SseEventLog.Clear()));
@@ -117,6 +130,22 @@ public sealed class LiveBridgeViewModel : ViewModelBase, IDisposable
         }
     }
 
+    public ServerRestartConfig? ServerRestartConfig => _serverRestartConfig;
+
+    public bool CanRestartServer => _serverRestartConfig is { IsConfigured: true };
+
+    public bool IsRestartingServer
+    {
+        get => _isRestartingServer;
+        private set
+        {
+            if (SetField(ref _isRestartingServer, value))
+            {
+                _restartServerCommand.RaiseCanExecuteChanged();
+            }
+        }
+    }
+
     public bool HasConfiguredEndpoints =>
         !string.IsNullOrWhiteSpace(ClientUrlText) || !string.IsNullOrWhiteSpace(ServerUrlText);
 
@@ -143,6 +172,7 @@ public sealed class LiveBridgeViewModel : ViewModelBase, IDisposable
     public ICommand ConnectCommand { get; }
     public ICommand DisconnectCommand { get; }
     public ICommand RestartClientCommand { get; }
+    public ICommand RestartServerCommand { get; }
     public ICommand TailClientSseCommand { get; }
     public ICommand TailServerPacketsCommand { get; }
     public ICommand ClearEventLogCommand { get; }
@@ -464,6 +494,219 @@ public sealed class LiveBridgeViewModel : ViewModelBase, IDisposable
             {
                 RunOnUiThread(() => IsRestartingClient = false);
             }
+        }
+    }
+
+    public async Task<bool> RestartServerAsync(TimeSpan? healthTimeout = null, CancellationToken ct = default)
+    {
+        ServerRestartConfig? cfg = _serverRestartConfig;
+        if (cfg is null || !cfg.IsConfigured)
+        {
+            RunOnUiThread(() => StatusMessage = "Server restart is not configured (launch via Live mode to enable).");
+            return false;
+        }
+
+        if (!_serverRestartRunner.FileExists(cfg.RestartScriptPath))
+        {
+            RunOnUiThread(() => StatusMessage = $"Cannot restart server: script not found at '{cfg.RestartScriptPath}'.");
+            return false;
+        }
+
+        (CancellationTokenSource linkedCts, long generation) = BeginOperation(ct);
+        using (linkedCts)
+        {
+            CancellationToken token = linkedCts.Token;
+            if (token.IsCancellationRequested)
+            {
+                return false;
+            }
+
+            RunOnUiThread(() =>
+            {
+                IsRestartingServer = true;
+                IsServerConnected = false;
+                ServerStatus = "Restarting...";
+                StatusMessage = "Restarting isolated LocalExile server...";
+                AppendEventLogCore("[SERVER RESTART] Running isolated server restart script...");
+            });
+
+            try
+            {
+                ServerRestartRunResult runResult = await _serverRestartRunner
+                    .RunRestartScriptAsync(cfg.RestartScriptPath, cfg.WorkingDirectory, token)
+                    .ConfigureAwait(false);
+
+                if (!IsCurrentGeneration(generation) || token.IsCancellationRequested)
+                {
+                    return false;
+                }
+
+                if (runResult.ExitCode != 0)
+                {
+                    string detail = string.IsNullOrWhiteSpace(runResult.Output)
+                        ? $"exit code {runResult.ExitCode}"
+                        : runResult.Output;
+                    RunOnUiThread(() =>
+                    {
+                        ServerStatus = "Restart failed";
+                        StatusMessage = $"Server restart failed ({detail}).";
+                        AppendEventLogCore($"[SERVER RESTART ERROR] {detail}");
+                    });
+                    return false;
+                }
+
+                if (!string.IsNullOrWhiteSpace(runResult.Output))
+                {
+                    RunOnUiThread(() => AppendEventLogCore($"[SERVER RESTART] {runResult.Output}"));
+                }
+
+                // Refresh server RPC token if Gateway rotated its token file during restart.
+                RefreshServerTokenFromFile();
+
+                TimeSpan timeout = healthTimeout ?? TimeSpan.FromSeconds(25);
+                TimeSpan pollDelay = timeout < TimeSpan.FromSeconds(1)
+                    ? TimeSpan.FromMilliseconds(25)
+                    : TimeSpan.FromMilliseconds(300);
+                DateTime deadline = DateTime.UtcNow + timeout;
+
+                bool waitGatewayPort = cfg.GatewayPort is > 0 and <= 65535;
+                bool gatewayReady = !waitGatewayPort;
+                (_, LiveEndpointConfig? initialServerEp, _, _, _) = ResolveCurrentEndpoints();
+                bool waitRpc = initialServerEp is not null;
+                bool rpcReady = !waitRpc;
+
+                while (DateTime.UtcNow < deadline && (!gatewayReady || !rpcReady) && !token.IsCancellationRequested && IsCurrentGeneration(generation))
+                {
+                    if (!gatewayReady && cfg.GatewayPort.HasValue)
+                    {
+                        gatewayReady = await _serverRestartRunner
+                            .IsLoopbackPortListeningAsync(cfg.GatewayPort.Value, token)
+                            .ConfigureAwait(false);
+                    }
+
+                    if (!rpcReady)
+                    {
+                        RefreshServerTokenFromFile();
+                        (_, LiveEndpointConfig? serverEp, _, _, _) = ResolveCurrentEndpoints();
+                        if (serverEp is not null)
+                        {
+                            try
+                            {
+                                using var bridge = new LiveBridgeClient(null, serverEp);
+                                JsonNode? health = await bridge.GetServerJsonAsync("/health", token).ConfigureAwait(false);
+                                if (health is not null)
+                                {
+                                    rpcReady = true;
+                                }
+                            }
+                            catch (OperationCanceledException) when (token.IsCancellationRequested)
+                            {
+                                return false;
+                            }
+                            catch
+                            {
+                                // Server RPC still booting.
+                            }
+                        }
+                    }
+
+                    if (gatewayReady && rpcReady)
+                    {
+                        break;
+                    }
+
+                    try
+                    {
+                        await Task.Delay(pollDelay, token).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) when (token.IsCancellationRequested)
+                    {
+                        return false;
+                    }
+                }
+
+                if (!IsCurrentGeneration(generation) || token.IsCancellationRequested)
+                {
+                    return false;
+                }
+
+                if (rpcReady && waitRpc)
+                {
+                    await ConnectAsync(token).ConfigureAwait(false);
+                }
+
+                if (gatewayReady && rpcReady)
+                {
+                    string readyMsg = waitGatewayPort && waitRpc
+                        ? $"Server restarted (Gateway :{cfg.GatewayPort} & Core RPC ready)."
+                        : waitGatewayPort
+                            ? $"Server restarted (Gateway :{cfg.GatewayPort} ready)."
+                            : waitRpc
+                                ? "Server restarted (Core RPC reconnected)."
+                                : "Server restarted.";
+                    RunOnUiThread(() =>
+                    {
+                        StatusMessage = readyMsg;
+                        AppendEventLogCore($"[SERVER RESTART] {readyMsg}");
+                    });
+                    return true;
+                }
+
+                string timeoutMsg = !gatewayReady
+                    ? $"Server restart script finished, but Gateway port {cfg.GatewayPort} did not come up in time."
+                    : "Server restarted, but Core RPC /health timed out — click Connect once ready.";
+                RunOnUiThread(() =>
+                {
+                    ServerStatus = "Starting (pending)";
+                    StatusMessage = timeoutMsg;
+                    AppendEventLogCore($"[SERVER RESTART] {timeoutMsg}");
+                });
+                return false;
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+                return false;
+            }
+            catch (Exception ex)
+            {
+                if (IsCurrentGeneration(generation))
+                {
+                    RunOnUiThread(() =>
+                    {
+                        ServerStatus = "Error";
+                        StatusMessage = $"Server restart failed: {ex.Message}";
+                        AppendEventLogCore($"[SERVER RESTART ERROR] {ex.Message}");
+                    });
+                }
+
+                return false;
+            }
+            finally
+            {
+                RunOnUiThread(() => IsRestartingServer = false);
+            }
+        }
+    }
+
+    private void RefreshServerTokenFromFile()
+    {
+        string? tokenFile = _liveOptions.ServerTokenFile;
+        if (string.IsNullOrWhiteSpace(tokenFile) || !File.Exists(tokenFile))
+        {
+            return;
+        }
+
+        try
+        {
+            string fresh = File.ReadAllText(tokenFile).Trim();
+            if (!string.IsNullOrWhiteSpace(fresh))
+            {
+                RunOnUiThread(() => ServerTokenText = fresh);
+            }
+        }
+        catch
+        {
+            // Ignore transient read error while Gateway writes its new token file.
         }
     }
 

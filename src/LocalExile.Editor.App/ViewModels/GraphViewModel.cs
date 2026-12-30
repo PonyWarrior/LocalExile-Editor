@@ -232,6 +232,8 @@ public sealed class GraphViewModel : ViewModelBase
     private readonly Action _onTransactionChanged;
     private readonly Action<GraphNodeViewModel>? _onJumpToPassiveSkills;
     private readonly Func<bool>? _isLiveMode;
+    private readonly ServerPassiveSyncService? _serverPassiveSync;
+    private readonly Func<bool>? _canRestartServer;
     private readonly RelayCommand _restoreRevisionCommand;
     private readonly RelayCommand _resetToDefaultCommand;
     private readonly RelayCommand _resetPassiveSkillsCommand;
@@ -279,12 +281,18 @@ public sealed class GraphViewModel : ViewModelBase
         Action onTransactionChanged,
         Action<GraphNodeViewModel>? onJumpToPassiveSkills = null,
         Func<Task>? onSaveAndHotReload = null,
-        Func<bool>? isLiveMode = null)
+        Func<bool>? isLiveMode = null,
+        ServerPassiveSyncService? serverPassiveSync = null,
+        ICommand? restartServerCommand = null,
+        Func<bool>? canRestartServer = null)
     {
         _assets = assets ?? throw new ArgumentNullException(nameof(assets));
         _onTransactionChanged = onTransactionChanged ?? throw new ArgumentNullException(nameof(onTransactionChanged));
         _onJumpToPassiveSkills = onJumpToPassiveSkills;
         _isLiveMode = isLiveMode;
+        _serverPassiveSync = serverPassiveSync;
+        _canRestartServer = canRestartServer;
+        RestartServerCommand = restartServerCommand ?? new RelayCommand(static () => { }, static () => false);
 
         SaveAndHotReloadCommand = new AsyncRelayCommand(
             () => onSaveAndHotReload is not null ? onSaveAndHotReload() : Task.Run(SaveToWorkspace),
@@ -336,7 +344,11 @@ public sealed class GraphViewModel : ViewModelBase
     public bool HasRevisions => Revisions.Count > 0;
     public bool CanRestoreRevision => _assets.Workspace.AllowWrites && SelectedGraphAsset is not null && SelectedRevision is not null;
     public bool CanResetToDefault => SelectedGraphAsset is not null && _assets.Revisions.CanResetToStock(SelectedGraphAsset.VirtualPath);
-    public bool CanResetPassiveSkillsToDefault => _assets.Revisions.CanResetToStock(DataTableService.PassiveSkillsDatPath);
+    public bool CanResetPassiveSkillsToDefault =>
+        _assets.Revisions.CanResetToStock(DataTableService.PassiveSkillsDatPath)
+        || (_serverPassiveSync is { HasBackups: true });
+    public bool CanRestartServer => _canRestartServer?.Invoke() ?? false;
+    public bool IsServerDbSyncConfigured => _serverPassiveSync is { IsConfigured: true };
 
     public RevisionEntry? SelectedRevision
     {
@@ -665,6 +677,7 @@ public sealed class GraphViewModel : ViewModelBase
     public ICommand AddPassiveStatCommand { get; }
     public ICommand SavePassiveEffectCommand { get; }
     public ICommand ResetPassiveSkillsToDefaultCommand { get; }
+    public ICommand RestartServerCommand { get; }
     public ICommand AddNodeCommand { get; }
     public ICommand RemoveSelectedNodeCommand { get; }
     public ICommand ConnectSelectedNodeCommand { get; }
@@ -1477,11 +1490,23 @@ public sealed class GraphViewModel : ViewModelBase
             _onTransactionChanged();
             VisualChanged?.Invoke(this, EventArgs.Empty);
 
-            bool live = _isLiveMode?.Invoke() ?? false;
-            string restartNote = live
-                ? "Live Mode: restart client (click Restart Client) to reload PassiveSkills.datc64 in-game."
-                : "Restart client if PoE is running to apply PassiveSkills.datc64 changes.";
-            SetPassiveEffectStatus($"Saved PassiveSkills.datc64 ({res.TransactionId}). {restartNote}");
+            if (_serverPassiveSync is { IsConfigured: true })
+            {
+                ServerPassiveSyncResult syncRes = _serverPassiveSync.SyncPassiveSkillEffect(res.Data);
+                NotifyPassiveSkillsResetState();
+                if (syncRes.Synced)
+                {
+                    SetPassiveEffectStatus("Saved PassiveSkills.datc64 + synced server game.db. Restart Server + Client to apply in-game.");
+                }
+                else
+                {
+                    SetPassiveEffectStatus($"Saved PassiveSkills.datc64 ({res.TransactionId}), but server DB sync failed: {syncRes.Message}");
+                }
+            }
+            else
+            {
+                SetPassiveEffectStatus("Saved PassiveSkills.datc64 (client tooltip only — launch with --server-db / -Live to sync server stats).");
+            }
         }
         catch (Exception ex)
         {
@@ -1500,10 +1525,16 @@ public sealed class GraphViewModel : ViewModelBase
         try
         {
             ResetToStockResult res = _assets.Revisions.ResetToStockDefault(DataTableService.PassiveSkillsDatPath);
-            if (!res.ResetPerformed)
+            ServerPassiveResetResult? serverReset = _serverPassiveSync is { IsConfigured: true }
+                ? _serverPassiveSync.RestoreStockRows()
+                : null;
+
+            if (!res.ResetPerformed && (serverReset is null || !serverReset.Restored || serverReset.RowsRestored == 0))
             {
                 NotifyPassiveSkillsResetState();
-                SetPassiveEffectStatus(res.Message);
+                SetPassiveEffectStatus(serverReset is { Restored: false }
+                    ? $"{res.Message} {serverReset.Message}"
+                    : res.Message);
                 return;
             }
 
@@ -1512,11 +1543,23 @@ public sealed class GraphViewModel : ViewModelBase
             _onTransactionChanged();
             NotifyPassiveSkillsResetState();
 
-            bool live = _isLiveMode?.Invoke() ?? false;
-            string restartNote = live
-                ? "Live Mode: restart client (click Restart Client) to reload stock PassiveSkills.datc64 in-game."
-                : "Restart client if PoE is running to reload stock PassiveSkills.datc64.";
-            SetPassiveEffectStatus($"{res.Message} {restartNote}");
+            if (serverReset is { Attempted: true })
+            {
+                string serverNote = serverReset.Restored
+                    ? serverReset.RowsRestored > 0
+                        ? $"Restored {serverReset.RowsRestored} stock row(s) in server game.db. Restart Server + Client to apply in-game."
+                        : "Server game.db already at stock. Restart Client to reload stock PassiveSkills.datc64."
+                    : $"Warning: {serverReset.Message}";
+                SetPassiveEffectStatus($"{res.Message} {serverNote}");
+            }
+            else
+            {
+                bool live = _isLiveMode?.Invoke() ?? false;
+                string restartNote = live
+                    ? "Live Mode: restart client (click Restart Client) to reload stock PassiveSkills.datc64 in-game."
+                    : "Restart client if PoE is running to reload stock PassiveSkills.datc64.";
+                SetPassiveEffectStatus($"{res.Message} {restartNote}");
+            }
         }
         catch (Exception ex)
         {

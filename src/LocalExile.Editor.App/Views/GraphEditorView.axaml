@@ -310,6 +310,12 @@
                           ToolTip.Tip="Revert PassiveSkills.datc64 back to stock Bundles2 default (records a safety snapshot first)"
                           HorizontalAlignment="Stretch" />
 
+                  <Button Content="Restart Server"
+                          Command="{Binding RestartServerCommand}"
+                          IsVisible="{Binding CanRestartServer}"
+                          ToolTip.Tip="Safely restart the isolated LocalExile Gateway server to apply synced passive stats"
+                          HorizontalAlignment="Stretch" />
+
                   <TextBlock Text="{Binding PassiveEffectStatusMessage}"
                              IsVisible="{Binding HasPassiveEffectStatusMessage}"
                              FontSize="11"

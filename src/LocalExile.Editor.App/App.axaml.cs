@@ -40,12 +40,21 @@ public sealed partial class App : Application
                     LeceOverlayDir: Program.StartupLeceOverlayDir ?? workspaceRoot)
                 : null;
 
+            ServerRestartConfig? serverRestartConfig = !string.IsNullOrWhiteSpace(Program.StartupServerRestartScript)
+                ? new ServerRestartConfig(
+                    RestartScriptPath: Program.StartupServerRestartScript!,
+                    WorkingDirectory: Program.StartupServerRestartWorkdir,
+                    GatewayPort: Program.StartupServerGatewayPort)
+                : null;
+
             var vm = MainWindowViewModel.CreateDefault(
                 workspaceRoot,
                 Program.StartupBundles,
                 Program.StartupAllowWrites,
                 liveOptions,
-                clientRestartConfig);
+                clientRestartConfig,
+                serverDbPath: Program.StartupServerDb,
+                serverRestartConfig: serverRestartConfig);
             var win = new MainWindow { DataContext = vm };
 
             if (Program.StartupNoActivate)
