@@ -144,6 +144,17 @@ public sealed class GraphNodeViewModel : ViewModelBase
     public bool IsMastery { get; }
     public bool IsMultipleChoice { get; }
     public bool IsAscendancyStartingNode { get; }
+    public bool IsAnointmentOnly { get; }
+    public bool IsProxy { get; }
+    public bool IsExpansion { get; }
+    public string? AscendancyId { get; }
+    public string? AscendancyBackground { get; }
+    public bool IsAscendancy => IsAscendancyStartingNode || !string.IsNullOrWhiteSpace(AscendancyId);
+    public string? MasteryInactiveIcon { get; }
+    public string? MasteryActiveIcon { get; }
+    public string? MasteryEffectImage { get; }
+    public string? ClassStartKey { get; }
+    public bool IsClassStart => !string.IsNullOrWhiteSpace(ClassStartKey);
     public ObservableCollection<GraphPropertyItem> Properties { get; } = [];
 
     public GraphNodeViewModel(GraphNodeDto dto, string format = "")
@@ -209,6 +220,15 @@ public sealed class GraphNodeViewModel : ViewModelBase
         IsMastery = ParseBoolProp(dto.Properties, "isMastery") || string.Equals(Kind, "psg_mastery", StringComparison.OrdinalIgnoreCase);
         IsMultipleChoice = ParseBoolProp(dto.Properties, "isMultipleChoice");
         IsAscendancyStartingNode = ParseBoolProp(dto.Properties, "isAscendancyStartingNode");
+        IsAnointmentOnly = ParseBoolProp(dto.Properties, "isAnointmentOnly");
+        IsProxy = ParseBoolProp(dto.Properties, "isProxy");
+        IsExpansion = ParseBoolProp(dto.Properties, "isExpansion");
+        AscendancyId = ParseOptionalProp(dto.Properties, "ascendancyId");
+        AscendancyBackground = ParseOptionalProp(dto.Properties, "ascendancyBackground");
+        MasteryInactiveIcon = ParseOptionalProp(dto.Properties, "masteryInactiveIcon");
+        MasteryActiveIcon = ParseOptionalProp(dto.Properties, "masteryActiveIcon");
+        MasteryEffectImage = ParseOptionalProp(dto.Properties, "masteryEffectImage");
+        ClassStartKey = ParseOptionalProp(dto.Properties, "classStartKey");
 
         if (dto.Properties.TryGetValue("x", out string? rxText)
             && dto.Properties.TryGetValue("y", out string? ryText)
@@ -223,6 +243,9 @@ public sealed class GraphNodeViewModel : ViewModelBase
 
     private static bool ParseBoolProp(IReadOnlyDictionary<string, string> props, string key)
         => props.TryGetValue(key, out string? v) && string.Equals(v, "true", StringComparison.OrdinalIgnoreCase);
+
+    private static string? ParseOptionalProp(IReadOnlyDictionary<string, string> props, string key)
+        => props.TryGetValue(key, out string? v) && !string.IsNullOrWhiteSpace(v) ? v : null;
 
     public string Label
     {
@@ -450,6 +473,19 @@ public sealed class GraphViewModel : ViewModelBase
     private double _quickAddWorldY;
     private bool _isMiniMapVisible = true;
     private bool _isInGamePreview;
+    private string _previewClass = "Witch";
+
+    public static IReadOnlyList<string> PreviewClassOptions { get; } =
+    [
+        "Witch",
+        "Marauder",
+        "Ranger",
+        "Duelist",
+        "Templar",
+        "Shadow",
+        "Scion",
+        "None",
+    ];
     private bool _showAlignmentGuides;
     private readonly HashSet<string> _selectedNodeIds = new(StringComparer.OrdinalIgnoreCase);
     private bool _updatingMultiSelection;
@@ -666,6 +702,7 @@ public sealed class GraphViewModel : ViewModelBase
             if (SetField(ref _isInGamePreview, value))
             {
                 OnPropertyChanged(nameof(IsInGamePreviewActive));
+                OnPropertyChanged(nameof(IsPassivePreviewClassVisible));
                 OnPropertyChanged(nameof(InGamePreviewTooltip));
                 VisualChanged?.Invoke(this, EventArgs.Empty);
             }
@@ -673,6 +710,21 @@ public sealed class GraphViewModel : ViewModelBase
     }
 
     public bool IsInGamePreviewActive => IsPsgLoaded && IsInGamePreview;
+    public bool IsPassivePreviewClassVisible => IsInGamePreviewActive && !IsAtlasPsg;
+
+    public string PreviewClass
+    {
+        get => _previewClass;
+        set
+        {
+            string normalized = string.IsNullOrWhiteSpace(value) ? "Witch" : value.Trim();
+            if (SetField(ref _previewClass, normalized))
+            {
+                VisualChanged?.Invoke(this, EventArgs.Empty);
+            }
+        }
+    }
+
     public string InGamePreviewTooltip => IsInGamePreview
         ? "Switch back to Schematic view (P)"
         : "Switch to In-Game Preview with real PoE art (P)";
@@ -1041,6 +1093,7 @@ public sealed class GraphViewModel : ViewModelBase
                 OnPropertyChanged(nameof(IsNonPsgLoaded));
                 OnPropertyChanged(nameof(IsInGamePreviewActive));
                 OnPropertyChanged(nameof(IsAtlasPsg));
+        OnPropertyChanged(nameof(IsPassivePreviewClassVisible));
                 OnPropertyChanged(nameof(IsFxGraphLoaded));
                 OnPropertyChanged(nameof(IsMatLoaded));
                 OnPropertyChanged(nameof(CanAddNode));
@@ -2759,6 +2812,25 @@ public sealed class GraphViewModel : ViewModelBase
         DisconnectNodes(SelectedNode.Id, dstId);
     }
 
+    public bool DeleteSelection()
+    {
+        if (SelectedEdge is not null)
+        {
+            GraphEdgeViewModel edge = SelectedEdge;
+            SelectedEdge = null;
+            DisconnectNodes(edge.SourceId, edge.TargetId);
+            return true;
+        }
+
+        if (SelectedNode is not null)
+        {
+            RemoveSelectedNode();
+            return true;
+        }
+
+        return false;
+    }
+
     public void PrepareContextMenu(GraphNodeViewModel? targetNode, double worldX, double worldY, GraphEdgeViewModel? targetEdge = null)
     {
         _contextMenuTargetNode = targetNode;
@@ -3631,6 +3703,7 @@ public sealed class GraphViewModel : ViewModelBase
         }
 
         OnPropertyChanged(nameof(IsAtlasPsg));
+        OnPropertyChanged(nameof(IsPassivePreviewClassVisible));
 
         bool isPsg = string.Equals(doc.Format, "psg", StringComparison.OrdinalIgnoreCase);
         bool isSpatial = string.Equals(doc.Format, "dgr", StringComparison.OrdinalIgnoreCase)

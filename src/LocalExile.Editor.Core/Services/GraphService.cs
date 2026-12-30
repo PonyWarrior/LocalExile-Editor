@@ -103,7 +103,15 @@ public sealed class GraphService
         bool IsJewelSocket,
         bool IsMastery,
         bool IsMultipleChoice,
-        bool IsAscendancyStartingNode);
+        bool IsAscendancyStartingNode,
+        bool IsAnointmentOnly = false,
+        bool IsProxy = false,
+        bool IsExpansion = false,
+        string? AscendancyId = null,
+        string? AscendancyBackground = null,
+        string? MasteryInactiveIcon = null,
+        string? MasteryActiveIcon = null,
+        string? MasteryEffectImage = null);
 
     private readonly DocumentSession _session;
     private readonly PsgService _psg;
@@ -1224,9 +1232,42 @@ public sealed class GraphService
             if (meta.IsMastery) props["isMastery"] = "true";
             if (meta.IsMultipleChoice) props["isMultipleChoice"] = "true";
             if (meta.IsAscendancyStartingNode) props["isAscendancyStartingNode"] = "true";
+            if (meta.IsAnointmentOnly) props["isAnointmentOnly"] = "true";
+            if (meta.IsProxy) props["isProxy"] = "true";
+            if (meta.IsExpansion) props["isExpansion"] = "true";
+            if (!string.IsNullOrWhiteSpace(meta.AscendancyId)) props["ascendancyId"] = meta.AscendancyId;
+            if (!string.IsNullOrWhiteSpace(meta.AscendancyBackground)) props["ascendancyBackground"] = meta.AscendancyBackground;
+            if (!string.IsNullOrWhiteSpace(meta.MasteryInactiveIcon)) props["masteryInactiveIcon"] = meta.MasteryInactiveIcon;
+            if (!string.IsNullOrWhiteSpace(meta.MasteryActiveIcon)) props["masteryActiveIcon"] = meta.MasteryActiveIcon;
+            if (!string.IsNullOrWhiteSpace(meta.MasteryEffectImage)) props["masteryEffectImage"] = meta.MasteryEffectImage;
+        }
+
+        string? classStartKey = ResolveClassStartKey(isRoot, meta);
+        if (!string.IsNullOrWhiteSpace(classStartKey))
+        {
+            props["classStartKey"] = classStartKey;
         }
 
         return new GraphNodeDto(id, label, kind, nx, ny, props);
+    }
+
+    private static string? ResolveClassStartKey(bool isRoot, PassiveSkillMeta? meta)
+    {
+        if (!isRoot || meta is null || meta.IsAscendancyStartingNode || !string.IsNullOrWhiteSpace(meta.AscendancyId))
+        {
+            return null;
+        }
+
+        string id = (meta.Id ?? string.Empty).Trim().ToLowerInvariant();
+        string name = (meta.Name ?? string.Empty).Trim().ToLowerInvariant();
+        if (id.StartsWith("witch", StringComparison.Ordinal) || name == "witch") return "Int";
+        if (id.StartsWith("marauder", StringComparison.Ordinal) || name == "marauder") return "Str";
+        if (id.StartsWith("ranger", StringComparison.Ordinal) || name == "ranger") return "Dex";
+        if (id.StartsWith("duelist", StringComparison.Ordinal) || name == "duelist") return "StrDex";
+        if (id.StartsWith("templar", StringComparison.Ordinal) || name == "templar") return "StrInt";
+        if (id.StartsWith("six", StringComparison.Ordinal) || name is "six" or "shadow") return "DexInt";
+        if (id.StartsWith("seven", StringComparison.Ordinal) || name is "seven" or "scion") return "StrDexInt";
+        return null;
     }
 
     private IReadOnlyDictionary<uint, PassiveSkillMeta> GetPassiveSkillMetadata()
@@ -1281,6 +1322,13 @@ public sealed class GraphService
             schema.TryResolveColumn("MasteryGroup", out Dat64ColumnSchema? masteryGroupCol);
             schema.TryResolveColumn("IsMultipleChoice", out Dat64ColumnSchema? multiChoiceCol);
             schema.TryResolveColumn("IsAscendancyStartingNode", out Dat64ColumnSchema? ascStartCol);
+            schema.TryResolveColumn("AscendancyKey", out Dat64ColumnSchema? ascKeyCol);
+            schema.TryResolveColumn("IsAnointmentOnly", out Dat64ColumnSchema? anointCol);
+            schema.TryResolveColumn("IsProxyPassive", out Dat64ColumnSchema? proxyCol);
+            schema.TryResolveColumn("IsExpansion", out Dat64ColumnSchema? expansionCol);
+
+            Dictionary<int, (string InactiveIcon, string ActiveIcon, string EffectImage)> masteryGroups = LoadMasteryGroupLookup();
+            Dictionary<int, (string Id, string Background)> ascendancies = LoadAscendancyLookup();
 
             for (int r = 0; r < table.RowCount; r++)
             {
@@ -1297,18 +1345,114 @@ public sealed class GraphService
                 bool isKeystone = keystoneCol is not null && table.ReadBool(r, keystoneCol.Offset);
                 bool isNotable = notableCol is not null && table.ReadBool(r, notableCol.Offset);
                 bool isJewel = jewelCol is not null && table.ReadBool(r, jewelCol.Offset);
-                bool hasMasteryGroup = masteryGroupCol is not null && table.ReadInt64(r, masteryGroupCol.Offset) >= 0;
+                long masteryGroupRow = masteryGroupCol is not null ? table.ReadInt64(r, masteryGroupCol.Offset) : -1;
+                bool hasMasteryGroup = masteryGroupRow >= 0 && masteryGroupRow <= int.MaxValue;
                 bool isMastery = (masteryCol is not null && table.ReadBool(r, masteryCol.Offset)) || hasMasteryGroup;
                 bool isMultipleChoice = multiChoiceCol is not null && table.ReadBool(r, multiChoiceCol.Offset);
                 bool isAscStart = ascStartCol is not null && table.ReadBool(r, ascStartCol.Offset);
+                long ascRow = ascKeyCol is not null ? table.ReadInt64(r, ascKeyCol.Offset) : -1;
+                bool isAnoint = anointCol is not null && table.ReadBool(r, anointCol.Offset);
+                bool isProxy = proxyCol is not null && table.ReadBool(r, proxyCol.Offset);
+                bool isExpansion = expansionCol is not null && table.ReadBool(r, expansionCol.Offset);
+
+                string? ascId = null;
+                string? ascBg = null;
+                if (ascRow >= 0 && ascRow <= int.MaxValue && ascendancies.TryGetValue((int)ascRow, out var ascInfo))
+                {
+                    ascId = ascInfo.Id;
+                    ascBg = ascInfo.Background;
+                }
+
+                string? masteryInactive = null;
+                string? masteryActive = null;
+                string? masteryEffect = null;
+                if (hasMasteryGroup && masteryGroups.TryGetValue((int)masteryGroupRow, out var mgInfo))
+                {
+                    masteryInactive = mgInfo.InactiveIcon;
+                    masteryActive = mgInfo.ActiveIcon;
+                    masteryEffect = mgInfo.EffectImage;
+                }
 
                 map.TryAdd(gid, new PassiveSkillMeta(
-                    id, name, iconPath, isKeystone, isNotable, isJewel, isMastery, isMultipleChoice, isAscStart));
+                    id, name, iconPath, isKeystone, isNotable, isJewel, isMastery, isMultipleChoice, isAscStart,
+                    isAnoint, isProxy, isExpansion, ascId, ascBg, masteryInactive, masteryActive, masteryEffect));
             }
         }
         catch
         {
             // Non-fatal fallback: PSG still renders with Node #{id} labels.
+        }
+
+        return map;
+    }
+
+    private Dictionary<int, (string InactiveIcon, string ActiveIcon, string EffectImage)> LoadMasteryGroupLookup()
+    {
+        var map = new Dictionary<int, (string, string, string)>();
+        try
+        {
+            if (!_session.Workspace.TryReadBytes("data/passiveskillmasterygroups.datc64", out byte[] bytes, out _))
+            {
+                return map;
+            }
+
+            Dat64Table table = Dat64Table.Parse(bytes, utf32Strings: false);
+            if (!Dat64SchemaRegistry.LoadDefault329().Tables.TryGetValue("PassiveSkillMasteryGroups", out Dat64TableSchema? schema)
+                || schema is null
+                || (table.RowCount > 0 && schema.RowStride != table.RowStride))
+            {
+                return map;
+            }
+
+            schema.TryResolveColumn("InactiveIcon", out Dat64ColumnSchema? inactiveCol);
+            schema.TryResolveColumn("ActiveIcon", out Dat64ColumnSchema? activeCol);
+            schema.TryResolveColumn("ActiveEffectImage", out Dat64ColumnSchema? effectCol);
+            for (int r = 0; r < table.RowCount; r++)
+            {
+                string inactive = inactiveCol is not null ? NormalizeVirtualArtPath(table.ReadString(r, inactiveCol.Offset)) : string.Empty;
+                string active = activeCol is not null ? NormalizeVirtualArtPath(table.ReadString(r, activeCol.Offset)) : string.Empty;
+                string effect = effectCol is not null ? NormalizeVirtualArtPath(table.ReadString(r, effectCol.Offset)) : string.Empty;
+                map[r] = (inactive, active, effect);
+            }
+        }
+        catch
+        {
+            // Optional metadata.
+        }
+
+        return map;
+    }
+
+    private Dictionary<int, (string Id, string Background)> LoadAscendancyLookup()
+    {
+        var map = new Dictionary<int, (string, string)>();
+        try
+        {
+            if (!_session.Workspace.TryReadBytes("data/ascendancy.datc64", out byte[] bytes, out _))
+            {
+                return map;
+            }
+
+            Dat64Table table = Dat64Table.Parse(bytes, utf32Strings: false);
+            if (!Dat64SchemaRegistry.LoadDefault329().Tables.TryGetValue("Ascendancy", out Dat64TableSchema? schema)
+                || schema is null
+                || (table.RowCount > 0 && schema.RowStride != table.RowStride))
+            {
+                return map;
+            }
+
+            schema.TryResolveColumn("Id", out Dat64ColumnSchema? idCol);
+            schema.TryResolveColumn("BackgroundImage", out Dat64ColumnSchema? bgCol);
+            for (int r = 0; r < table.RowCount; r++)
+            {
+                string id = idCol is not null ? table.ReadString(r, idCol.Offset) ?? string.Empty : string.Empty;
+                string bg = bgCol is not null ? NormalizeVirtualArtPath(table.ReadString(r, bgCol.Offset)) : string.Empty;
+                map[r] = (id, bg);
+            }
+        }
+        catch
+        {
+            // Optional metadata.
         }
 
         return map;

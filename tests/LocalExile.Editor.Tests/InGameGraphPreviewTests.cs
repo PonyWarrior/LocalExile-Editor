@@ -412,4 +412,148 @@ public sealed class InGameGraphPreviewTests : IDisposable
 
         return patcher.BuildAndVerify().Serialize();
     }
+
+    // ---------------------------------------------------------------------
+    // 5. PsgPreviewRules: visibility, connector filtering, group tiers, sprites
+    // ---------------------------------------------------------------------
+
+    [Fact]
+    public void PsgPreviewRules_HidesAnointmentProxyExpansion_AndFiltersStrayConnectors()
+    {
+        var witch = MakeNode("54447", "psg_root", new() { ["isRoot"] = "true", ["classStartKey"] = "Int" });
+        var starter = MakeNode("57264", "psg_node", new());
+        var necroStart = MakeNode("60791", "psg_node", new() { ["isAscendancyStartingNode"] = "true", ["ascendancyId"] = "Necromancer" });
+        var necroNode = MakeNode("60792", "psg_node", new() { ["ascendancyId"] = "Necromancer" });
+        var occultistNode = MakeNode("18378", "psg_node", new() { ["ascendancyId"] = "Occultist" });
+        var anointOnly = MakeNode("33722", "psg_notable", new() { ["isNotable"] = "true", ["isAnointmentOnly"] = "true" });
+        var proxy = MakeNode("99001", "psg_node", new() { ["isProxy"] = "true" });
+        var expansion = MakeNode("99002", "psg_node", new() { ["isExpansion"] = "true" });
+        var mastery = MakeNode("99003", "psg_mastery", new() { ["isMastery"] = "true" });
+
+        Assert.True(PsgPreviewRules.ShouldShowNodeInGamePreview(witch));
+        Assert.True(PsgPreviewRules.ShouldShowNodeInGamePreview(starter));
+        Assert.True(PsgPreviewRules.ShouldShowNodeInGamePreview(necroStart));
+        Assert.True(PsgPreviewRules.ShouldShowNodeInGamePreview(mastery));
+        Assert.False(PsgPreviewRules.ShouldShowNodeInGamePreview(anointOnly));
+        Assert.False(PsgPreviewRules.ShouldShowNodeInGamePreview(proxy));
+        Assert.False(PsgPreviewRules.ShouldShowNodeInGamePreview(expansion));
+
+        // Valid main-to-main and same-ascendancy connectors pass
+        Assert.True(PsgPreviewRules.ShouldDrawConnectorInGamePreview(witch, starter));
+        Assert.True(PsgPreviewRules.ShouldDrawConnectorInGamePreview(necroStart, necroNode));
+
+        // Cross-boundary main <-> Ascendancy, cross-Ascendancy, Mastery, and hidden-node connectors are filtered
+        Assert.False(PsgPreviewRules.ShouldDrawConnectorInGamePreview(witch, necroStart));
+        Assert.False(PsgPreviewRules.ShouldDrawConnectorInGamePreview(necroNode, occultistNode));
+        Assert.False(PsgPreviewRules.ShouldDrawConnectorInGamePreview(starter, mastery));
+        Assert.False(PsgPreviewRules.ShouldDrawConnectorInGamePreview(starter, anointOnly));
+    }
+
+    [Fact]
+    public void PsgPreviewRules_AutoInfersGroupBackgroundTier_AndResolvesSprites()
+    {
+        var wheelGroup = new GraphGroupViewModel(new GraphGroupDto(432, -4.1, -4501.3, BackgroundOverride: 0, MaxOrbit: 6));
+        var wheelNodes = new[]
+        {
+            MakeNode("1", "psg_node", new() { ["orbit"] = "2" }),
+            MakeNode("2", "psg_node", new() { ["orbit"] = "5" }),
+            MakeNode("3", "psg_node", new() { ["orbit"] = "6" }),
+        };
+        // Max orbit in {1,2,3} is 2 -> Medium medallion
+        Assert.Equal(2, PsgPreviewRules.ResolveGroupBackgroundTier(wheelGroup, wheelNodes));
+
+        // Class Start group never gets PSGroupBackground
+        var startGroup = new GraphGroupViewModel(new GraphGroupDto(433, -4.1, -3179.9, BackgroundOverride: 0, MaxOrbit: 3));
+        var startNodes = new[]
+        {
+            MakeNode("54447", "psg_root", new() { ["isRoot"] = "true", ["classStartKey"] = "Int", ["orbit"] = "0" }),
+            MakeNode("57264", "psg_node", new() { ["orbit"] = "3" }),
+        };
+        Assert.Equal(0, PsgPreviewRules.ResolveGroupBackgroundTier(startGroup, startNodes));
+
+        // Pure orbit-6 bridge group gets no medallion
+        var bridgeGroup = new GraphGroupViewModel(new GraphGroupDto(420, -482.9, -4439.5, BackgroundOverride: 0, MaxOrbit: 6));
+        var bridgeNodes = new[] { MakeNode("36542", "psg_node", new() { ["orbit"] = "6" }) };
+        Assert.Equal(0, PsgPreviewRules.ResolveGroupBackgroundTier(bridgeGroup, bridgeNodes));
+
+        // Passive LargeHalf mirrors bottom; Atlas Large is full circle (no mirror)
+        var (passiveLarge, passiveMirror) = PsgPreviewRules.ResolveGroupBackgroundSpriteSpec(3, isAtlas: false);
+        Assert.Equal(PsgPreviewRules.PassiveGroupLargeHalfSprite, passiveLarge);
+        Assert.True(passiveMirror);
+
+        var (atlasLarge, atlasMirror) = PsgPreviewRules.ResolveGroupBackgroundSpriteSpec(3, isAtlas: true);
+        Assert.Equal(PsgPreviewRules.AtlasGroupLargeSprite, atlasLarge);
+        Assert.False(atlasMirror);
+
+        // Node frame resolution matches PoE 3.29 sprite names
+        var jewel = MakeNode("77", "psg_jewel", new() { ["isJewelSocket"] = "true" });
+        Assert.Equal(PsgPreviewRules.PassiveFrameJewelNormal, PsgPreviewRules.ResolveNodeFrameSpriteName(jewel, isAtlas: false));
+        jewel.IsSelected = true;
+        Assert.Equal(PsgPreviewRules.PassiveFrameJewelActive, PsgPreviewRules.ResolveNodeFrameSpriteName(jewel, isAtlas: false));
+
+        // Class start portrait mapping
+        Assert.Equal("Int", PsgPreviewRules.MapPreviewClassToKey("Witch"));
+        Assert.Equal(
+            "Art/2DArt/UIImages/InGame/Classes/Int/PassiveSkillScreenStartNodeBackground",
+            PsgPreviewRules.GetClassStartActiveSprite("Int"));
+    }
+
+    // ---------------------------------------------------------------------
+    // 6. Edge selection + Delete key UX (GraphViewModel.DeleteSelection)
+    // ---------------------------------------------------------------------
+
+    [Fact]
+    public void GraphViewModel_DeleteSelection_DisconnectsSelectedEdge_AndFallsBackToNodeDelete()
+    {
+        var psgDoc = new PassiveSkillGraphDocument(
+            Version: 3,
+            Kind: 0,
+            Orbits: [1, 6, 12, 16, 40],
+            Roots: [10u],
+            Groups:
+            [
+                new PassiveSkillGraphGroup(
+                    0f,
+                    0f,
+                    0u,
+                    0u,
+                    0,
+                    [
+                        new PassiveSkillGraphNode(10u, 0u, 0u, [20u]),
+                        new PassiveSkillGraphNode(20u, 2u, 0u, [30u]),
+                        new PassiveSkillGraphNode(30u, 2u, 1u, []),
+                    ]),
+            ]);
+        File.WriteAllBytes(
+            Path.Combine(_workspaceDir, "metadata_passiveskillgraph.psg"),
+            PassiveSkillGraphCodec.Instance.Write(psgDoc));
+
+        using var ws = new EditorWorkspace(_workspaceDir, allowWrites: true);
+        using var assets = new AssetService(ws);
+        var vm = new GraphViewModel(assets, () => { });
+        vm.RefreshGraphAssets();
+        vm.SelectedGraphAsset = Assert.Single(vm.GraphAssets, a => a.VirtualPath.EndsWith(".psg", StringComparison.OrdinalIgnoreCase));
+
+        Assert.Equal(3, vm.Nodes.Count);
+        Assert.Equal(2, vm.Edges.Count);
+
+        // Select the edge between 20 and 30 and press Delete -> disconnects ONLY that edge, nodes stay intact
+        GraphEdgeViewModel edge2030 = Assert.Single(vm.Edges, e =>
+            (e.SourceId == "20" && e.TargetId == "30") || (e.SourceId == "30" && e.TargetId == "20"));
+        vm.SelectedEdge = edge2030;
+
+        Assert.True(vm.DeleteSelection());
+        Assert.Null(vm.SelectedEdge);
+        Assert.Equal(3, vm.Nodes.Count);
+        Assert.Single(vm.Edges);
+
+        // With no edge selected and node 30 selected, Delete removes node 30
+        vm.SelectedNode = Assert.Single(vm.Nodes, n => n.Id == "30");
+        Assert.True(vm.DeleteSelection());
+        Assert.Equal(2, vm.Nodes.Count);
+        Assert.DoesNotContain(vm.Nodes, n => n.Id == "30");
+    }
+
+    private static GraphNodeViewModel MakeNode(string id, string kind, Dictionary<string, string> props)
+        => new(new GraphNodeDto(id, id, kind, 0.0, 0.0, props), "psg");
 }

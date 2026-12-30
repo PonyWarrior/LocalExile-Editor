@@ -111,6 +111,17 @@ public sealed class GameTextureCache : IDisposable
         }
     }
 
+    public bool HasPendingWork
+    {
+        get
+        {
+            lock (_lruLock)
+            {
+                return _pendingKeys.Count > 0 || !_completedQueue.IsEmpty;
+            }
+        }
+    }
+
     /// <summary>
     /// Returns a cached Avalonia <see cref="Bitmap"/> for a direct virtual texture path (e.g.
     /// <c>Art/2DArt/SkillIcons/passives/lavalash.dds</c>), or schedules an asynchronous background decode

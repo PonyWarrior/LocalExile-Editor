@@ -122,6 +122,15 @@
                   Content="Guides"
                   ToolTip.Tip="Show orbit rings and group center crosshairs for node alignment"
                   AutomationProperties.Name="Toggle alignment guides" />
+          <ComboBox IsVisible="{Binding IsPassivePreviewClassVisible}"
+                    ItemsSource="{Binding PreviewClassOptions}"
+                    SelectedItem="{Binding PreviewClass}"
+                    MinWidth="88"
+                    Padding="6,2"
+                    FontSize="11"
+                    VerticalAlignment="Center"
+                    ToolTip.Tip="Active Class Start portrait in In-Game Preview"
+                    AutomationProperties.Name="Preview class portrait" />
         </StackPanel>
 
         <!-- Center: Responsive Search Filter (shrinks cleanly so right actions never clip) -->
@@ -327,6 +336,7 @@
                           IsVisible="{Binding CanDisconnectContextFromSelected}" />
                 <MenuItem Header="{Binding DisconnectContextEdgeHeader}"
                           Command="{Binding DisconnectContextEdgeCommand}"
+                          InputGesture="Delete"
                           IsVisible="{Binding CanDisconnectContextEdge}" />
                 <Separator />
                 <MenuItem Header="Reset Node Position"
