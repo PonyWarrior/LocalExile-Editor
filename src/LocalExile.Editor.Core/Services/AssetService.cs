@@ -267,6 +267,7 @@ public sealed class AssetService : IAssetService
     public AssetOperationResult<UndoRedoResult> Undo()
     {
         TransactionRecord rec = Session.Transactions.Undo(Workspace);
+        InvalidateCachesForPaths(rec.Changes);
         var result = new UndoRedoResult(
             rec.Id,
             rec.Description,
@@ -283,6 +284,7 @@ public sealed class AssetService : IAssetService
     public AssetOperationResult<UndoRedoResult> Redo()
     {
         TransactionRecord rec = Session.Transactions.Redo(Workspace);
+        InvalidateCachesForPaths(rec.Changes);
         var result = new UndoRedoResult(
             rec.Id,
             rec.Description,
@@ -522,6 +524,21 @@ public sealed class AssetService : IAssetService
         }
 
         return new AssetValidateResult(canonical, format, Valid: !diags.Any(static d => d.Severity == "error"), diags);
+    }
+
+    private void InvalidateCachesForPaths(IReadOnlyList<FileChangeRecord> changes)
+    {
+        foreach (FileChangeRecord change in changes)
+        {
+            if (string.Equals(change.VirtualPath, DataTableService.PassiveSkillsDatPath, StringComparison.OrdinalIgnoreCase))
+            {
+                Graph.InvalidatePassiveSkillMetadataCache();
+            }
+            else if (string.Equals(change.VirtualPath, DataTableService.StatsDatPath, StringComparison.OrdinalIgnoreCase))
+            {
+                Data.InvalidateStatsCatalogCache();
+            }
+        }
     }
 
     public void Dispose()

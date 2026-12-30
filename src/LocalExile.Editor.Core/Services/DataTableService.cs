@@ -37,9 +37,52 @@ public sealed record SqliteStageResult(
     bool DryRun,
     int RowsAffected);
 
+public sealed record StatCatalogEntry(
+    int RowIndex,
+    string Id,
+    string? Text = null);
+
+public sealed record PassiveStatValue(
+    string StatId,
+    int StatRowIndex,
+    int Value,
+    string? StatText = null);
+
+public sealed record PassiveSkillEffectInfo(
+    int RowIndex,
+    uint PassiveSkillGraphId,
+    string Id,
+    string Name,
+    string Role,
+    IReadOnlyList<PassiveStatValue> Stats,
+    int MaxStatSlots);
+
+public sealed record PassiveStatEditItem(
+    string StatId,
+    int Value);
+
+public sealed record PassiveSkillEffectUpdateRequest(
+    uint PassiveSkillGraphId,
+    string Name,
+    IReadOnlyList<PassiveStatEditItem> Stats);
+
 public sealed partial class DataTableService
 {
+    public const string PassiveSkillsDatPath = "data/passiveskills.datc64";
+    public const string StatsDatPath = "data/stats.datc64";
+    public const int MaxPassiveStatSlots = 5;
+
+    private static readonly string[] PassiveStatValueColumnNames =
+        ["Stat1Value", "Stat2Value", "Stat3Value", "Stat4Value", "Stat5Value"];
+
+    private sealed record StatsCatalogCache(
+        IReadOnlyList<StatCatalogEntry> AllEntries,
+        IReadOnlyDictionary<int, StatCatalogEntry> ByRowIndex,
+        IReadOnlyDictionary<string, StatCatalogEntry> ById);
+
     private readonly DocumentSession _session;
+    private readonly object _statsCatalogLock = new();
+    private StatsCatalogCache? _statsCatalogCache;
 
     [GeneratedRegex(@"\b(ATTACH|DETACH|VACUUM|PRAGMA|LOAD_EXTENSION|BEGIN|COMMIT|END|ROLLBACK|SAVEPOINT|RELEASE)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex DangerousSqlRegex();
@@ -51,6 +94,443 @@ public sealed partial class DataTableService
     private static partial Regex MutatingSqlRegex();
 
     public DataTableService(DocumentSession session) => _session = session;
+
+    public void InvalidateStatsCatalogCache()
+    {
+        lock (_statsCatalogLock)
+        {
+            _statsCatalogCache = null;
+        }
+    }
+
+    public IReadOnlyList<StatCatalogEntry> ListStatsCatalog()
+        => GetStatsCatalog().AllEntries;
+
+    public StatCatalogEntry? FindStatById(string? statId)
+    {
+        if (string.IsNullOrWhiteSpace(statId))
+        {
+            return null;
+        }
+
+        return GetStatsCatalog().ById.TryGetValue(statId.Trim(), out StatCatalogEntry? entry)
+            ? entry
+            : null;
+    }
+
+    public IReadOnlyList<StatCatalogEntry> SearchStats(string? query, int limit = 100)
+    {
+        IReadOnlyList<StatCatalogEntry> all = GetStatsCatalog().AllEntries;
+        int max = Math.Clamp(limit, 1, 500);
+        string q = (query ?? string.Empty).Trim();
+        if (q.Length == 0)
+        {
+            return all.Count <= max ? all : all.Take(max).ToList();
+        }
+
+        var exact = new List<StatCatalogEntry>();
+        var prefix = new List<StatCatalogEntry>();
+        var contains = new List<StatCatalogEntry>();
+
+        for (int i = 0; i < all.Count; i++)
+        {
+            StatCatalogEntry entry = all[i];
+            if (string.Equals(entry.Id, q, StringComparison.OrdinalIgnoreCase))
+            {
+                exact.Add(entry);
+            }
+            else if (entry.Id.StartsWith(q, StringComparison.OrdinalIgnoreCase))
+            {
+                prefix.Add(entry);
+            }
+            else if (entry.Id.Contains(q, StringComparison.OrdinalIgnoreCase)
+                || (!string.IsNullOrEmpty(entry.Text) && entry.Text.Contains(q, StringComparison.OrdinalIgnoreCase)))
+            {
+                contains.Add(entry);
+            }
+        }
+
+        var results = new List<StatCatalogEntry>(Math.Min(max, exact.Count + prefix.Count + contains.Count));
+        foreach (StatCatalogEntry e in exact)
+        {
+            if (results.Count >= max) break;
+            results.Add(e);
+        }
+
+        foreach (StatCatalogEntry e in prefix)
+        {
+            if (results.Count >= max) break;
+            results.Add(e);
+        }
+
+        foreach (StatCatalogEntry e in contains)
+        {
+            if (results.Count >= max) break;
+            results.Add(e);
+        }
+
+        return results;
+    }
+
+    public PassiveSkillEffectInfo? GetPassiveSkillEffect(uint passiveSkillGraphId)
+    {
+        if (passiveSkillGraphId == 0 || passiveSkillGraphId > ushort.MaxValue)
+        {
+            return null;
+        }
+
+        if (!_session.Workspace.TryReadBytes(PassiveSkillsDatPath, out byte[] bytes, out _))
+        {
+            return null;
+        }
+
+        Dat64Table table = Dat64Table.Parse(bytes, utf32Strings: false);
+        if (!TryResolvePassiveSkillsLayout(table, out PassiveSkillsLayout? layout) || layout is null)
+        {
+            return null;
+        }
+
+        int rowIndex = FindPassiveSkillRow(table, layout.GraphIdCol, (ushort)passiveSkillGraphId);
+        if (rowIndex < 0)
+        {
+            return null;
+        }
+
+        return ReadPassiveSkillEffectRow(table, layout, rowIndex, GetStatsCatalog());
+    }
+
+    public AssetOperationResult<PassiveSkillEffectInfo> UpdatePassiveSkillEffect(
+        PassiveSkillEffectUpdateRequest request,
+        bool dryRun = false)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+
+        if (request.PassiveSkillGraphId == 0 || request.PassiveSkillGraphId > ushort.MaxValue)
+        {
+            return AssetOperationResult<PassiveSkillEffectInfo>.Failure(
+                EditorErrorCodes.InvalidArgument,
+                $"Invalid PassiveSkillGraphId '{request.PassiveSkillGraphId}'. Expected 1..{ushort.MaxValue}.",
+                dryRun: dryRun);
+        }
+
+        if (request.Name is null || request.Name.Contains('\0'))
+        {
+            return AssetOperationResult<PassiveSkillEffectInfo>.Failure(
+                EditorErrorCodes.InvalidArgument,
+                "Passive skill Name must not be null or contain NUL characters.",
+                dryRun: dryRun);
+        }
+
+        if (request.Stats is null)
+        {
+            return AssetOperationResult<PassiveSkillEffectInfo>.Failure(
+                EditorErrorCodes.InvalidArgument,
+                "Passive skill Stats list must not be null.",
+                dryRun: dryRun);
+        }
+
+        if (!_session.Workspace.TryReadBytes(PassiveSkillsDatPath, out byte[] bytes, out _))
+        {
+            return AssetOperationResult<PassiveSkillEffectInfo>.Failure(
+                EditorErrorCodes.NotFound,
+                $"'{PassiveSkillsDatPath}' was not found in workspace or stock bundles.",
+                dryRun: dryRun);
+        }
+
+        Dat64Table table = Dat64Table.Parse(bytes, utf32Strings: false);
+        if (!TryResolvePassiveSkillsLayout(table, out PassiveSkillsLayout? layout) || layout is null)
+        {
+            return AssetOperationResult<PassiveSkillEffectInfo>.Failure(
+                EditorErrorCodes.ValidationFailed,
+                $"'{PassiveSkillsDatPath}' does not match the expected PassiveSkills 3.29 schema.",
+                dryRun: dryRun);
+        }
+
+        int maxSlots = layout.StatValueCols.Count;
+        if (request.Stats.Count > maxSlots)
+        {
+            return AssetOperationResult<PassiveSkillEffectInfo>.Failure(
+                EditorErrorCodes.ValidationFailed,
+                $"Passive skills support at most {maxSlots} stats (got {request.Stats.Count}).",
+                [new EditorDiagnostic("DAT_STAT_LIMIT", "error", PassiveSkillsDatPath, "Stats", $"At most {maxSlots} stats are supported.")],
+                dryRun: dryRun);
+        }
+
+        int rowIndex = FindPassiveSkillRow(table, layout.GraphIdCol, (ushort)request.PassiveSkillGraphId);
+        if (rowIndex < 0)
+        {
+            return AssetOperationResult<PassiveSkillEffectInfo>.Failure(
+                EditorErrorCodes.NotFound,
+                $"No PassiveSkills.datc64 row matches PassiveSkillGraphId {request.PassiveSkillGraphId}.",
+                dryRun: dryRun);
+        }
+
+        StatsCatalogCache statsCatalog = GetStatsCatalog();
+        if (statsCatalog.AllEntries.Count == 0 && request.Stats.Count > 0)
+        {
+            return AssetOperationResult<PassiveSkillEffectInfo>.Failure(
+                EditorErrorCodes.NotFound,
+                $"'{StatsDatPath}' was not found or could not be parsed; cannot resolve stat IDs.",
+                dryRun: dryRun);
+        }
+
+        ulong[] statRowIndices = new ulong[request.Stats.Count];
+        for (int i = 0; i < request.Stats.Count; i++)
+        {
+            PassiveStatEditItem item = request.Stats[i];
+            string trimmedStatId = (item.StatId ?? string.Empty).Trim();
+            if (trimmedStatId.Length == 0 || !statsCatalog.ById.TryGetValue(trimmedStatId, out StatCatalogEntry? statEntry))
+            {
+                return AssetOperationResult<PassiveSkillEffectInfo>.Failure(
+                    EditorErrorCodes.ValidationFailed,
+                    $"Unknown stat ID '{item.StatId}' (not found in Stats.datc64).",
+                    [new EditorDiagnostic("DAT_UNKNOWN_STAT", "error", PassiveSkillsDatPath, $"Stats[{i}]", $"Unknown stat ID '{item.StatId}'.")],
+                    dryRun: dryRun);
+            }
+
+            statRowIndices[i] = (ulong)statEntry.RowIndex;
+        }
+
+        PassiveSkillEffectInfo beforeInfo = ReadPassiveSkillEffectRow(table, layout, rowIndex, statsCatalog);
+
+        var patcher = new Dat64TablePatcher(table);
+        byte[] row = patcher.CloneRow(rowIndex);
+        patcher.SetStringFresh(row, layout.NameCol.Offset, request.Name);
+        patcher.SetForeignRowArray(row, layout.StatsCol.Offset, statRowIndices);
+        for (int i = 0; i < layout.StatValueCols.Count; i++)
+        {
+            int val = i < request.Stats.Count ? request.Stats[i].Value : 0;
+            Dat64TablePatcher.WriteInt32(row, layout.StatValueCols[i].Offset, val);
+        }
+
+        patcher.UpdateRow(rowIndex, row);
+        Dat64Table verified = patcher.BuildAndVerify();
+        Dat64TablePatcher.VerifyNoPointerArrayAliasing(
+            layout.Schema,
+            verified,
+            table.RowCount,
+            new HashSet<int> { rowIndex });
+
+        byte[] newBytes = verified.Serialize();
+        PassiveSkillEffectInfo afterInfo = ReadPassiveSkillEffectRow(verified, layout, rowIndex, statsCatalog);
+
+        var diffEntries = new List<SemanticDiffEntry>();
+        if (!string.Equals(beforeInfo.Name, afterInfo.Name, StringComparison.Ordinal))
+        {
+            diffEntries.Add(new SemanticDiffEntry("modified", $"row[{rowIndex}].Name", beforeInfo.Name, afterInfo.Name));
+        }
+
+        string beforeStatsText = FormatStatsForDiff(beforeInfo.Stats);
+        string afterStatsText = FormatStatsForDiff(afterInfo.Stats);
+        if (!string.Equals(beforeStatsText, afterStatsText, StringComparison.Ordinal))
+        {
+            diffEntries.Add(new SemanticDiffEntry("modified", $"row[{rowIndex}].Stats", beforeStatsText, afterStatsText));
+        }
+
+        string passiveLabel = !string.IsNullOrWhiteSpace(afterInfo.Id)
+            ? afterInfo.Id
+            : $"node:{request.PassiveSkillGraphId}";
+        var diff = new SemanticDiff(
+            $"Updated passive effect '{passiveLabel}' (row #{rowIndex}) in {PassiveSkillsDatPath}.",
+            diffEntries);
+
+        return _session.CommitSingleFile(
+            PassiveSkillsDatPath,
+            newBytes,
+            $"passive_effect_edit:{passiveLabel}",
+            diff,
+            [],
+            afterInfo,
+            dryRun);
+    }
+
+    private sealed record PassiveSkillsLayout(
+        Dat64TableSchema Schema,
+        Dat64ColumnSchema GraphIdCol,
+        Dat64ColumnSchema? IdCol,
+        Dat64ColumnSchema NameCol,
+        Dat64ColumnSchema StatsCol,
+        IReadOnlyList<Dat64ColumnSchema> StatValueCols,
+        Dat64ColumnSchema? KeystoneCol,
+        Dat64ColumnSchema? NotableCol,
+        Dat64ColumnSchema? JewelCol,
+        Dat64ColumnSchema? MasteryCol);
+
+    private static bool TryResolvePassiveSkillsLayout(Dat64Table table, out PassiveSkillsLayout? layout)
+    {
+        layout = null;
+        if (!Dat64SchemaRegistry.LoadDefault329().Tables.TryGetValue("PassiveSkills", out Dat64TableSchema? schema)
+            || schema is null
+            || (table.RowCount > 0 && schema.RowStride != table.RowStride))
+        {
+            return false;
+        }
+
+        if (!schema.TryResolveColumn("PassiveSkillGraphId", out Dat64ColumnSchema? gidCol) || gidCol is null
+            || !schema.TryResolveColumn("Name", out Dat64ColumnSchema? nameCol) || nameCol is null
+            || !schema.TryResolveColumn("Stats", out Dat64ColumnSchema? statsCol) || statsCol is null)
+        {
+            return false;
+        }
+
+        var statValCols = new List<Dat64ColumnSchema>(PassiveStatValueColumnNames.Length);
+        foreach (string colName in PassiveStatValueColumnNames)
+        {
+            if (schema.TryResolveColumn(colName, out Dat64ColumnSchema? col) && col is not null)
+            {
+                statValCols.Add(col);
+            }
+        }
+
+        if (statValCols.Count == 0)
+        {
+            return false;
+        }
+
+        schema.TryResolveColumn("Id", out Dat64ColumnSchema? idCol);
+        schema.TryResolveColumn("IsKeystone", out Dat64ColumnSchema? keystoneCol);
+        schema.TryResolveColumn("IsNotable", out Dat64ColumnSchema? notableCol);
+        schema.TryResolveColumn("IsJewelSocket", out Dat64ColumnSchema? jewelCol);
+        schema.TryResolveColumn("IsJustIcon", out Dat64ColumnSchema? masteryCol);
+
+        layout = new PassiveSkillsLayout(
+            schema, gidCol, idCol, nameCol, statsCol, statValCols, keystoneCol, notableCol, jewelCol, masteryCol);
+        return true;
+    }
+
+    private static int FindPassiveSkillRow(Dat64Table table, Dat64ColumnSchema gidCol, ushort targetGraphId)
+    {
+        for (int r = 0; r < table.RowCount; r++)
+        {
+            if (table.ReadUInt16(r, gidCol.Offset) == targetGraphId)
+            {
+                return r;
+            }
+        }
+
+        return -1;
+    }
+
+    private static PassiveSkillEffectInfo ReadPassiveSkillEffectRow(
+        Dat64Table table,
+        PassiveSkillsLayout layout,
+        int rowIndex,
+        StatsCatalogCache statsCatalog)
+    {
+        uint graphId = table.ReadUInt16(rowIndex, layout.GraphIdCol.Offset);
+        string id = layout.IdCol is not null ? table.ReadString(rowIndex, layout.IdCol.Offset) ?? string.Empty : string.Empty;
+        string name = table.ReadString(rowIndex, layout.NameCol.Offset) ?? string.Empty;
+
+        string role = layout.KeystoneCol is not null && table.ReadBool(rowIndex, layout.KeystoneCol.Offset) ? "Keystone"
+            : layout.NotableCol is not null && table.ReadBool(rowIndex, layout.NotableCol.Offset) ? "Notable"
+            : layout.JewelCol is not null && table.ReadBool(rowIndex, layout.JewelCol.Offset) ? "JewelSocket"
+            : layout.MasteryCol is not null && table.ReadBool(rowIndex, layout.MasteryCol.Offset) ? "Mastery"
+            : "Small";
+
+        ulong[] statRows = table.ReadForeignRowArray(rowIndex, layout.StatsCol.Offset);
+        var stats = new List<PassiveStatValue>(statRows.Length);
+        for (int i = 0; i < statRows.Length; i++)
+        {
+            int statRowIndex = statRows[i] <= int.MaxValue ? (int)statRows[i] : -1;
+            int value = i < layout.StatValueCols.Count
+                ? table.ReadInt32(rowIndex, layout.StatValueCols[i].Offset)
+                : 0;
+
+            if (statsCatalog.ByRowIndex.TryGetValue(statRowIndex, out StatCatalogEntry? entry))
+            {
+                stats.Add(new PassiveStatValue(entry.Id, entry.RowIndex, value, entry.Text));
+            }
+            else
+            {
+                stats.Add(new PassiveStatValue($"stat_#{statRowIndex}", statRowIndex, value, null));
+            }
+        }
+
+        return new PassiveSkillEffectInfo(
+            rowIndex,
+            graphId,
+            id,
+            name,
+            role,
+            stats,
+            layout.StatValueCols.Count);
+    }
+
+    private StatsCatalogCache GetStatsCatalog()
+    {
+        StatsCatalogCache? cached = _statsCatalogCache;
+        if (cached is not null)
+        {
+            return cached;
+        }
+
+        lock (_statsCatalogLock)
+        {
+            if (_statsCatalogCache is not null)
+            {
+                return _statsCatalogCache;
+            }
+
+            _statsCatalogCache = LoadStatsCatalog();
+            return _statsCatalogCache;
+        }
+    }
+
+    private StatsCatalogCache LoadStatsCatalog()
+    {
+        var entries = new List<StatCatalogEntry>();
+        var byRow = new Dictionary<int, StatCatalogEntry>();
+        var byId = new Dictionary<string, StatCatalogEntry>(StringComparer.OrdinalIgnoreCase);
+
+        try
+        {
+            if (!_session.Workspace.TryReadBytes(StatsDatPath, out byte[] bytes, out _))
+            {
+                return new StatsCatalogCache(entries, byRow, byId);
+            }
+
+            Dat64Table table = Dat64Table.Parse(bytes, utf32Strings: false);
+            if (!Dat64SchemaRegistry.LoadDefault329().Tables.TryGetValue("Stats", out Dat64TableSchema? schema)
+                || schema is null
+                || (table.RowCount > 0 && schema.RowStride != table.RowStride)
+                || !schema.TryResolveColumn("Id", out Dat64ColumnSchema? idCol)
+                || idCol is null)
+            {
+                return new StatsCatalogCache(entries, byRow, byId);
+            }
+
+            schema.TryResolveColumn("Text", out Dat64ColumnSchema? textCol);
+
+            for (int r = 0; r < table.RowCount; r++)
+            {
+                string id = table.ReadString(r, idCol.Offset) ?? string.Empty;
+                string? text = textCol is not null ? table.ReadString(r, textCol.Offset) : null;
+                if (string.IsNullOrWhiteSpace(text))
+                {
+                    text = null;
+                }
+
+                var entry = new StatCatalogEntry(r, id, text);
+                byRow[r] = entry;
+                if (!string.IsNullOrWhiteSpace(id))
+                {
+                    entries.Add(entry);
+                    byId.TryAdd(id, entry);
+                }
+            }
+        }
+        catch
+        {
+            // Non-fatal fallback: returns empty catalog if Stats.datc64 is unreadable.
+        }
+
+        return new StatsCatalogCache(entries, byRow, byId);
+    }
+
+    private static string FormatStatsForDiff(IReadOnlyList<PassiveStatValue> stats)
+        => stats.Count == 0
+            ? "(none)"
+            : string.Join(", ", stats.Select(static s => $"{s.StatId}={s.Value}"));
 
     public DatInspectResult InspectDat(string virtualPath, string? tableName = null, int offset = 0, int limit = 50, string? filter = null)
     {

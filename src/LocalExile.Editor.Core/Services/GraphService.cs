@@ -104,6 +104,14 @@ public sealed class GraphService
 
     public static bool IsGraphExtension(string ext) => SupportedExtensions.Contains(ext);
 
+    public void InvalidatePassiveSkillMetadataCache()
+    {
+        lock (_passiveMetaLock)
+        {
+            _passiveMetaCache = null;
+        }
+    }
+
     public GraphDocumentResult Inspect(string virtualPath)
     {
         string canonical = _session.Workspace.NormalizeVirtualPath(virtualPath);

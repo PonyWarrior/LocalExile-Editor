@@ -20,7 +20,7 @@
     </Style>
   </UserControl.Styles>
 
-  <Grid ColumnDefinitions="300,8,*,8,280" RowDefinitions="Auto,8,*">
+  <Grid ColumnDefinitions="280,8,*,8,340" RowDefinitions="Auto,8,*">
     <!-- Top Graph Toolbar -->
     <WrapPanel Grid.Row="0" Grid.ColumnSpan="5" Orientation="Horizontal">
       <Button Content="Zoom +" Command="{Binding ZoomInCommand}" Margin="0,0,4,4" />
@@ -176,46 +176,249 @@
 
     <!-- Right Property Inspector -->
     <Border Grid.Row="2" Grid.Column="4" Background="#1B1F26" BorderBrush="#2D333D" BorderThickness="1" CornerRadius="4" Padding="8">
-      <DockPanel>
-        <StackPanel DockPanel.Dock="Top" Spacing="5" Margin="0,0,0,8">
+      <Grid RowDefinitions="Auto,*">
+        <StackPanel Grid.Row="0" Spacing="4" Margin="0,0,0,8">
           <TextBlock Text="Node Property Inspector" FontWeight="SemiBold" Foreground="#8AB4F8" />
           <TextBlock Text="{Binding SelectedNodeSummary}" FontSize="11" Foreground="#C9D1D9" TextWrapping="Wrap" />
-          <Button Content="Jump to PassiveSkills.datc64"
-                  IsVisible="{Binding CanJumpToPassiveSkills}"
-                  Command="{Binding JumpToPassiveSkillsCommand}"
-                  HorizontalAlignment="Stretch" />
         </StackPanel>
 
-        <StackPanel DockPanel.Dock="Bottom" Spacing="4" Margin="0,8,0,0">
-          <ComboBox ItemsSource="{Binding AvailablePropertyKeys}"
-                    Text="{Binding EditPropertyKey}"
-                    IsEditable="True"
-                    PlaceholderText="Property key"
-                    HorizontalAlignment="Stretch" />
-          <ComboBox ItemsSource="{Binding AvailablePropertyValues}"
-                    Text="{Binding EditPropertyValue}"
-                    IsEditable="True"
-                    PlaceholderText="Property value"
-                    HorizontalAlignment="Stretch" />
-          <Button Content="Apply Property" Command="{Binding ApplyNodePropertyCommand}" HorizontalAlignment="Stretch" />
-          <TextBlock Text="{Binding StatusMessage}" FontSize="11" Foreground="#8B949E" TextWrapping="Wrap" Margin="0,4,0,0" />
-        </StackPanel>
+        <!-- PSG Inspector: Inline Passive Effect Editor + Collapsible Layout (PSG Position) -->
+        <ScrollViewer Grid.Row="1"
+                      IsVisible="{Binding IsPsgLoaded}"
+                      VerticalScrollBarVisibility="Auto">
+          <StackPanel Spacing="8">
+            <!-- Inline Passive Effect Card -->
+            <Border IsVisible="{Binding ShowPassiveEffectSection}"
+                    Background="#13171E"
+                    BorderBrush="#2D333D"
+                    BorderThickness="1"
+                    CornerRadius="4"
+                    Padding="8">
+              <StackPanel Spacing="6">
+                <Grid ColumnDefinitions="*,Auto">
+                  <TextBlock Grid.Column="0" Text="Passive Effect" FontWeight="SemiBold" Foreground="#F0F6FC" VerticalAlignment="Center" />
+                  <Border Grid.Column="1"
+                          IsVisible="{Binding HasPassiveEffect}"
+                          Background="#243B55"
+                          BorderBrush="#58A6FF"
+                          BorderThickness="1"
+                          CornerRadius="10"
+                          Padding="7,1">
+                    <TextBlock Text="{Binding PassiveEffectRole}" FontSize="10" FontWeight="SemiBold" Foreground="#F0F6FC" />
+                  </Border>
+                </Grid>
 
-        <ListBox ItemsSource="{Binding SelectedNode.Properties}"
-                 SelectedItem="{Binding SelectedPropertyItem}"
-                 Background="#0D1117">
-          <ListBox.ItemTemplate>
-            <DataTemplate>
-              <StackPanel Orientation="Horizontal" Spacing="6" ToolTip.Tip="{Binding ReadOnlyHint}">
-                <TextBlock Text="{Binding Key}" FontWeight="SemiBold" Foreground="#D2A8FF" FontSize="12" />
-                <TextBlock Text=":" Foreground="#8B949E" FontSize="12" />
-                <TextBlock Text="{Binding Value}" Foreground="#E6EDF3" FontSize="12" />
-                <TextBlock Text="(read-only)" IsVisible="{Binding IsReadOnly}" Foreground="#6E7681" FontSize="10" VerticalAlignment="Center" />
+                <!-- Matched PassiveSkills.datc64 Editor -->
+                <StackPanel IsVisible="{Binding HasPassiveEffect}" Spacing="6">
+                  <TextBlock Text="{Binding PassiveEffectIdCaption}" FontSize="10" Foreground="#8B949E" TextTrimming="CharacterEllipsis" />
+
+                  <StackPanel Spacing="2">
+                    <TextBlock Text="Name" FontSize="11" Foreground="#C9D1D9" />
+                    <TextBox Text="{Binding EditablePassiveName}"
+                             PlaceholderText="Passive display name..."
+                             FontSize="12" />
+                  </StackPanel>
+
+                  <TextBlock Text="{Binding PassiveStatSlotsCaption}" FontSize="11" FontWeight="SemiBold" Foreground="#C9D1D9" Margin="0,2,0,0" />
+
+                  <ItemsControl ItemsSource="{Binding PassiveStatEntries}">
+                    <ItemsControl.ItemTemplate>
+                      <DataTemplate>
+                        <Border Background="#0D1117" BorderBrush="#21262D" BorderThickness="1" CornerRadius="3" Padding="5,4" Margin="0,0,0,4">
+                          <Grid ColumnDefinitions="*,6,62,4,Auto">
+                            <TextBlock Grid.Column="0"
+                                       Text="{Binding DisplayLabel}"
+                                       ToolTip.Tip="{Binding DisplayLabel}"
+                                       Foreground="#D2A8FF"
+                                       FontSize="11"
+                                       VerticalAlignment="Center"
+                                       TextTrimming="CharacterEllipsis" />
+                            <TextBox Grid.Column="2"
+                                     Text="{Binding ValueText}"
+                                     FontSize="11"
+                                     Padding="4,2"
+                                     HorizontalContentAlignment="Right"
+                                     ToolTip.Tip="Stat integer value (Stat1Value..Stat5Value)" />
+                            <Button Grid.Column="4"
+                                    Content="×"
+                                    Command="{Binding RemoveCommand}"
+                                    ToolTip.Tip="Remove stat"
+                                    Padding="6,1"
+                                    FontSize="12"
+                                    Foreground="#F85149" />
+                          </Grid>
+                        </Border>
+                      </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                  </ItemsControl>
+
+                  <TextBlock Text="No stats assigned to this passive."
+                             IsVisible="{Binding HasNoPassiveStats}"
+                             FontSize="11"
+                             Foreground="#6E7681"
+                             FontStyle="Italic" />
+
+                  <!-- + Add Stat Row -->
+                  <Border Background="#0D1117" BorderBrush="#21262D" BorderThickness="1" CornerRadius="3" Padding="6">
+                    <StackPanel Spacing="4">
+                      <TextBlock Text="+ Add Stat" FontSize="11" FontWeight="SemiBold" Foreground="#8AB4F8" />
+                      <TextBox Text="{Binding StatSearchQuery}"
+                               PlaceholderText="Filter Stats.datc64 (e.g. spell_damage)..."
+                               FontSize="11"
+                               IsEnabled="{Binding CanAddMorePassiveStats}" />
+                      <Grid ColumnDefinitions="*,4,58,4,Auto">
+                        <ComboBox Grid.Column="0"
+                                  ItemsSource="{Binding FilteredStatIds}"
+                                  Text="{Binding NewStatIdInput}"
+                                  IsEditable="True"
+                                  IsEnabled="{Binding CanAddMorePassiveStats}"
+                                  PlaceholderText="Stat ID..."
+                                  FontSize="11"
+                                  HorizontalAlignment="Stretch" />
+                        <TextBox Grid.Column="2"
+                                 Text="{Binding NewStatValueInput}"
+                                 IsEnabled="{Binding CanAddMorePassiveStats}"
+                                 PlaceholderText="Val"
+                                 FontSize="11"
+                                 HorizontalContentAlignment="Right" />
+                        <Button Grid.Column="4"
+                                Content="Add"
+                                Command="{Binding AddPassiveStatCommand}"
+                                IsEnabled="{Binding CanAddMorePassiveStats}"
+                                Padding="8,3"
+                                FontSize="11" />
+                      </Grid>
+                      <TextBlock Text="Max 5 stats reached — remove a stat to add another."
+                                 IsVisible="{Binding IsPassiveStatSlotsFull}"
+                                 FontSize="10"
+                                 Foreground="#D29922"
+                                 TextWrapping="Wrap" />
+                    </StackPanel>
+                  </Border>
+
+                  <Button Content="Save Effect"
+                          Command="{Binding SavePassiveEffectCommand}"
+                          Background="#1F4B2E"
+                          BorderBrush="#2EA043"
+                          Foreground="#F0F6FC"
+                          FontWeight="SemiBold"
+                          HorizontalAlignment="Stretch" />
+
+                  <Button Content="Reset PassiveSkills.datc64"
+                          Command="{Binding ResetPassiveSkillsToDefaultCommand}"
+                          IsVisible="{Binding CanResetPassiveSkillsToDefault}"
+                          ToolTip.Tip="Revert PassiveSkills.datc64 back to stock Bundles2 default (records a safety snapshot first)"
+                          HorizontalAlignment="Stretch" />
+
+                  <TextBlock Text="{Binding PassiveEffectStatusMessage}"
+                             IsVisible="{Binding HasPassiveEffectStatusMessage}"
+                             FontSize="11"
+                             Foreground="#8AB4F8"
+                             TextWrapping="Wrap" />
+                </StackPanel>
+
+                <!-- Unmatched / Missing PassiveSkills.datc64 Fallback -->
+                <TextBlock Text="{Binding PassiveEffectUnavailableReason}"
+                           IsVisible="{Binding ShowPassiveEffectUnavailable}"
+                           FontSize="11"
+                           Foreground="#8B949E"
+                           TextWrapping="Wrap" />
+
+                <Button Content="Open in PassiveSkills.datc64"
+                        IsVisible="{Binding CanJumpToPassiveSkills}"
+                        Command="{Binding JumpToPassiveSkillsCommand}"
+                        HorizontalAlignment="Stretch" />
               </StackPanel>
-            </DataTemplate>
-          </ListBox.ItemTemplate>
-        </ListBox>
-      </DockPanel>
+            </Border>
+
+            <!-- Collapsible PSG Geometry / Position Section -->
+            <Expander Header="Layout (PSG Position)"
+                      IsExpanded="False"
+                      HorizontalAlignment="Stretch"
+                      Background="#13171E"
+                      BorderBrush="#2D333D"
+                      BorderThickness="1"
+                      CornerRadius="4"
+                      Padding="6">
+              <StackPanel Spacing="6">
+                <TextBlock Text="Raw .psg tree layout coordinates (ring/orbit position in group)."
+                           FontSize="10"
+                           Foreground="#8B949E"
+                           TextWrapping="Wrap" />
+                <ListBox ItemsSource="{Binding SelectedNode.Properties}"
+                         SelectedItem="{Binding SelectedPropertyItem}"
+                         Background="#0D1117"
+                         MaxHeight="210">
+                  <ListBox.ItemTemplate>
+                    <DataTemplate>
+                      <StackPanel Spacing="1" ToolTip.Tip="{Binding EffectiveTooltip}">
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                          <TextBlock Text="{Binding Key}" FontWeight="SemiBold" Foreground="#D2A8FF" FontSize="12" />
+                          <TextBlock Text=":" Foreground="#8B949E" FontSize="12" />
+                          <TextBlock Text="{Binding Value}" Foreground="#E6EDF3" FontSize="12" />
+                          <TextBlock Text="(read-only)" IsVisible="{Binding IsReadOnly}" Foreground="#6E7681" FontSize="10" VerticalAlignment="Center" />
+                        </StackPanel>
+                        <TextBlock Text="{Binding ShortDescription}"
+                                   IsVisible="{Binding HasShortDescription}"
+                                   Foreground="#6E7681"
+                                   FontSize="10"
+                                   TextTrimming="CharacterEllipsis" />
+                      </StackPanel>
+                    </DataTemplate>
+                  </ListBox.ItemTemplate>
+                </ListBox>
+
+                <ComboBox ItemsSource="{Binding AvailablePropertyKeys}"
+                          Text="{Binding EditPropertyKey}"
+                          IsEditable="True"
+                          PlaceholderText="Layout property key"
+                          HorizontalAlignment="Stretch" />
+                <ComboBox ItemsSource="{Binding AvailablePropertyValues}"
+                          Text="{Binding EditPropertyValue}"
+                          IsEditable="True"
+                          PlaceholderText="Layout property value"
+                          HorizontalAlignment="Stretch" />
+                <Button Content="Apply Property" Command="{Binding ApplyNodePropertyCommand}" HorizontalAlignment="Stretch" />
+              </StackPanel>
+            </Expander>
+
+            <TextBlock Text="{Binding StatusMessage}" FontSize="11" Foreground="#8B949E" TextWrapping="Wrap" Margin="0,2,0,0" />
+          </StackPanel>
+        </ScrollViewer>
+
+        <!-- Non-PSG Inspector (.dgr, .tgr, .fxgraph, .mat) — Unchanged Behavior -->
+        <DockPanel Grid.Row="1" IsVisible="{Binding IsNonPsgLoaded}">
+          <StackPanel DockPanel.Dock="Bottom" Spacing="4" Margin="0,8,0,0">
+            <ComboBox ItemsSource="{Binding AvailablePropertyKeys}"
+                      Text="{Binding EditPropertyKey}"
+                      IsEditable="True"
+                      PlaceholderText="Property key"
+                      HorizontalAlignment="Stretch" />
+            <ComboBox ItemsSource="{Binding AvailablePropertyValues}"
+                      Text="{Binding EditPropertyValue}"
+                      IsEditable="True"
+                      PlaceholderText="Property value"
+                      HorizontalAlignment="Stretch" />
+            <Button Content="Apply Property" Command="{Binding ApplyNodePropertyCommand}" HorizontalAlignment="Stretch" />
+            <TextBlock Text="{Binding StatusMessage}" FontSize="11" Foreground="#8B949E" TextWrapping="Wrap" Margin="0,4,0,0" />
+          </StackPanel>
+
+          <ListBox ItemsSource="{Binding SelectedNode.Properties}"
+                   SelectedItem="{Binding SelectedPropertyItem}"
+                   Background="#0D1117">
+            <ListBox.ItemTemplate>
+              <DataTemplate>
+                <StackPanel Orientation="Horizontal" Spacing="6" ToolTip.Tip="{Binding EffectiveTooltip}">
+                  <TextBlock Text="{Binding Key}" FontWeight="SemiBold" Foreground="#D2A8FF" FontSize="12" />
+                  <TextBlock Text=":" Foreground="#8B949E" FontSize="12" />
+                  <TextBlock Text="{Binding Value}" Foreground="#E6EDF3" FontSize="12" />
+                  <TextBlock Text="(read-only)" IsVisible="{Binding IsReadOnly}" Foreground="#6E7681" FontSize="10" VerticalAlignment="Center" />
+                </StackPanel>
+              </DataTemplate>
+            </ListBox.ItemTemplate>
+          </ListBox>
+        </DockPanel>
+      </Grid>
     </Border>
   </Grid>
 </UserControl>

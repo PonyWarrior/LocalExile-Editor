@@ -15,7 +15,47 @@ public sealed record GraphPropertyItem(
     string Key,
     string Value,
     bool IsReadOnly = false,
-    string? ReadOnlyHint = null);
+    string? ReadOnlyHint = null,
+    string? Tooltip = null,
+    string? ShortDescription = null)
+{
+    public string? EffectiveTooltip => Tooltip ?? ReadOnlyHint;
+    public bool HasShortDescription => !string.IsNullOrWhiteSpace(ShortDescription);
+}
+
+public sealed class PassiveStatEntryViewModel : ViewModelBase
+{
+    private string _valueText;
+
+    public PassiveStatEntryViewModel(
+        string statId,
+        string? statText,
+        int statRowIndex,
+        int value,
+        Action<PassiveStatEntryViewModel> onRemove)
+    {
+        StatId = statId;
+        StatText = statText;
+        StatRowIndex = statRowIndex;
+        _valueText = value.ToString(CultureInfo.InvariantCulture);
+        RemoveCommand = new RelayCommand(() => onRemove(this));
+    }
+
+    public string StatId { get; }
+    public string? StatText { get; }
+    public int StatRowIndex { get; }
+    public ICommand RemoveCommand { get; }
+
+    public string DisplayLabel => string.IsNullOrWhiteSpace(StatText)
+        ? StatId
+        : $"{StatId} — {StatText}";
+
+    public string ValueText
+    {
+        get => _valueText;
+        set => SetField(ref _valueText, value);
+    }
+}
 
 public sealed class GraphNodeViewModel : ViewModelBase
 {
@@ -43,8 +83,8 @@ public sealed class GraphNodeViewModel : ViewModelBase
         _rawY = dto.Y;
         foreach (KeyValuePair<string, string> kv in dto.Properties)
         {
-            (bool isReadOnly, string? hint) = GraphViewModel.GetPropertyMetadata(format, kv.Key);
-            Properties.Add(new GraphPropertyItem(kv.Key, kv.Value, isReadOnly, hint));
+            (bool isReadOnly, string? hint, string? tooltip, string? shortDesc) = GraphViewModel.GetPropertyInfo(format, kv.Key);
+            Properties.Add(new GraphPropertyItem(kv.Key, kv.Value, isReadOnly, hint, tooltip, shortDesc));
         }
 
         if (dto.Properties.TryGetValue("x", out string? rxText)
@@ -194,11 +234,21 @@ public sealed class GraphViewModel : ViewModelBase
     private readonly Func<bool>? _isLiveMode;
     private readonly RelayCommand _restoreRevisionCommand;
     private readonly RelayCommand _resetToDefaultCommand;
+    private readonly RelayCommand _resetPassiveSkillsCommand;
 
     private WorkspaceFileEntry? _selectedGraphAsset;
     private RevisionEntry? _selectedRevision;
     private string _loadedFormat = string.Empty;
     private GraphNodeViewModel? _selectedNode;
+    private PassiveSkillEffectInfo? _loadedPassiveEffect;
+    private string _editablePassiveName = string.Empty;
+    private string _passiveEffectIdCaption = string.Empty;
+    private string _passiveEffectRole = string.Empty;
+    private string _passiveEffectUnavailableReason = string.Empty;
+    private string _passiveEffectStatusMessage = string.Empty;
+    private string _statSearchQuery = string.Empty;
+    private string _newStatIdInput = string.Empty;
+    private string _newStatValueInput = string.Empty;
     private double _panX;
     private double _panY;
     private double _zoom = 1.0;
@@ -242,8 +292,12 @@ public sealed class GraphViewModel : ViewModelBase
 
         _restoreRevisionCommand = new RelayCommand(RestoreSelectedRevision, () => CanRestoreRevision);
         _resetToDefaultCommand = new RelayCommand(ResetToDefault, () => CanResetToDefault);
+        _resetPassiveSkillsCommand = new RelayCommand(ResetPassiveSkillsToDefault, () => CanResetPassiveSkillsToDefault);
         RestoreRevisionCommand = _restoreRevisionCommand;
         ResetToDefaultCommand = _resetToDefaultCommand;
+        ResetPassiveSkillsToDefaultCommand = _resetPassiveSkillsCommand;
+        AddPassiveStatCommand = new RelayCommand(AddPassiveStat);
+        SavePassiveEffectCommand = new RelayCommand(SavePassiveEffect);
 
         RefreshAssetsCommand = new RelayCommand(RefreshGraphAssets);
         SelectExtensionFilterCommand = new RelayCommand(p =>
@@ -276,10 +330,13 @@ public sealed class GraphViewModel : ViewModelBase
     public ObservableCollection<string> AvailablePropertyKeys { get; } = [];
     public ObservableCollection<string> AvailablePropertyValues { get; } = [];
     public ObservableCollection<RevisionEntry> Revisions { get; } = [];
+    public ObservableCollection<PassiveStatEntryViewModel> PassiveStatEntries { get; } = [];
+    public ObservableCollection<string> FilteredStatIds { get; } = [];
 
     public bool HasRevisions => Revisions.Count > 0;
     public bool CanRestoreRevision => _assets.Workspace.AllowWrites && SelectedGraphAsset is not null && SelectedRevision is not null;
     public bool CanResetToDefault => SelectedGraphAsset is not null && _assets.Revisions.CanResetToStock(SelectedGraphAsset.VirtualPath);
+    public bool CanResetPassiveSkillsToDefault => _assets.Revisions.CanResetToStock(DataTableService.PassiveSkillsDatPath);
 
     public RevisionEntry? SelectedRevision
     {
@@ -296,11 +353,81 @@ public sealed class GraphViewModel : ViewModelBase
 
     public bool HasNoNodes => Nodes.Count == 0;
     public bool IsPsgLoaded => string.Equals(LoadedFormat, "psg", StringComparison.OrdinalIgnoreCase);
+    public bool IsNonPsgLoaded => !IsPsgLoaded;
     public bool IsFxGraphLoaded => string.Equals(LoadedFormat, "fxgraph", StringComparison.OrdinalIgnoreCase);
     public bool IsSpatialGraphLoaded => string.Equals(LoadedFormat, "dgr", StringComparison.OrdinalIgnoreCase)
         || string.Equals(LoadedFormat, "tgr", StringComparison.OrdinalIgnoreCase);
     public bool CanJumpToPassiveSkills => IsPsgLoaded && SelectedNode is not null;
+    public bool ShowPassiveEffectSection => IsPsgLoaded && SelectedNode is not null;
+    public bool HasPassiveEffect => IsPsgLoaded && _loadedPassiveEffect is not null;
+    public bool ShowPassiveEffectUnavailable => IsPsgLoaded && SelectedNode is not null && _loadedPassiveEffect is null;
+    public int MaxPassiveStatSlots => _loadedPassiveEffect?.MaxStatSlots ?? DataTableService.MaxPassiveStatSlots;
+    public bool HasNoPassiveStats => PassiveStatEntries.Count == 0;
+    public string PassiveStatSlotsCaption => $"Stats ({PassiveStatEntries.Count}/{MaxPassiveStatSlots})";
+    public bool CanAddMorePassiveStats => HasPassiveEffect && PassiveStatEntries.Count < MaxPassiveStatSlots;
+    public bool IsPassiveStatSlotsFull => HasPassiveEffect && PassiveStatEntries.Count >= MaxPassiveStatSlots;
+    public bool HasPassiveEffectStatusMessage => !string.IsNullOrWhiteSpace(PassiveEffectStatusMessage);
     public double SpatialDisplayScale => _spatialDisplayScale;
+
+    public string EditablePassiveName
+    {
+        get => _editablePassiveName;
+        set => SetField(ref _editablePassiveName, value);
+    }
+
+    public string PassiveEffectIdCaption
+    {
+        get => _passiveEffectIdCaption;
+        private set => SetField(ref _passiveEffectIdCaption, value);
+    }
+
+    public string PassiveEffectRole
+    {
+        get => _passiveEffectRole;
+        private set => SetField(ref _passiveEffectRole, value);
+    }
+
+    public string PassiveEffectUnavailableReason
+    {
+        get => _passiveEffectUnavailableReason;
+        private set => SetField(ref _passiveEffectUnavailableReason, value);
+    }
+
+    public string PassiveEffectStatusMessage
+    {
+        get => _passiveEffectStatusMessage;
+        private set
+        {
+            if (SetField(ref _passiveEffectStatusMessage, value))
+            {
+                OnPropertyChanged(nameof(HasPassiveEffectStatusMessage));
+            }
+        }
+    }
+
+    public string StatSearchQuery
+    {
+        get => _statSearchQuery;
+        set
+        {
+            if (SetField(ref _statSearchQuery, value))
+            {
+                RefreshFilteredStatIds();
+            }
+        }
+    }
+
+    public string NewStatIdInput
+    {
+        get => _newStatIdInput;
+        set => SetField(ref _newStatIdInput, value);
+    }
+
+    public string NewStatValueInput
+    {
+        get => _newStatValueInput;
+        set => SetField(ref _newStatValueInput, value);
+    }
 
     public string GraphStatsText => string.IsNullOrEmpty(LoadedFormat)
         ? "No graph loaded"
@@ -376,9 +503,13 @@ public sealed class GraphViewModel : ViewModelBase
             if (SetField(ref _loadedFormat, value))
             {
                 OnPropertyChanged(nameof(IsPsgLoaded));
+                OnPropertyChanged(nameof(IsNonPsgLoaded));
                 OnPropertyChanged(nameof(IsFxGraphLoaded));
                 OnPropertyChanged(nameof(IsSpatialGraphLoaded));
                 OnPropertyChanged(nameof(CanJumpToPassiveSkills));
+                OnPropertyChanged(nameof(ShowPassiveEffectSection));
+                OnPropertyChanged(nameof(HasPassiveEffect));
+                OnPropertyChanged(nameof(ShowPassiveEffectUnavailable));
                 RefreshAvailablePropertyKeys();
                 RefreshAvailablePropertyValues();
             }
@@ -440,8 +571,10 @@ public sealed class GraphViewModel : ViewModelBase
                     EditPropertyValue = string.Empty;
                 }
 
+                LoadSelectedPassiveEffect();
                 OnPropertyChanged(nameof(SelectedNodeSummary));
                 OnPropertyChanged(nameof(CanJumpToPassiveSkills));
+                OnPropertyChanged(nameof(ShowPassiveEffectSection));
                 VisualChanged?.Invoke(this, EventArgs.Empty);
             }
         }
@@ -529,6 +662,9 @@ public sealed class GraphViewModel : ViewModelBase
     public ICommand RestoreRevisionCommand { get; }
     public ICommand ResetToDefaultCommand { get; }
     public ICommand JumpToPassiveSkillsCommand { get; }
+    public ICommand AddPassiveStatCommand { get; }
+    public ICommand SavePassiveEffectCommand { get; }
+    public ICommand ResetPassiveSkillsToDefaultCommand { get; }
     public ICommand AddNodeCommand { get; }
     public ICommand RemoveSelectedNodeCommand { get; }
     public ICommand ConnectSelectedNodeCommand { get; }
@@ -686,6 +822,11 @@ public sealed class GraphViewModel : ViewModelBase
         string? prevSelectedId = SelectedNode?.Id;
         try
         {
+            if (IsPsgLoaded)
+            {
+                _assets.Graph.InvalidatePassiveSkillMetadataCache();
+            }
+
             GraphDocumentResult doc = _assets.Graph.Inspect(SelectedGraphAsset.VirtualPath);
             ApplyDocument(doc);
             if (!string.IsNullOrEmpty(prevSelectedId))
@@ -694,6 +835,7 @@ public sealed class GraphViewModel : ViewModelBase
             }
 
             RefreshRevisions();
+            NotifyPassiveSkillsResetState();
         }
         catch (Exception ex)
         {
@@ -1219,6 +1361,325 @@ public sealed class GraphViewModel : ViewModelBase
         }
     }
 
+    public void AddPassiveStat()
+    {
+        if (!HasPassiveEffect || _loadedPassiveEffect is null)
+        {
+            SetPassiveEffectStatus("Select a .psg node backed by PassiveSkills.datc64 first.");
+            return;
+        }
+
+        if (PassiveStatEntries.Count >= MaxPassiveStatSlots)
+        {
+            SetPassiveEffectStatus($"Maximum {MaxPassiveStatSlots} stats per passive skill reached. Remove a stat before adding another.");
+            return;
+        }
+
+        string statId = (NewStatIdInput ?? string.Empty).Trim();
+        if (statId.Length == 0)
+        {
+            SetPassiveEffectStatus("Select or type a Stat ID from Stats.datc64.");
+            return;
+        }
+
+        StatCatalogEntry? statEntry = _assets.Data.FindStatById(statId);
+        if (statEntry is null)
+        {
+            SetPassiveEffectStatus($"Unknown stat ID '{statId}' (not found in Stats.datc64).");
+            return;
+        }
+
+        string rawValue = (NewStatValueInput ?? string.Empty).Trim();
+        if (!int.TryParse(rawValue, NumberStyles.Integer, CultureInfo.InvariantCulture, out int value))
+        {
+            SetPassiveEffectStatus($"Invalid stat value '{NewStatValueInput}'. Enter a 32-bit integer ({int.MinValue}..{int.MaxValue}).");
+            return;
+        }
+
+        PassiveStatEntries.Add(new PassiveStatEntryViewModel(
+            statEntry.Id,
+            statEntry.Text,
+            statEntry.RowIndex,
+            value,
+            RemovePassiveStat));
+
+        NewStatIdInput = string.Empty;
+        NewStatValueInput = string.Empty;
+        NotifyPassiveStatListChanged();
+        SetPassiveEffectStatus($"Added '{statEntry.Id} = {value}' (click Save Effect to persist).");
+    }
+
+    public void RemovePassiveStat(PassiveStatEntryViewModel entry)
+    {
+        ArgumentNullException.ThrowIfNull(entry);
+        if (PassiveStatEntries.Remove(entry))
+        {
+            NotifyPassiveStatListChanged();
+            SetPassiveEffectStatus($"Removed '{entry.StatId}' (click Save Effect to persist).");
+        }
+    }
+
+    public void SavePassiveEffect()
+    {
+        if (!HasPassiveEffect || _loadedPassiveEffect is null || SelectedNode is null)
+        {
+            SetPassiveEffectStatus("Select a .psg node backed by PassiveSkills.datc64 first.");
+            return;
+        }
+
+        if (!_assets.Workspace.AllowWrites)
+        {
+            SetPassiveEffectStatus($"Write blocked ({EditorErrorCodes.ReadOnlyMode}): launch with --allow-writes to edit PassiveSkills.datc64.");
+            return;
+        }
+
+        string newName = EditablePassiveName ?? string.Empty;
+        if (newName.Contains('\0'))
+        {
+            SetPassiveEffectStatus("Invalid passive name: NUL characters are not allowed.");
+            return;
+        }
+
+        if (PassiveStatEntries.Count > MaxPassiveStatSlots)
+        {
+            SetPassiveEffectStatus($"Passive skills support at most {MaxPassiveStatSlots} stats.");
+            return;
+        }
+
+        var statEdits = new List<PassiveStatEditItem>(PassiveStatEntries.Count);
+        foreach (PassiveStatEntryViewModel entry in PassiveStatEntries)
+        {
+            string raw = (entry.ValueText ?? string.Empty).Trim();
+            if (!int.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out int val))
+            {
+                SetPassiveEffectStatus($"Invalid value '{entry.ValueText}' for stat '{entry.StatId}'. Enter a 32-bit integer ({int.MinValue}..{int.MaxValue}).");
+                return;
+            }
+
+            statEdits.Add(new PassiveStatEditItem(entry.StatId, val));
+        }
+
+        try
+        {
+            AssetOperationResult<PassiveSkillEffectInfo> res = _assets.Data.UpdatePassiveSkillEffect(
+                new PassiveSkillEffectUpdateRequest(_loadedPassiveEffect.PassiveSkillGraphId, newName, statEdits));
+
+            if (!res.Ok || res.Data is null)
+            {
+                SetPassiveEffectStatus($"Save effect failed: {res.ErrorMessage}");
+                return;
+            }
+
+            _assets.Graph.InvalidatePassiveSkillMetadataCache();
+            ApplyLoadedPassiveEffect(res.Data);
+            UpdateSelectedNodeLabelFromPassiveEffect(res.Data);
+            NotifyPassiveSkillsResetState();
+            _onTransactionChanged();
+            VisualChanged?.Invoke(this, EventArgs.Empty);
+
+            bool live = _isLiveMode?.Invoke() ?? false;
+            string restartNote = live
+                ? "Live Mode: restart client (click Restart Client) to reload PassiveSkills.datc64 in-game."
+                : "Restart client if PoE is running to apply PassiveSkills.datc64 changes.";
+            SetPassiveEffectStatus($"Saved PassiveSkills.datc64 ({res.TransactionId}). {restartNote}");
+        }
+        catch (Exception ex)
+        {
+            SetPassiveEffectStatus($"Save effect error: {ex.Message}");
+        }
+    }
+
+    public void ResetPassiveSkillsToDefault()
+    {
+        if (!_assets.Workspace.AllowWrites)
+        {
+            SetPassiveEffectStatus($"Write blocked ({EditorErrorCodes.ReadOnlyMode}): launch with --allow-writes to reset PassiveSkills.datc64.");
+            return;
+        }
+
+        try
+        {
+            ResetToStockResult res = _assets.Revisions.ResetToStockDefault(DataTableService.PassiveSkillsDatPath);
+            if (!res.ResetPerformed)
+            {
+                NotifyPassiveSkillsResetState();
+                SetPassiveEffectStatus(res.Message);
+                return;
+            }
+
+            _assets.Graph.InvalidatePassiveSkillMetadataCache();
+            ReloadCurrentGraphPreservingView();
+            _onTransactionChanged();
+            NotifyPassiveSkillsResetState();
+
+            bool live = _isLiveMode?.Invoke() ?? false;
+            string restartNote = live
+                ? "Live Mode: restart client (click Restart Client) to reload stock PassiveSkills.datc64 in-game."
+                : "Restart client if PoE is running to reload stock PassiveSkills.datc64.";
+            SetPassiveEffectStatus($"{res.Message} {restartNote}");
+        }
+        catch (Exception ex)
+        {
+            SetPassiveEffectStatus($"Reset PassiveSkills.datc64 error: {ex.Message}");
+        }
+    }
+
+    private void LoadSelectedPassiveEffect()
+    {
+        _loadedPassiveEffect = null;
+        PassiveStatEntries.Clear();
+        EditablePassiveName = string.Empty;
+        PassiveEffectIdCaption = string.Empty;
+        PassiveEffectRole = string.Empty;
+        PassiveEffectUnavailableReason = string.Empty;
+        PassiveEffectStatusMessage = string.Empty;
+        NewStatIdInput = string.Empty;
+        NewStatValueInput = string.Empty;
+
+        if (!IsPsgLoaded || SelectedNode is null)
+        {
+            NotifyPassiveEffectStateChanged();
+            return;
+        }
+
+        if (!uint.TryParse(SelectedNode.Id, NumberStyles.Integer, CultureInfo.InvariantCulture, out uint graphId))
+        {
+            PassiveEffectUnavailableReason = $"Node '{SelectedNode.Id}' does not have a numeric PassiveSkillGraphId.";
+            NotifyPassiveEffectStateChanged();
+            return;
+        }
+
+        try
+        {
+            PassiveSkillEffectInfo? info = _assets.Data.GetPassiveSkillEffect(graphId);
+            if (info is null)
+            {
+                PassiveEffectUnavailableReason = _assets.Workspace.TryReadBytes(DataTableService.PassiveSkillsDatPath, out _, out _)
+                    ? $"No PassiveSkills.datc64 row matches PassiveSkillGraphId {graphId}."
+                    : "PassiveSkills.datc64 not found in workspace or stock bundles.";
+                NotifyPassiveEffectStateChanged();
+                return;
+            }
+
+            ApplyLoadedPassiveEffect(info);
+            RefreshFilteredStatIds();
+        }
+        catch (Exception ex)
+        {
+            PassiveEffectUnavailableReason = $"Unable to load PassiveSkills.datc64 row: {ex.Message}";
+            NotifyPassiveEffectStateChanged();
+        }
+    }
+
+    private void ApplyLoadedPassiveEffect(PassiveSkillEffectInfo info)
+    {
+        _loadedPassiveEffect = info;
+        EditablePassiveName = info.Name;
+        PassiveEffectIdCaption = string.IsNullOrWhiteSpace(info.Id)
+            ? $"GraphId #{info.PassiveSkillGraphId} · Row #{info.RowIndex}"
+            : $"{info.Id} · Row #{info.RowIndex}";
+        PassiveEffectRole = SelectedNode is not null && string.Equals(SelectedNode.Kind, "psg_root", StringComparison.OrdinalIgnoreCase)
+            ? "Root"
+            : info.Role;
+
+        PassiveStatEntries.Clear();
+        foreach (PassiveStatValue stat in info.Stats)
+        {
+            PassiveStatEntries.Add(new PassiveStatEntryViewModel(
+                stat.StatId,
+                stat.StatText,
+                stat.StatRowIndex,
+                stat.Value,
+                RemovePassiveStat));
+        }
+
+        NotifyPassiveEffectStateChanged();
+    }
+
+    private void UpdateSelectedNodeLabelFromPassiveEffect(PassiveSkillEffectInfo info)
+    {
+        if (SelectedNode is null)
+        {
+            return;
+        }
+
+        bool isRoot = string.Equals(SelectedNode.Kind, "psg_root", StringComparison.OrdinalIgnoreCase);
+        SelectedNode.Label = !string.IsNullOrWhiteSpace(info.Name)
+            ? info.Name
+            : !string.IsNullOrWhiteSpace(info.Id)
+                ? info.Id
+                : (isRoot ? $"Root #{SelectedNode.Id}" : $"Node #{SelectedNode.Id}");
+
+        int propIdx = -1;
+        for (int i = 0; i < SelectedNode.Properties.Count; i++)
+        {
+            if (string.Equals(SelectedNode.Properties[i].Key, "passiveName", StringComparison.OrdinalIgnoreCase))
+            {
+                propIdx = i;
+                break;
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(info.Name))
+        {
+            (bool isReadOnly, string? hint, string? tooltip, string? shortDesc) = GetPropertyInfo("psg", "passiveName");
+            var updatedProp = new GraphPropertyItem("passiveName", info.Name, isReadOnly, hint, tooltip, shortDesc);
+            if (propIdx >= 0)
+            {
+                SelectedNode.Properties[propIdx] = updatedProp;
+            }
+            else
+            {
+                SelectedNode.Properties.Add(updatedProp);
+            }
+        }
+        else if (propIdx >= 0)
+        {
+            SelectedNode.Properties.RemoveAt(propIdx);
+        }
+
+        OnPropertyChanged(nameof(SelectedNodeSummary));
+    }
+
+    private void RefreshFilteredStatIds()
+    {
+        FilteredStatIds.Clear();
+        foreach (StatCatalogEntry entry in _assets.Data.SearchStats(StatSearchQuery, limit: 100))
+        {
+            FilteredStatIds.Add(entry.Id);
+        }
+    }
+
+    private void SetPassiveEffectStatus(string message)
+    {
+        PassiveEffectStatusMessage = message;
+        StatusMessage = message;
+    }
+
+    private void NotifyPassiveEffectStateChanged()
+    {
+        OnPropertyChanged(nameof(ShowPassiveEffectSection));
+        OnPropertyChanged(nameof(HasPassiveEffect));
+        OnPropertyChanged(nameof(ShowPassiveEffectUnavailable));
+        OnPropertyChanged(nameof(MaxPassiveStatSlots));
+        NotifyPassiveStatListChanged();
+        NotifyPassiveSkillsResetState();
+    }
+
+    private void NotifyPassiveStatListChanged()
+    {
+        OnPropertyChanged(nameof(HasNoPassiveStats));
+        OnPropertyChanged(nameof(PassiveStatSlotsCaption));
+        OnPropertyChanged(nameof(CanAddMorePassiveStats));
+        OnPropertyChanged(nameof(IsPassiveStatSlotsFull));
+    }
+
+    private void NotifyPassiveSkillsResetState()
+    {
+        OnPropertyChanged(nameof(CanResetPassiveSkillsToDefault));
+        _resetPassiveSkillsCommand.RaiseCanExecuteChanged();
+    }
+
     public bool SelectNode(string nodeId)
     {
         GraphNodeViewModel? found = Nodes.FirstOrDefault(n => string.Equals(n.Id, nodeId, StringComparison.OrdinalIgnoreCase));
@@ -1518,6 +1979,12 @@ public sealed class GraphViewModel : ViewModelBase
 
     public static (bool IsReadOnly, string? Hint) GetPropertyMetadata(string format, string key)
     {
+        (bool isReadOnly, string? hint, _, _) = GetPropertyInfo(format, key);
+        return (isReadOnly, hint);
+    }
+
+    public static (bool IsReadOnly, string? ReadOnlyHint, string? Tooltip, string? ShortDescription) GetPropertyInfo(string format, string key)
+    {
         string fmt = (format ?? string.Empty).Trim().ToLowerInvariant();
         string k = (key ?? string.Empty).Trim();
 
@@ -1526,19 +1993,36 @@ public sealed class GraphViewModel : ViewModelBase
             "psg" when k.Equals("passiveName", StringComparison.OrdinalIgnoreCase)
                 || k.Equals("passiveId", StringComparison.OrdinalIgnoreCase)
                 || k.Equals("nodeRole", StringComparison.OrdinalIgnoreCase)
-                => (true, "Read-only metadata from PassiveSkills.datc64. Click 'Jump to PassiveSkills.datc64' to edit."),
+                => (true,
+                    "Read-only metadata from PassiveSkills.datc64. Edit above in Passive Effect or click 'Open in PassiveSkills.datc64'.",
+                    "Metadata resolved from PassiveSkills.datc64 — edit in the Passive Effect panel above.",
+                    "PassiveSkills.datc64 metadata"),
+            "psg" when k.Equals("orbit", StringComparison.OrdinalIgnoreCase)
+                => (false, null, "orbit — Ring distance from group center (0 = center, 1..6 = concentric rings)", "Ring distance from group center"),
+            "psg" when k.Equals("orbitIndex", StringComparison.OrdinalIgnoreCase)
+                => (false, null, "orbitIndex — Slot around the ring (clockwise from north)", "Slot around the ring"),
+            "psg" when k.Equals("groupX", StringComparison.OrdinalIgnoreCase)
+                => (false, null, "groupX — Group center X coordinate in passive tree world space", "Group center X coordinate"),
+            "psg" when k.Equals("groupY", StringComparison.OrdinalIgnoreCase)
+                => (false, null, "groupY — Group center Y coordinate in passive tree world space", "Group center Y coordinate"),
+            "psg" when k.Equals("groupIndex", StringComparison.OrdinalIgnoreCase)
+                => (false, null, "groupIndex — 0-based PSG node group index containing this node", "PSG group index"),
+            "psg" when k.Equals("isRoot", StringComparison.OrdinalIgnoreCase)
+                => (false, null, "isRoot — Whether this node is a starting root node (true/false)", "Tree starting root flag"),
+            "psg" when k.Equals("nodeId", StringComparison.OrdinalIgnoreCase)
+                => (false, null, "nodeId — PSG node ID (matches PassiveSkills.PassiveSkillGraphId)", "PSG graph node ID"),
             "dgr" or "tgr" when k.Equals("nodeIndex", StringComparison.OrdinalIgnoreCase)
                 || k.Equals("edgeCount", StringComparison.OrdinalIgnoreCase)
-                => (true, "Read-only derived terrain graph property."),
+                => (true, "Read-only derived terrain graph property.", null, null),
             "fxgraph" when k.Equals("index", StringComparison.OrdinalIgnoreCase)
                 || k.Equals("parameterCount", StringComparison.OrdinalIgnoreCase)
-                => (true, "Read-only .fxgraph node metadata."),
+                => (true, "Read-only .fxgraph node metadata.", null, null),
             "mat" when k.Equals("isJson", StringComparison.OrdinalIgnoreCase)
                 || k.Equals("keys", StringComparison.OrdinalIgnoreCase)
                 || k.Equals("kind", StringComparison.OrdinalIgnoreCase)
                 || k.Equals("path", StringComparison.OrdinalIgnoreCase)
-                => (true, "Read-only material graph summary property."),
-            _ => (false, null),
+                => (true, "Read-only material graph summary property.", null, null),
+            _ => (false, null, null, null),
         };
     }
 
