@@ -1778,10 +1778,10 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
             DataTableEditor.SelectedDatabase = SelectedAsset.VirtualPath;
             StatusMessage = $"Opened SQLite database '{SelectedAsset.VirtualPath}' in Data Tables.";
         }
-        else if (ext is ".datc64" or ".datcl64")
+        else if (ext is ".datc64" or ".datcl64" or ".dat64" or ".dat")
         {
             DataTableEditor.LoadDatTable(SelectedAsset.VirtualPath);
-            StatusMessage = $"Opened DAT64 table '{SelectedAsset.VirtualPath}' in Data Tables.";
+            StatusMessage = $"Opened DAT table '{SelectedAsset.VirtualPath}' in Data Tables.";
         }
         else
         {
@@ -1803,7 +1803,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
 
     private static readonly HashSet<string> ImageDocumentExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
-        ".dds", ".png", ".jpg", ".jpeg", ".bmp", ".webp",
+        ".dds", ".png", ".jpg", ".jpeg", ".bmp", ".webp", ".gif", ".ico", ".tga",
     };
 
     public void LoadAssetDocument(string virtualPath)
@@ -1830,53 +1830,28 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
             if (ImageDocumentExtensions.Contains(ext) && !string.IsNullOrEmpty(read.Base64))
             {
                 byte[] imgBytes = Convert.FromBase64String(read.Base64);
-                string meta = ext == ".dds"
-                    ? FormatDdsMetadata(read.VirtualPath, imgBytes, read.Source)
-                    : $"{ext.TrimStart('.').ToUpperInvariant()} Image  •  {imgBytes.Length:N0} bytes  •  source={read.Source}";
+                bool decodedOk = TryDecodeImageAsset(
+                    read.VirtualPath,
+                    ext,
+                    imgBytes,
+                    read.Source,
+                    out Bitmap? bitmap,
+                    out int width,
+                    out int height,
+                    out string meta);
                 DocumentMetadataText = meta;
 
-                try
+                if (decodedOk && bitmap is not null)
                 {
-                    if (PureImageCodec.TryDecode(imgBytes, ext, out RgbaImage? decoded) && decoded is not null)
-                    {
-                        _documentImagePixelWidth = decoded.Width;
-                        _documentImagePixelHeight = decoded.Height;
-                        if (ext != ".dds")
-                        {
-                            meta = $"{ext.TrimStart('.').ToUpperInvariant()} Image  •  {decoded.Width}×{decoded.Height}  •  {imgBytes.Length:N0} bytes  •  source={read.Source}";
-                            DocumentMetadataText = meta;
-                        }
-
-                        DocumentBitmap = CreateAvaloniaBitmap(decoded);
-                        OnPropertyChanged(nameof(DocumentImageDisplayWidth));
-                        OnPropertyChanged(nameof(DocumentImageDisplayHeight));
-                        IsDocumentImageVisible = true;
-                        IsDocumentTextVisible = false;
-                        StatusMessage = $"Opened image tab '{read.VirtualPath}' ({decoded.Width}x{decoded.Height}, {imgBytes.Length:N0} bytes).";
-                        return;
-                    }
-
-                    if (ext != ".dds")
-                    {
-                        using var ms = new MemoryStream(imgBytes, writable: false);
-                        var bmp = new Bitmap(ms);
-                        _documentImagePixelWidth = bmp.PixelSize.Width;
-                        _documentImagePixelHeight = bmp.PixelSize.Height;
-                        meta = $"{ext.TrimStart('.').ToUpperInvariant()} Image  •  {_documentImagePixelWidth}×{_documentImagePixelHeight}  •  {imgBytes.Length:N0} bytes  •  source={read.Source}";
-                        DocumentMetadataText = meta;
-                        DocumentBitmap = bmp;
-                        OnPropertyChanged(nameof(DocumentImageDisplayWidth));
-                        OnPropertyChanged(nameof(DocumentImageDisplayHeight));
-                        IsDocumentImageVisible = true;
-                        IsDocumentTextVisible = false;
-                        StatusMessage = $"Opened image tab '{read.VirtualPath}' ({_documentImagePixelWidth}x{_documentImagePixelHeight}, {imgBytes.Length:N0} bytes).";
-                        return;
-                    }
-                }
-                catch (Exception decodeEx)
-                {
-                    meta += $"\nDecode warning: {decodeEx.Message}";
-                    DocumentMetadataText = meta;
+                    _documentImagePixelWidth = width;
+                    _documentImagePixelHeight = height;
+                    DocumentBitmap = bitmap;
+                    OnPropertyChanged(nameof(DocumentImageDisplayWidth));
+                    OnPropertyChanged(nameof(DocumentImageDisplayHeight));
+                    IsDocumentImageVisible = true;
+                    IsDocumentTextVisible = false;
+                    StatusMessage = $"Opened image tab '{read.VirtualPath}' ({width}x{height}, {imgBytes.Length:N0} bytes).";
+                    return;
                 }
 
                 DocumentText = $"{meta}\n\n{FormatHexDump(imgBytes, 1024)}";
@@ -1900,12 +1875,12 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
             else if (!string.IsNullOrEmpty(read.Base64))
             {
                 byte[] rawBytes = Convert.FromBase64String(read.Base64);
-                string headerSummary = read.VirtualPath.EndsWith(".dds.header", StringComparison.OrdinalIgnoreCase)
-                    ? FormatDdsHeaderFileSummary(rawBytes)
-                    : string.Empty;
-                DocumentMetadataText = $"Binary asset '{read.VirtualPath}' ({read.Format.ToUpperInvariant()}, {read.SizeBytes:N0} bytes, source={read.Source})";
+                string headerSummary = FormatBinaryMetadataSummary(read.VirtualPath, rawBytes);
+                DocumentMetadataText = !string.IsNullOrEmpty(headerSummary)
+                    ? $"{headerSummary}  •  {read.SizeBytes:N0} bytes  •  source={read.Source}"
+                    : $"Binary asset '{read.VirtualPath}' ({read.Format.ToUpperInvariant()}, {read.SizeBytes:N0} bytes, source={read.Source})";
                 var sb = new StringBuilder();
-                sb.AppendLine(DocumentMetadataText);
+                sb.AppendLine($"Binary asset '{read.VirtualPath}' ({read.Format.ToUpperInvariant()}, {read.SizeBytes:N0} bytes, source={read.Source})");
                 if (!string.IsNullOrEmpty(headerSummary))
                 {
                     sb.AppendLine();
@@ -2073,35 +2048,54 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
             AssetReadResult read = _assets.ReadAsset(SelectedAsset.VirtualPath);
             string ext = Path.GetExtension(read.VirtualPath).ToLowerInvariant();
 
-            if (ext == ".dds" && !string.IsNullOrEmpty(read.Base64))
+            if (ImageDocumentExtensions.Contains(ext) && !string.IsNullOrEmpty(read.Base64))
             {
-                byte[] ddsBytes = Convert.FromBase64String(read.Base64);
-                string meta = FormatDdsMetadata(read.VirtualPath, ddsBytes, read.Source);
+                byte[] imgBytes = Convert.FromBase64String(read.Base64);
+                bool decodedOk = TryDecodeImageAsset(
+                    read.VirtualPath,
+                    ext,
+                    imgBytes,
+                    read.Source,
+                    out Bitmap? bitmap,
+                    out int width,
+                    out int height,
+                    out string meta);
                 PreviewMetadataText = meta;
 
-                try
+                if (decodedOk && bitmap is not null)
                 {
-                    if (PureImageCodec.TryDecode(ddsBytes, ".dds", out RgbaImage? img) && img is not null)
-                    {
-                        PreviewBitmap = CreateAvaloniaBitmap(img);
-                        IsImagePreviewVisible = true;
-                        IsTextPreviewVisible = false;
-                        StatusMessage = $"Previewed DDS texture '{read.VirtualPath}' ({img.Width}x{img.Height}, {ddsBytes.Length} bytes).";
-                        return;
-                    }
-                }
-                catch (Exception decodeEx)
-                {
-                    meta += $"\nDecode warning: {decodeEx.Message}";
-                    PreviewMetadataText = meta;
+                    PreviewBitmap = bitmap;
+                    IsImagePreviewVisible = true;
+                    IsTextPreviewVisible = false;
+                    StatusMessage = $"Previewed image '{read.VirtualPath}' ({width}x{height}, {imgBytes.Length:N0} bytes).";
+                    return;
                 }
 
-                AssetPreviewText = $"{meta}\n\n{FormatHexDump(ddsBytes, 512)}";
-                StatusMessage = $"Previewed DDS metadata/hex for '{read.VirtualPath}' ({ddsBytes.Length} bytes).";
+                AssetPreviewText = $"{meta}\n\n{FormatHexDump(imgBytes, 512)}";
+                StatusMessage = $"Previewed image metadata/hex for '{read.VirtualPath}' ({imgBytes.Length:N0} bytes).";
                 return;
             }
 
-            if (ext is ".datc64" or ".datcl64" or ".db" or ".sqlite" or ".sqlite3" && read.Parsed is not null)
+            if (ext is ".datc64" or ".datcl64" or ".dat64" or ".dat")
+            {
+                IsDatPreviewVisible = true;
+                if (read.Parsed is DatInspectResult dat)
+                {
+                    PreviewMetadataText = $"DAT Table  •  {dat.TableName}  •  {dat.RowCount:N0} rows  •  stride={dat.RowStride}B  •  {read.SizeBytes:N0} bytes  •  source={read.Source}";
+                    AssetPreviewText = FormatDatPreviewSummary(dat, read.SizeBytes);
+                }
+                else
+                {
+                    byte[] datBytes = !string.IsNullOrEmpty(read.Base64) ? Convert.FromBase64String(read.Base64) : [];
+                    PreviewMetadataText = $"DAT Table  •  {Path.GetFileNameWithoutExtension(read.VirtualPath)}  •  {read.SizeBytes:N0} bytes  •  source={read.Source}";
+                    AssetPreviewText = FormatRawDatPreviewSummary(read.VirtualPath, datBytes, read.Source);
+                }
+
+                StatusMessage = $"Previewed DAT table '{read.VirtualPath}' ({read.SizeBytes:N0} bytes).";
+                return;
+            }
+
+            if (ext is ".db" or ".sqlite" or ".sqlite3" && read.Parsed is not null)
             {
                 IsDatPreviewVisible = true;
                 PreviewMetadataText = $"Structured table '{read.VirtualPath}' ({read.Format.ToUpperInvariant()}, {read.SizeBytes:N0} bytes, source={read.Source})";
@@ -2126,12 +2120,12 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
             else if (!string.IsNullOrEmpty(read.Base64))
             {
                 byte[] rawBytes = Convert.FromBase64String(read.Base64);
-                string headerSummary = read.VirtualPath.EndsWith(".dds.header", StringComparison.OrdinalIgnoreCase)
-                    ? FormatDdsHeaderFileSummary(rawBytes)
-                    : string.Empty;
-                PreviewMetadataText = $"Binary asset '{read.VirtualPath}' ({read.Format.ToUpperInvariant()}, {read.SizeBytes:N0} bytes, source={read.Source})";
+                string headerSummary = FormatBinaryMetadataSummary(read.VirtualPath, rawBytes);
+                PreviewMetadataText = !string.IsNullOrEmpty(headerSummary)
+                    ? $"{headerSummary}  •  {read.SizeBytes:N0} bytes  •  source={read.Source}"
+                    : $"Binary asset '{read.VirtualPath}' ({read.Format.ToUpperInvariant()}, {read.SizeBytes:N0} bytes, source={read.Source})";
                 var sb = new StringBuilder();
-                sb.AppendLine(PreviewMetadataText);
+                sb.AppendLine($"Binary asset '{read.VirtualPath}' ({read.Format.ToUpperInvariant()}, {read.SizeBytes:N0} bytes, source={read.Source})");
                 if (!string.IsNullOrEmpty(headerSummary))
                 {
                     sb.AppendLine();
@@ -2159,6 +2153,78 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
         }
     }
 
+    private static bool TryDecodeImageAsset(
+        string virtualPath,
+        string ext,
+        byte[] imgBytes,
+        string source,
+        out Bitmap? bitmap,
+        out int width,
+        out int height,
+        out string metadata)
+    {
+        bitmap = null;
+        width = 0;
+        height = 0;
+
+        string fmtLabel = ext.TrimStart('.').ToUpperInvariant();
+        metadata = ext == ".dds"
+            ? FormatDdsMetadata(virtualPath, imgBytes, source)
+            : $"{fmtLabel} Image  •  {imgBytes.Length:N0} bytes  •  source={source}";
+
+        try
+        {
+            if (ext is ".dds" or ".tga")
+            {
+                if (PureImageCodec.TryDecode(imgBytes, ext, out RgbaImage? decoded) && decoded is not null)
+                {
+                    width = decoded.Width;
+                    height = decoded.Height;
+                    if (ext != ".dds")
+                    {
+                        metadata = $"{fmtLabel} Image  •  {width}×{height}  •  {imgBytes.Length:N0} bytes  •  source={source}";
+                    }
+
+                    bitmap = CreateAvaloniaBitmap(decoded);
+                    return true;
+                }
+
+                return false;
+            }
+
+            // Standard raster formats (.png, .jpg, .jpeg, .bmp, .webp, .gif, .ico):
+            // prefer Avalonia's native Bitmap decoder (Skia), with PureImageCodec fallback for PNG/BMP.
+            try
+            {
+                using var ms = new MemoryStream(imgBytes, writable: false);
+                var bmp = new Bitmap(ms);
+                width = bmp.PixelSize.Width;
+                height = bmp.PixelSize.Height;
+                metadata = $"{fmtLabel} Image  •  {width}×{height}  •  {imgBytes.Length:N0} bytes  •  source={source}";
+                bitmap = bmp;
+                return true;
+            }
+            catch
+            {
+                if (PureImageCodec.TryDecode(imgBytes, ext, out RgbaImage? decoded) && decoded is not null)
+                {
+                    width = decoded.Width;
+                    height = decoded.Height;
+                    metadata = $"{fmtLabel} Image  •  {width}×{height}  •  {imgBytes.Length:N0} bytes  •  source={source}";
+                    bitmap = CreateAvaloniaBitmap(decoded);
+                    return true;
+                }
+
+                throw;
+            }
+        }
+        catch (Exception decodeEx)
+        {
+            metadata += $"\nDecode warning: {decodeEx.Message}";
+            return false;
+        }
+    }
+
     private static Bitmap CreateAvaloniaBitmap(RgbaImage image)
     {
         var pixelSize = new PixelSize(image.Width, image.Height);
@@ -2171,6 +2237,86 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
         }
 
         return wb;
+    }
+
+    private static string FormatDatPreviewSummary(DatInspectResult dat, int sizeBytes)
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine($"DAT Table Summary: {dat.TableName}");
+        sb.AppendLine($"  Path:             {dat.VirtualPath}");
+        sb.AppendLine($"  Source:           {dat.Source}");
+        sb.AppendLine($"  File Size:        {sizeBytes:N0} bytes");
+        sb.AppendLine($"  Rows:             {dat.RowCount:N0}");
+        sb.AppendLine($"  Row Stride:       {dat.RowStride} bytes");
+        sb.AppendLine($"  Variable Section: {dat.VariableSectionBytes:N0} bytes");
+        sb.AppendLine($"  Schema Matched:   {(dat.SchemaMatched ? $"Yes ({dat.Columns.Count} columns)" : "No (raw rows)")}");
+        if (dat.Columns.Count > 0)
+        {
+            string colSample = string.Join(", ", dat.Columns.Take(12).Select(static c => $"{c.Name}:{c.Type}"));
+            if (dat.Columns.Count > 12)
+            {
+                colSample += $", ... (+{dat.Columns.Count - 12} more)";
+            }
+
+            sb.AppendLine($"  Columns:          {colSample}");
+        }
+
+        sb.AppendLine();
+        sb.Append("Click 'Open In Tab' to inspect in Data / SQLite Tables.");
+        return sb.ToString();
+    }
+
+    private static string FormatRawDatPreviewSummary(string virtualPath, ReadOnlySpan<byte> bytes, string source)
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine($"DAT Table Summary: {Path.GetFileNameWithoutExtension(virtualPath)}");
+        sb.AppendLine($"  Path:             {virtualPath}");
+        sb.AppendLine($"  Source:           {source}");
+        sb.AppendLine($"  File Size:        {bytes.Length:N0} bytes");
+        if (bytes.Length >= 4)
+        {
+            uint rowCount = BinaryPrimitives.ReadUInt32LittleEndian(bytes[..4]);
+            sb.AppendLine($"  Rows:             {rowCount:N0}");
+            int sepIdx = FindDatSeparator(bytes);
+            if (sepIdx >= 4)
+            {
+                int fixedBytes = sepIdx - 4;
+                int varBytes = Math.Max(0, bytes.Length - (sepIdx + 8));
+                if (rowCount > 0 && fixedBytes % rowCount == 0)
+                {
+                    sb.AppendLine($"  Row Stride:       {fixedBytes / rowCount} bytes");
+                }
+
+                sb.AppendLine($"  Variable Section: {varBytes:N0} bytes");
+            }
+        }
+
+        sb.AppendLine();
+        sb.Append("Click 'Open In Tab' to inspect in Data / SQLite Tables.");
+        return sb.ToString();
+    }
+
+    private static int FindDatSeparator(ReadOnlySpan<byte> bytes)
+    {
+        ReadOnlySpan<byte> sep = [0xBB, 0xBB, 0xBB, 0xBB, 0xBB, 0xBB, 0xBB, 0xBB];
+        return bytes.Length >= 12 ? bytes[4..].IndexOf(sep) is int idx and >= 0 ? idx + 4 : -1 : -1;
+    }
+
+    private static string FormatBinaryMetadataSummary(string virtualPath, ReadOnlySpan<byte> bytes)
+    {
+        if (virtualPath.EndsWith(".dds.header", StringComparison.OrdinalIgnoreCase))
+        {
+            return FormatDdsHeaderFileSummary(bytes);
+        }
+
+        string ext = Path.GetExtension(virtualPath).ToLowerInvariant();
+        return ext switch
+        {
+            ".ogg" => FormatOggHeaderSummary(bytes),
+            ".wav" => FormatWavHeaderSummary(bytes),
+            ".bank" => FormatFmodBankHeaderSummary(bytes),
+            _ => string.Empty,
+        };
     }
 
     private static string FormatDdsMetadata(string path, ReadOnlySpan<byte> bytes, string source)
@@ -2207,19 +2353,196 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
 
     private static string FormatDdsHeaderFileSummary(ReadOnlySpan<byte> bytes)
     {
+        // Standard raw DDS / DX10 header starting with "DDS " magic
+        if (bytes.Length >= 128 && BinaryPrimitives.ReadUInt32LittleEndian(bytes[..4]) == 0x20534444u)
+        {
+            uint height = BinaryPrimitives.ReadUInt32LittleEndian(bytes.Slice(12, 4));
+            uint width = BinaryPrimitives.ReadUInt32LittleEndian(bytes.Slice(16, 4));
+            uint mips = Math.Max(1u, BinaryPrimitives.ReadUInt32LittleEndian(bytes.Slice(28, 4)));
+            uint fourCc = BinaryPrimitives.ReadUInt32LittleEndian(bytes.Slice(84, 4));
+            uint arraySize = 1u;
+            string formatDesc;
+            if (fourCc == 0x30315844u && bytes.Length >= 148)
+            {
+                uint dxgi = BinaryPrimitives.ReadUInt32LittleEndian(bytes.Slice(128, 4));
+                arraySize = Math.Max(1u, BinaryPrimitives.ReadUInt32LittleEndian(bytes.Slice(140, 4)));
+                formatDesc = $"DXGI {dxgi} ({DescribeDxgiFormat(dxgi)})";
+            }
+            else if (fourCc != 0)
+            {
+                string cc = Encoding.ASCII.GetString(bytes.Slice(84, 4));
+                formatDesc = $"FourCC '{cc}'";
+            }
+            else
+            {
+                uint bitCount = BinaryPrimitives.ReadUInt32LittleEndian(bytes.Slice(88, 4));
+                formatDesc = $"Uncompressed {bitCount}-bit";
+            }
+
+            return $"DDS Header  •  {width}×{height}  •  {formatDesc}  •  Mips: {mips}  •  ArraySize: {arraySize}";
+        }
+
         if (bytes.Length < 28)
         {
             return "PoE .dds.header (short header < 28 bytes)";
         }
 
         uint version = BinaryPrimitives.ReadUInt32LittleEndian(bytes.Slice(0, 4));
-        uint width = BinaryPrimitives.ReadUInt32LittleEndian(bytes.Slice(4, 4));
-        uint height = BinaryPrimitives.ReadUInt32LittleEndian(bytes.Slice(8, 4));
-        uint mips = BinaryPrimitives.ReadUInt32LittleEndian(bytes.Slice(12, 4));
+        uint poeWidth = BinaryPrimitives.ReadUInt32LittleEndian(bytes.Slice(4, 4));
+        uint poeHeight = BinaryPrimitives.ReadUInt32LittleEndian(bytes.Slice(8, 4));
+        uint poeMips = BinaryPrimitives.ReadUInt32LittleEndian(bytes.Slice(12, 4));
         uint poeFormat = BinaryPrimitives.ReadUInt32LittleEndian(bytes.Slice(16, 4));
         uint embeddedLen = BinaryPrimitives.ReadUInt32LittleEndian(bytes.Slice(20, 4));
         uint fullLen = BinaryPrimitives.ReadUInt32LittleEndian(bytes.Slice(24, 4));
-        return $"PoE DDS Header (v{version}): {width}×{height}, mips={mips}, poeFormat={poeFormat} (0x{poeFormat:X}), embeddedMipTail={embeddedLen:N0}B, fullDdsLen={fullLen:N0}B";
+        string poeFormatDesc = DescribePoeHeaderFormat(poeFormat);
+
+        string summary = $"PoE DDS Header (v{version})  •  {poeWidth}×{poeHeight}  •  {poeFormatDesc} (0x{poeFormat:X})  •  Mips: {poeMips}  •  ArraySize: 1  •  embeddedMipTail={embeddedLen:N0}B  •  fullDdsLen={fullLen:N0}B";
+
+        // Decode embedded DDS mip-tail header if present at offset 28
+        if (bytes.Length >= 28 + 128 && BinaryPrimitives.ReadUInt32LittleEndian(bytes.Slice(28, 4)) == 0x20534444u)
+        {
+            ReadOnlySpan<byte> emb = bytes[28..];
+            uint embH = BinaryPrimitives.ReadUInt32LittleEndian(emb.Slice(12, 4));
+            uint embW = BinaryPrimitives.ReadUInt32LittleEndian(emb.Slice(16, 4));
+            uint embMips = Math.Max(1u, BinaryPrimitives.ReadUInt32LittleEndian(emb.Slice(28, 4)));
+            uint embFourCc = BinaryPrimitives.ReadUInt32LittleEndian(emb.Slice(84, 4));
+            string embFmt = embFourCc == 0x30315844u && emb.Length >= 148
+                ? $"DXGI {BinaryPrimitives.ReadUInt32LittleEndian(emb.Slice(128, 4))} ({DescribeDxgiFormat(BinaryPrimitives.ReadUInt32LittleEndian(emb.Slice(128, 4)))})"
+                : embFourCc != 0
+                    ? $"FourCC '{Encoding.ASCII.GetString(emb.Slice(84, 4))}'"
+                    : $"Uncompressed {BinaryPrimitives.ReadUInt32LittleEndian(emb.Slice(88, 4))}-bit";
+            summary += $"\nEmbedded DDS Mip Tail: {embW}×{embH}, Mips: {embMips}, {embFmt}";
+        }
+
+        return summary;
+    }
+
+    private static string DescribePoeHeaderFormat(uint poeFormat) => poeFormat switch
+    {
+        21 => "RGBA8 / DXGI 28 (R8G8B8A8_UNORM)",
+        205 => "BC1 (DXT1) / DXGI 71 (BC1_UNORM)",
+        207 => "BC3 (DXT5) / DXGI 77 (BC3_UNORM)",
+        208 => "BC4 / DXGI 80 (BC4_UNORM)",
+        210 => "BC5 / DXGI 83 (BC5_UNORM)",
+        213 => "BC7 / DXGI 98 (BC7_UNORM)",
+        _ => $"poeFormat={poeFormat}",
+    };
+
+    private static string FormatOggHeaderSummary(ReadOnlySpan<byte> bytes)
+    {
+        if (bytes.Length < 28 || !bytes[..4].SequenceEqual("OggS"u8))
+        {
+            return "OGG Audio (unrecognized container header)";
+        }
+
+        int segCount = bytes[26];
+        int payloadOffset = 27 + segCount;
+        if (bytes.Length < payloadOffset + 8)
+        {
+            return $"OGG Audio Container (v{bytes[4]}, {segCount} page segments)";
+        }
+
+        ReadOnlySpan<byte> payload = bytes[payloadOffset..];
+
+        // Vorbis identification header: 0x01 "vorbis" (30 bytes)
+        if (payload.Length >= 28 && payload[0] == 0x01 && payload.Slice(1, 6).SequenceEqual("vorbis"u8))
+        {
+            byte channels = payload[11];
+            uint sampleRate = BinaryPrimitives.ReadUInt32LittleEndian(payload.Slice(12, 4));
+            int bitrateNominal = BinaryPrimitives.ReadInt32LittleEndian(payload.Slice(20, 4));
+            string bitratePart = bitrateNominal > 0 ? $"  •  {bitrateNominal / 1000} kbps" : string.Empty;
+            return $"OGG Vorbis Audio  •  {channels} ch  •  {sampleRate:N0} Hz{bitratePart}";
+        }
+
+        // Opus identification header: "OpusHead" (19 bytes)
+        if (payload.Length >= 19 && payload[..8].SequenceEqual("OpusHead"u8))
+        {
+            byte channels = payload[9];
+            uint inputRate = BinaryPrimitives.ReadUInt32LittleEndian(payload.Slice(12, 4));
+            return $"OGG Opus Audio  •  {channels} ch  •  48,000 Hz (input {inputRate:N0} Hz)";
+        }
+
+        return $"OGG Audio Container (v{bytes[4]})";
+    }
+
+    private static string FormatWavHeaderSummary(ReadOnlySpan<byte> bytes)
+    {
+        if (bytes.Length < 44 || !bytes[..4].SequenceEqual("RIFF"u8) || !bytes.Slice(8, 4).SequenceEqual("WAVE"u8))
+        {
+            return "WAV Audio (unrecognized RIFF/WAVE header)";
+        }
+
+        ushort audioFormat = 0;
+        ushort channels = 0;
+        uint sampleRate = 0;
+        uint byteRate = 0;
+        ushort bitsPerSample = 0;
+        uint dataSize = 0;
+        bool hasFmt = false;
+
+        int pos = 12;
+        while (pos + 8 <= bytes.Length)
+        {
+            ReadOnlySpan<byte> chunkId = bytes.Slice(pos, 4);
+            uint chunkSize = BinaryPrimitives.ReadUInt32LittleEndian(bytes.Slice(pos + 4, 4));
+            int dataStart = pos + 8;
+            if (chunkId.SequenceEqual("fmt "u8) && dataStart + 16 <= bytes.Length)
+            {
+                audioFormat = BinaryPrimitives.ReadUInt16LittleEndian(bytes.Slice(dataStart, 2));
+                channels = BinaryPrimitives.ReadUInt16LittleEndian(bytes.Slice(dataStart + 2, 2));
+                sampleRate = BinaryPrimitives.ReadUInt32LittleEndian(bytes.Slice(dataStart + 4, 4));
+                byteRate = BinaryPrimitives.ReadUInt32LittleEndian(bytes.Slice(dataStart + 8, 4));
+                bitsPerSample = BinaryPrimitives.ReadUInt16LittleEndian(bytes.Slice(dataStart + 14, 2));
+                hasFmt = true;
+            }
+            else if (chunkId.SequenceEqual("data"u8))
+            {
+                dataSize = chunkSize;
+            }
+
+            long nextPos = dataStart + (long)chunkSize + (chunkSize & 1u);
+            if (nextPos <= pos || nextPos > bytes.Length)
+            {
+                break;
+            }
+
+            pos = (int)nextPos;
+        }
+
+        if (!hasFmt)
+        {
+            return "WAV Audio (missing fmt chunk)";
+        }
+
+        string codec = audioFormat switch
+        {
+            1 => "PCM",
+            3 => "IEEE Float",
+            _ => $"Format 0x{audioFormat:X}",
+        };
+        string durationPart = byteRate > 0 && dataSize > 0
+            ? $"  •  {dataSize / (double)byteRate:0.00}s"
+            : string.Empty;
+        return $"WAV Audio ({codec})  •  {channels} ch  •  {sampleRate:N0} Hz  •  {bitsPerSample}-bit{durationPart}";
+    }
+
+    private static string FormatFmodBankHeaderSummary(ReadOnlySpan<byte> bytes)
+    {
+        if (bytes.Length >= 12 && bytes[..4].SequenceEqual("RIFF"u8) && bytes.Slice(8, 4).SequenceEqual("FEV "u8))
+        {
+            uint riffSize = BinaryPrimitives.ReadUInt32LittleEndian(bytes.Slice(4, 4));
+            return $"FMOD Studio Bank (RIFF/FEV)  •  declaredSize={riffSize + 8:N0} bytes";
+        }
+
+        if (bytes.Length >= 24 && bytes[..4].SequenceEqual("FSB5"u8))
+        {
+            uint version = BinaryPrimitives.ReadUInt32LittleEndian(bytes.Slice(4, 4));
+            uint numSamples = BinaryPrimitives.ReadUInt32LittleEndian(bytes.Slice(8, 4));
+            uint dataSize = BinaryPrimitives.ReadUInt32LittleEndian(bytes.Slice(20, 4));
+            return $"FMOD Sound Bank (FSB5 v{version})  •  {numSamples:N0} sample(s)  •  audioData={dataSize:N0} bytes";
+        }
+
+        return "FMOD Audio Bank (.bank)";
     }
 
     private static string DescribeDxgiFormat(uint dxgi) => dxgi switch

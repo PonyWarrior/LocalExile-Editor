@@ -1,5 +1,9 @@
+using System.Buffers.Binary;
+using System.Text;
 using System.Xml.Linq;
 using LocalExile.Client.AssetPipeline.Codecs;
+using LocalExile.Client.AssetPipeline.Dds;
+using LocalExile.Editor.App;
 using LocalExile.Editor.App.ViewModels;
 using LocalExile.Editor.Core.Services;
 using LocalExile.Editor.Core.Workspace;
@@ -360,6 +364,183 @@ public sealed class MainWindowViewModelTests : IDisposable
         Assert.Same(tab, sameTab);
         Assert.Equal(EditorWorkspaceSection.AssetDocument, vm.ActiveSection);
         Assert.True(tab.IsActive);
+    }
+
+    [Fact]
+    public void PngAsset_RendersAsBitmapInVfsPreviewAndAssetDocumentTab()
+    {
+        EnsureAvaloniaInitialized();
+
+        string pngRel = "art/2dart/lookup/atlas_fog_noise.png";
+        string pngFull = Path.Combine(_workspaceDir, pngRel.Replace('/', Path.DirectorySeparatorChar));
+        Directory.CreateDirectory(Path.GetDirectoryName(pngFull)!);
+        var img = new RgbaImage(8, 4, new byte[8 * 4 * 4]);
+        File.WriteAllBytes(pngFull, PureImageCodec.EncodePng(img));
+
+        using var vm = MainWindowViewModel.CreateDefault(_workspaceDir);
+        vm.SearchQuery = "atlas_fog_noise.png";
+        Assert.Single(vm.AssetEntries);
+        vm.SelectedAsset = vm.AssetEntries[0];
+
+        // VFS preview renders real Avalonia Bitmap with dimensions, NOT hex dump
+        Assert.NotNull(vm.PreviewBitmap);
+        Assert.True(vm.IsImagePreviewVisible);
+        Assert.False(vm.IsTextPreviewVisible);
+        Assert.Contains("PNG Image", vm.PreviewMetadataText);
+        Assert.Contains("8×4", vm.PreviewMetadataText);
+        Assert.DoesNotContain("Hex / ASCII Dump", vm.AssetPreviewText);
+
+        // Full-pane AssetDocument tab also renders real Avalonia Bitmap with dimensions
+        WorkspaceTabItem tab = vm.OpenAssetTab(pngRel);
+        Assert.Equal(WorkspaceTabKind.AssetDocument, tab.Kind);
+        Assert.NotNull(vm.DocumentBitmap);
+        Assert.True(vm.IsDocumentImageVisible);
+        Assert.False(vm.IsDocumentTextVisible);
+        Assert.Contains("PNG Image", vm.DocumentMetadataText);
+        Assert.Contains("8×4", vm.DocumentMetadataText);
+    }
+
+    [Fact]
+    public void Utf16LePoeTextAssets_DecodeAsReadableTextInsteadOfHexDump()
+    {
+        string otRel = "metadata/items/sample.ot";
+        string tgtRel = "art/tiles/sample.tgt";
+        string otFull = Path.Combine(_workspaceDir, otRel.Replace('/', Path.DirectorySeparatorChar));
+        string tgtFull = Path.Combine(_workspaceDir, tgtRel.Replace('/', Path.DirectorySeparatorChar));
+        Directory.CreateDirectory(Path.GetDirectoryName(otFull)!);
+        Directory.CreateDirectory(Path.GetDirectoryName(tgtFull)!);
+
+        // UTF-16LE with FF FE BOM (.ot)
+        File.WriteAllBytes(otFull, AssetTextEncoding.EncodeUtf16LeCrlf("version 2\nextends \"Metadata/Items/Item\"\n", includeBom: true));
+        // BOM-less UTF-16LE (.tgt)
+        File.WriteAllBytes(tgtFull, AssetTextEncoding.EncodeUtf16LeCrlf("version 4\nTileMesh \"Art/Models/Terrain/tile.sm\"\n", includeBom: false));
+
+        using var vm = MainWindowViewModel.CreateDefault(_workspaceDir);
+
+        vm.SearchQuery = "sample.ot";
+        Assert.Single(vm.AssetEntries);
+        vm.SelectedAsset = vm.AssetEntries[0];
+        Assert.Contains("Metadata/Items/Item", vm.AssetPreviewText);
+        Assert.DoesNotContain("Hex / ASCII Dump", vm.AssetPreviewText);
+
+        vm.SearchQuery = "sample.tgt";
+        Assert.Single(vm.AssetEntries);
+        vm.SelectedAsset = vm.AssetEntries[0];
+        Assert.Contains("TileMesh", vm.AssetPreviewText);
+        Assert.DoesNotContain("Hex / ASCII Dump", vm.AssetPreviewText);
+
+        vm.OpenAssetTab(tgtRel);
+        Assert.Contains("TileMesh", vm.DocumentText);
+        Assert.DoesNotContain("Hex / ASCII Dump", vm.DocumentText);
+    }
+
+    [Fact]
+    public void DdsHeaderDatAndAudioAssets_DisplayDecodedStructuredMetadata()
+    {
+        // 1. PoE .dds.header (28-byte PoE prefix + 128-byte embedded DDS)
+        string poeHeaderRel = "art/textures/sample.dds.header";
+        string poeHeaderFull = Path.Combine(_workspaceDir, poeHeaderRel.Replace('/', Path.DirectorySeparatorChar));
+        Directory.CreateDirectory(Path.GetDirectoryName(poeHeaderFull)!);
+        byte[] poeHdr = new byte[28 + 128];
+        BinaryPrimitives.WriteUInt32LittleEndian(poeHdr.AsSpan(0, 4), 1u);    // version
+        BinaryPrimitives.WriteUInt32LittleEndian(poeHdr.AsSpan(4, 4), 512u);  // width
+        BinaryPrimitives.WriteUInt32LittleEndian(poeHdr.AsSpan(8, 4), 256u);  // height
+        BinaryPrimitives.WriteUInt32LittleEndian(poeHdr.AsSpan(12, 4), 9u);   // mips
+        BinaryPrimitives.WriteUInt32LittleEndian(poeHdr.AsSpan(16, 4), 213u); // BC7 (DXGI 98)
+        BinaryPrimitives.WriteUInt32LittleEndian(poeHdr.AsSpan(20, 4), 128u); // embeddedLen
+        BinaryPrimitives.WriteUInt32LittleEndian(poeHdr.AsSpan(24, 4), 65536u);
+        BuildMinimalUncompressedDds(4, 4).AsSpan(0, 128).CopyTo(poeHdr.AsSpan(28));
+        File.WriteAllBytes(poeHeaderFull, poeHdr);
+
+        // 2. Standard DX10 .dds.header
+        string dx10HeaderRel = "art/textures/dx10.dds.header";
+        string dx10HeaderFull = Path.Combine(_workspaceDir, dx10HeaderRel.Replace('/', Path.DirectorySeparatorChar));
+        byte[] dx10Hdr = new byte[148];
+        BuildMinimalUncompressedDds(1024, 512).AsSpan(0, 128).CopyTo(dx10Hdr);
+        BinaryPrimitives.WriteUInt32LittleEndian(dx10Hdr.AsSpan(28, 4), 10u);        // mips
+        BinaryPrimitives.WriteUInt32LittleEndian(dx10Hdr.AsSpan(84, 4), 0x30315844u);// "DX10"
+        BinaryPrimitives.WriteUInt32LittleEndian(dx10Hdr.AsSpan(128, 4), 98u);       // BC7_UNORM
+        BinaryPrimitives.WriteUInt32LittleEndian(dx10Hdr.AsSpan(140, 4), 2u);        // arraySize
+        File.WriteAllBytes(dx10HeaderFull, dx10Hdr);
+
+        // 3. .datc64 table
+        string datRel = "data/sampletable.datc64";
+        string datFull = Path.Combine(_workspaceDir, datRel.Replace('/', Path.DirectorySeparatorChar));
+        Directory.CreateDirectory(Path.GetDirectoryName(datFull)!);
+        byte[] minimalDat = new byte[12];
+        Array.Fill(minimalDat, (byte)0xBB, 4, 8);
+        File.WriteAllBytes(datFull, minimalDat);
+
+        // 4. Minimal WAV header (PCM 2ch 44100Hz 16-bit)
+        string wavRel = "audio/click.wav";
+        string wavFull = Path.Combine(_workspaceDir, wavRel.Replace('/', Path.DirectorySeparatorChar));
+        Directory.CreateDirectory(Path.GetDirectoryName(wavFull)!);
+        byte[] wav = new byte[44];
+        Encoding.ASCII.GetBytes("RIFF").CopyTo(wav, 0);
+        BinaryPrimitives.WriteUInt32LittleEndian(wav.AsSpan(4, 4), 36u);
+        Encoding.ASCII.GetBytes("WAVEfmt ").CopyTo(wav, 8);
+        BinaryPrimitives.WriteUInt32LittleEndian(wav.AsSpan(16, 4), 16u);
+        BinaryPrimitives.WriteUInt16LittleEndian(wav.AsSpan(20, 2), 1);       // PCM
+        BinaryPrimitives.WriteUInt16LittleEndian(wav.AsSpan(22, 2), 2);       // channels
+        BinaryPrimitives.WriteUInt32LittleEndian(wav.AsSpan(24, 4), 44100u);  // sampleRate
+        BinaryPrimitives.WriteUInt32LittleEndian(wav.AsSpan(28, 4), 176400u); // byteRate
+        BinaryPrimitives.WriteUInt16LittleEndian(wav.AsSpan(32, 2), 4);       // blockAlign
+        BinaryPrimitives.WriteUInt16LittleEndian(wav.AsSpan(34, 2), 16);      // bitsPerSample
+        Encoding.ASCII.GetBytes("data").CopyTo(wav, 36);
+        BinaryPrimitives.WriteUInt32LittleEndian(wav.AsSpan(40, 4), 176400u); // 1.00s
+        File.WriteAllBytes(wavFull, wav);
+
+        using var vm = MainWindowViewModel.CreateDefault(_workspaceDir);
+
+        // PoE .dds.header
+        vm.SearchQuery = "sample.dds.header";
+        vm.SelectedAsset = vm.AssetEntries.Single();
+        Assert.Contains("512×256", vm.AssetPreviewText);
+        Assert.Contains("BC7", vm.AssetPreviewText);
+        Assert.Contains("DXGI 98", vm.AssetPreviewText);
+
+        // Standard DX10 .dds.header
+        vm.SearchQuery = "dx10.dds.header";
+        vm.SelectedAsset = vm.AssetEntries.Single();
+        Assert.Contains("1024×512", vm.AssetPreviewText);
+        Assert.Contains("BC7_UNORM", vm.AssetPreviewText);
+        Assert.Contains("ArraySize: 2", vm.AssetPreviewText);
+
+        // .datc64 VFS preview shows structured summary + Open In Tab hint (not raw hex dump)
+        vm.SearchQuery = "sampletable.datc64";
+        vm.SelectedAsset = vm.AssetEntries.Single();
+        Assert.True(vm.IsDatPreviewVisible);
+        Assert.Contains("Rows:", vm.AssetPreviewText);
+        Assert.Contains("Click 'Open In Tab' to inspect in Data / SQLite Tables", vm.AssetPreviewText);
+        Assert.DoesNotContain("Hex / ASCII Dump", vm.AssetPreviewText);
+
+        // .wav shows decoded PCM audio metadata above hex
+        vm.SearchQuery = "click.wav";
+        vm.SelectedAsset = vm.AssetEntries.Single();
+        Assert.Contains("WAV Audio (PCM)", vm.AssetPreviewText);
+        Assert.Contains("44,100 Hz", vm.AssetPreviewText);
+        Assert.Contains("16-bit", vm.AssetPreviewText);
+    }
+
+    private static readonly object AvaloniaInitLock = new();
+    private static bool _avaloniaInitialized;
+
+    private static void EnsureAvaloniaInitialized()
+    {
+        if (_avaloniaInitialized)
+        {
+            return;
+        }
+
+        lock (AvaloniaInitLock)
+        {
+            if (!_avaloniaInitialized && Avalonia.Application.Current is null)
+            {
+                LocalExile.Editor.App.Program.BuildAvaloniaApp().SetupWithoutStarting();
+            }
+
+            _avaloniaInitialized = true;
+        }
     }
 
     private static byte[] BuildMinimalUncompressedDds(uint width, uint height)

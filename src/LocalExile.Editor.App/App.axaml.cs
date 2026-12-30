@@ -196,5 +196,26 @@ public sealed partial class App : Application
             vm.OpenAssetTab(ddsTarget);
         }
         await RenderShotAsync("17-asset-doc-dds.png");
+
+        // 18 & 19. PNG image in VFS preview pane and full-pane Asset Document tab
+        vm.ActiveSection = EditorWorkspaceSection.AssetsVfs;
+        vm.ExtensionFilter = ".png";
+        vm.SearchQuery = "atlas_fog_noise.png";
+        var pngEntry = vm.AssetEntries.FirstOrDefault(a =>
+            string.Equals(a.VirtualPath, "art/2dart/lookup/atlas_fog_noise.png", StringComparison.OrdinalIgnoreCase));
+        if (pngEntry is null)
+        {
+            vm.SearchQuery = string.Empty;
+            pngEntry = vm.AssetEntries.FirstOrDefault(a => a.VirtualPath.EndsWith(".png", StringComparison.OrdinalIgnoreCase));
+        }
+
+        if (pngEntry is not null)
+        {
+            vm.SelectedAsset = pngEntry;
+            await RenderShotAsync("18-vfs-preview-png.png");
+
+            vm.OpenAssetTab(pngEntry.VirtualPath);
+            await RenderShotAsync("19-asset-doc-png.png");
+        }
     }
 }

@@ -119,10 +119,17 @@ public sealed class AssetService : IAssetService
             return new AssetReadResult(canonical, source, "psg", bytes.Length, IsBinary: true, Base64: Convert.ToBase64String(bytes), Parsed: psg);
         }
 
-        if (ext is ".datc64" or ".datcl64")
+        if (ext is ".datc64" or ".datcl64" or ".dat64")
         {
-            DatInspectResult dat = Data.InspectDat(canonical);
-            return new AssetReadResult(canonical, source, ext.TrimStart('.'), bytes.Length, IsBinary: true, Parsed: dat);
+            try
+            {
+                DatInspectResult dat = Data.InspectDat(canonical);
+                return new AssetReadResult(canonical, source, ext.TrimStart('.'), bytes.Length, IsBinary: true, Parsed: dat);
+            }
+            catch when (ext == ".dat64")
+            {
+                return new AssetReadResult(canonical, source, ext.TrimStart('.'), bytes.Length, IsBinary: true, Base64: Convert.ToBase64String(bytes));
+            }
         }
 
         if (ext is ".dds" or ".smd" or ".fmt" or ".ast" or ".ogg" or ".bank" or ".bk2"
@@ -132,7 +139,7 @@ public sealed class AssetService : IAssetService
             return new AssetReadResult(canonical, source, ext.TrimStart('.'), bytes.Length, IsBinary: true, Base64: Convert.ToBase64String(bytes));
         }
 
-        string text = AssetTextEncoding.NormalizeToLf(AssetTextEncoding.Decode(bytes));
+        string text = AssetTextEncoding.NormalizeToLf(AssetTextEncoding.DecodeForPath(bytes, canonical));
         object? parsed = ext switch
         {
             ".ot" or ".otc" or ".ao" or ".aoc" or ".it" or ".itc" => Obj.Inspect(canonical),
@@ -290,7 +297,8 @@ public sealed class AssetService : IAssetService
     private static bool IsLikelyBinary(ReadOnlySpan<byte> bytes, string ext)
     {
         if (ext is ".header" or ".fnt" or ".ttf" or ".otf" or ".wav" or ".mp3" or ".fsb" or ".gpk"
-            or ".bundle" or ".epk" or ".bin" or ".tgm" or ".tdt" or ".tgt" or ".png" or ".jpg" or ".webp" or ".bmp" or ".tga")
+            or ".bundle" or ".bin" or ".tgm" or ".dat" or ".dat64"
+            or ".png" or ".jpg" or ".jpeg" or ".webp" or ".bmp" or ".gif" or ".ico" or ".tga")
         {
             return true;
         }
@@ -300,8 +308,24 @@ public sealed class AssetService : IAssetService
             return false;
         }
 
-        // Preserve UTF-16 LE/BE text files (.ao, .ot, .it, etc.)
+        // Preserve UTF-16 LE/BE BOM text files (.ao, .ot, .it, .tsi, .tdt, .epk, etc.)
         if (bytes.Length >= 2 && ((bytes[0] == 0xFF && bytes[1] == 0xFE) || (bytes[0] == 0xFE && bytes[1] == 0xFF)))
+        {
+            return false;
+        }
+
+        // Strip UTF-8 BOM before scanning for binary bytes
+        if (bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF)
+        {
+            bytes = bytes[3..];
+            if (bytes.Length == 0)
+            {
+                return false;
+            }
+        }
+
+        // Preserve BOM-less UTF-16LE / UTF-16BE text files (.tgt, .sm, .amd, .mat, art/uiimages1.txt, etc.)
+        if ((bytes.Length & 1) == 0 && LooksLikeBomlessUtf16Text(bytes))
         {
             return false;
         }
@@ -324,6 +348,57 @@ public sealed class AssetService : IAssetService
 
         return controlCount > (sampleLen / 20);
     }
+
+    private static bool LooksLikeBomlessUtf16Text(ReadOnlySpan<byte> bytes)
+    {
+        int sampleLen = Math.Min(bytes.Length, 512) & ~1;
+        if (sampleLen < 2)
+        {
+            return false;
+        }
+
+        int pairs = sampleLen / 2;
+        int leAsciiPairs = 0;
+        int beAsciiPairs = 0;
+        int leControl = 0;
+        int beControl = 0;
+
+        for (int i = 0; i < sampleLen; i += 2)
+        {
+            byte b0 = bytes[i];
+            byte b1 = bytes[i + 1];
+
+            if (b1 == 0)
+            {
+                if (IsPrintableAsciiOrWhitespace(b0))
+                {
+                    leAsciiPairs++;
+                }
+                else
+                {
+                    leControl++;
+                }
+            }
+
+            if (b0 == 0)
+            {
+                if (IsPrintableAsciiOrWhitespace(b1))
+                {
+                    beAsciiPairs++;
+                }
+                else
+                {
+                    beControl++;
+                }
+            }
+        }
+
+        return (leAsciiPairs >= Math.Max(1, pairs / 2) && leControl == 0)
+            || (beAsciiPairs >= Math.Max(1, pairs / 2) && beControl == 0);
+    }
+
+    private static bool IsPrintableAsciiOrWhitespace(byte b)
+        => b is (>= 0x20 and <= 0x7E) or 0x09 or 0x0A or 0x0D;
 
     private static byte[] EncodeTextForPath(string canonical, string text)
     {
