@@ -1220,9 +1220,15 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
         {
             AssetOperationResult<UndoRedoResult> res = _assets.Undo();
             RefreshTransactionState();
-            StatusMessage = res.Ok && res.Data is not null
-                ? $"Undid {res.Data.TransactionId} ({res.Data.Description})."
-                : $"Undo failed: {res.ErrorMessage}";
+            if (res.Ok && res.Data is not null)
+            {
+                RefreshActiveViewAfterUndoRedo();
+                StatusMessage = $"Undid {res.Data.TransactionId} ({res.Data.Description}).";
+            }
+            else
+            {
+                StatusMessage = $"Undo failed: {res.ErrorMessage}";
+            }
         }
         catch (Exception ex)
         {
@@ -1236,13 +1242,122 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
         {
             AssetOperationResult<UndoRedoResult> res = _assets.Redo();
             RefreshTransactionState();
-            StatusMessage = res.Ok && res.Data is not null
-                ? $"Redid {res.Data.TransactionId} ({res.Data.Description})."
-                : $"Redo failed: {res.ErrorMessage}";
+            if (res.Ok && res.Data is not null)
+            {
+                RefreshActiveViewAfterUndoRedo();
+                StatusMessage = $"Redid {res.Data.TransactionId} ({res.Data.Description}).";
+            }
+            else
+            {
+                StatusMessage = $"Redo failed: {res.ErrorMessage}";
+            }
         }
         catch (Exception ex)
         {
             StatusMessage = $"Redo error: {ex.Message}";
+        }
+    }
+
+    public void RefreshActiveViewAfterUndoRedo()
+    {
+        switch (ActiveSection)
+        {
+            case EditorWorkspaceSection.GraphsLayouts:
+                GraphEditor.ReloadCurrentGraphPreservingView();
+                break;
+
+            case EditorWorkspaceSection.DataSqlite:
+                if (!string.IsNullOrWhiteSpace(DataTableEditor.SelectedDatabase)
+                    && !string.IsNullOrWhiteSpace(DataTableEditor.SqlQueryText))
+                {
+                    DataTableEditor.ExecuteSqlQuery();
+                }
+                else
+                {
+                    DataTableEditor.RefreshDatabases();
+                }
+                break;
+
+            case EditorWorkspaceSection.AssetsVfs:
+                LoadSelectedAssetPreview();
+                break;
+
+            case EditorWorkspaceSection.ObjectsGeal:
+                StructuredInspector.InspectSelected();
+                break;
+
+            case EditorWorkspaceSection.ShaderEnv:
+                InspectSelectedShaderEnv();
+                break;
+        }
+    }
+
+    public void SaveActiveView()
+    {
+        switch (ActiveSection)
+        {
+            case EditorWorkspaceSection.GraphsLayouts:
+                GraphEditor.SaveToWorkspace();
+                StatusMessage = GraphEditor.StatusMessage;
+                break;
+
+            case EditorWorkspaceSection.AssetsVfs:
+                if (CanStageTextEdit)
+                {
+                    StageSelectedAssetEdit();
+                }
+                else if (StagedCount > 0)
+                {
+                    ExecuteCommitStaged();
+                }
+                else
+                {
+                    StatusMessage = "Nothing to save in Workspace Explorer.";
+                }
+                break;
+
+            case EditorWorkspaceSection.DataSqlite:
+                if (!string.IsNullOrWhiteSpace(DataTableEditor.StagedSqlText))
+                {
+                    DataTableEditor.ExecuteStageSql(dryRun: false);
+                    StatusMessage = DataTableEditor.StatusMessage;
+                }
+                else if (StagedCount > 0)
+                {
+                    ExecuteCommitStaged();
+                }
+                else
+                {
+                    StatusMessage = "No staged SQL to save in Data Tables.";
+                }
+                break;
+
+            case EditorWorkspaceSection.ObjectsGeal:
+                if (StagedCount > 0)
+                {
+                    ExecuteCommitStaged();
+                }
+                else if (!string.IsNullOrWhiteSpace(StructuredInspector.EditKeyInput))
+                {
+                    StructuredInspector.ApplyStructuredEdit();
+                    StatusMessage = StructuredInspector.StatusMessage;
+                }
+                else
+                {
+                    StatusMessage = "No edits to save in Structured Asset Inspector.";
+                }
+                break;
+
+            default:
+                if (StagedCount > 0)
+                {
+                    ExecuteCommitStaged();
+                }
+                else
+                {
+                    StatusMessage = "No staged changes to save.";
+                }
+                break;
         }
     }
 

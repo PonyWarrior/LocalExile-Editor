@@ -153,5 +153,32 @@ public sealed partial class App : Application
             vm.GraphEditor.FitToCurrentViewport(padding: 36.0);
         }
         await RenderShotAsync("14-atlas-tree-full.png");
+
+        // 15. Dungeon Room Graph (.dgr, fitted spatial view)
+        vm.ActiveSection = EditorWorkspaceSection.GraphsLayouts;
+        vm.GraphEditor.ActiveExtensionFilter = ".dgr";
+        await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Render);
+        var dgrAsset = vm.GraphEditor.GraphAssets.FirstOrDefault(a =>
+                string.Equals(a.VirtualPath, "metadata/terrain/act1/area3a/graphs/fetid_1.dgr", StringComparison.OrdinalIgnoreCase))
+            ?? vm.GraphEditor.GraphAssets.FirstOrDefault();
+        if (dgrAsset is not null)
+        {
+            vm.GraphEditor.LoadGraphByPath(dgrAsset.VirtualPath);
+            await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Render);
+            vm.GraphEditor.FitToCurrentViewport(padding: 40.0);
+        }
+        await RenderShotAsync("15-dgr-graph.png");
+
+        // 16. Terrain Tile Graph (.tgr, fitted spatial view)
+        vm.GraphEditor.ActiveExtensionFilter = ".tgr";
+        await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Render);
+        var tgrAsset = vm.GraphEditor.GraphAssets.FirstOrDefault();
+        if (tgrAsset is not null)
+        {
+            vm.GraphEditor.LoadGraphByPath(tgrAsset.VirtualPath);
+            await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Render);
+            vm.GraphEditor.FitToCurrentViewport(padding: 40.0);
+        }
+        await RenderShotAsync("16-tgr-graph.png");
     }
 }

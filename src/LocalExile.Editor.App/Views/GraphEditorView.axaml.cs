@@ -63,6 +63,20 @@ public sealed partial class GraphEditorView : UserControl
         TryFitToViewport();
     }
 
+    public void FitView()
+    {
+        if (!TryFitToViewport())
+        {
+            Vm?.FitToCurrentViewport();
+        }
+    }
+
+    public void FocusSearchBox()
+    {
+        NodeSearchBox.Focus();
+        NodeSearchBox.SelectAll();
+    }
+
     private void OnNodeSearchKeyDown(object? sender, KeyEventArgs e)
     {
         if (e.Key == Key.Enter && Vm is not null)

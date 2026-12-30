@@ -16,6 +16,9 @@ public sealed class GraphNodeViewModel : ViewModelBase
 {
     private double _x;
     private double _y;
+    private double _rawX;
+    private double _rawY;
+    private bool _hasRawCoords;
     private bool _isSelected;
     private bool _isSearchMatch;
     private string _label;
@@ -31,9 +34,21 @@ public sealed class GraphNodeViewModel : ViewModelBase
         Kind = dto.Kind;
         _x = dto.X;
         _y = dto.Y;
+        _rawX = dto.X;
+        _rawY = dto.Y;
         foreach (KeyValuePair<string, string> kv in dto.Properties)
         {
             Properties.Add(new GraphPropertyItem(kv.Key, kv.Value));
+        }
+
+        if (dto.Properties.TryGetValue("x", out string? rxText)
+            && dto.Properties.TryGetValue("y", out string? ryText)
+            && double.TryParse(rxText, NumberStyles.Float, CultureInfo.InvariantCulture, out double rx)
+            && double.TryParse(ryText, NumberStyles.Float, CultureInfo.InvariantCulture, out double ry))
+        {
+            _rawX = rx;
+            _rawY = ry;
+            _hasRawCoords = true;
         }
     }
 
@@ -54,6 +69,20 @@ public sealed class GraphNodeViewModel : ViewModelBase
         get => _y;
         set => SetField(ref _y, value);
     }
+
+    public double RawX
+    {
+        get => _rawX;
+        set => SetField(ref _rawX, value);
+    }
+
+    public double RawY
+    {
+        get => _rawY;
+        set => SetField(ref _rawY, value);
+    }
+
+    public bool HasRawCoords => _hasRawCoords;
 
     public bool IsSelected
     {
@@ -130,10 +159,19 @@ public sealed class GraphViewModel : ViewModelBase
     public const double MinZoom = 0.02;
     public const double MaxZoom = 8.0;
 
+    public const double SpatialCardWidth = 148.0;
+    public const double SpatialCardHeight = 54.0;
+
     private const double NodeWidth = 168.0;
     private const double NodeHeight = 56.0;
     private const double NodeCenterOffsetX = NodeWidth / 2.0;
     private const double NodeCenterOffsetY = NodeHeight / 2.0;
+    private const double SpatialTargetWidth = 720.0;
+    private const double SpatialTargetHeight = 520.0;
+    private const double SpatialMaxDisplayScale = 240.0;
+    private const double SpatialMinDisplayScale = 0.0001;
+    private const double TerrainServiceScaleX = 140.0;
+    private const double TerrainServiceScaleY = 110.0;
 
     private static readonly IReadOnlySet<string> PsgOnlyExtensions =
         new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ".psg" };
@@ -156,6 +194,9 @@ public sealed class GraphViewModel : ViewModelBase
     private double _zoom = 1.0;
     private double _viewportWidth = 800.0;
     private double _viewportHeight = 640.0;
+    private double _spatialOriginX;
+    private double _spatialOriginY;
+    private double _spatialDisplayScale = 1.0;
 
     private string _assetSearchQuery = string.Empty;
     private string _activeExtensionFilter = "All";
@@ -212,7 +253,11 @@ public sealed class GraphViewModel : ViewModelBase
 
     public bool HasNoNodes => Nodes.Count == 0;
     public bool IsPsgLoaded => string.Equals(LoadedFormat, "psg", StringComparison.OrdinalIgnoreCase);
+    public bool IsFxGraphLoaded => string.Equals(LoadedFormat, "fxgraph", StringComparison.OrdinalIgnoreCase);
+    public bool IsSpatialGraphLoaded => string.Equals(LoadedFormat, "dgr", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(LoadedFormat, "tgr", StringComparison.OrdinalIgnoreCase);
     public bool CanJumpToPassiveSkills => IsPsgLoaded && SelectedNode is not null;
+    public double SpatialDisplayScale => _spatialDisplayScale;
 
     public string GraphStatsText => string.IsNullOrEmpty(LoadedFormat)
         ? "No graph loaded"
@@ -288,6 +333,8 @@ public sealed class GraphViewModel : ViewModelBase
             if (SetField(ref _loadedFormat, value))
             {
                 OnPropertyChanged(nameof(IsPsgLoaded));
+                OnPropertyChanged(nameof(IsFxGraphLoaded));
+                OnPropertyChanged(nameof(IsSpatialGraphLoaded));
                 OnPropertyChanged(nameof(CanJumpToPassiveSkills));
             }
         }
@@ -326,7 +373,9 @@ public sealed class GraphViewModel : ViewModelBase
 
     public string SelectedNodeSummary => SelectedNode is null
         ? "No node selected"
-        : $"{SelectedNode.Label} (#{SelectedNode.Id}, {SelectedNode.Kind}) @ ({SelectedNode.X.ToString("0.#", CultureInfo.InvariantCulture)}, {SelectedNode.Y.ToString("0.#", CultureInfo.InvariantCulture)})";
+        : IsSpatialGraphLoaded && SelectedNode.HasRawCoords
+            ? $"{SelectedNode.Label} (#{SelectedNode.Id}, {SelectedNode.Kind.ToUpperInvariant()}) @ ({SelectedNode.RawX.ToString("0", CultureInfo.InvariantCulture)}, {SelectedNode.RawY.ToString("0", CultureInfo.InvariantCulture)})"
+            : $"{SelectedNode.Label} (#{SelectedNode.Id}, {SelectedNode.Kind}) @ ({SelectedNode.X.ToString("0.#", CultureInfo.InvariantCulture)}, {SelectedNode.Y.ToString("0.#", CultureInfo.InvariantCulture)})";
 
     public double PanX { get => _panX; set => SetField(ref _panX, value); }
     public double PanY { get => _panY; set => SetField(ref _panY, value); }
@@ -482,6 +531,29 @@ public sealed class GraphViewModel : ViewModelBase
         }
     }
 
+    public void ReloadCurrentGraphPreservingView()
+    {
+        if (SelectedGraphAsset is null)
+        {
+            return;
+        }
+
+        string? prevSelectedId = SelectedNode?.Id;
+        try
+        {
+            GraphDocumentResult doc = _assets.Graph.Inspect(SelectedGraphAsset.VirtualPath);
+            ApplyDocument(doc);
+            if (!string.IsNullOrEmpty(prevSelectedId))
+            {
+                SelectNode(prevSelectedId);
+            }
+        }
+        catch (Exception ex)
+        {
+            StatusMessage = $"Failed to reload graph: {ex.Message}";
+        }
+    }
+
     public void LoadSelectedGraph()
     {
         Nodes.Clear();
@@ -490,6 +562,7 @@ public sealed class GraphViewModel : ViewModelBase
         _searchMatches.Clear();
         _searchMatchIndex = -1;
         _lastNodeSearchQuery = string.Empty;
+        NodeSearchQuery = string.Empty;
         SearchStatusText = string.Empty;
         SelectedNode = null;
         LoadedFormat = string.Empty;
@@ -570,6 +643,13 @@ public sealed class GraphViewModel : ViewModelBase
             maxX = Nodes.Max(static n => n.X) + nodePad;
             maxY = Nodes.Max(static n => n.Y) + nodePad;
         }
+        else if (IsSpatialGraphLoaded)
+        {
+            minX = Nodes.Min(static n => n.X);
+            minY = Nodes.Min(static n => n.Y);
+            maxX = Nodes.Max(static n => n.X + SpatialCardWidth);
+            maxY = Nodes.Max(static n => n.Y + SpatialCardHeight);
+        }
         else
         {
             minX = Nodes.Min(static n => n.X);
@@ -600,8 +680,16 @@ public sealed class GraphViewModel : ViewModelBase
             Zoom = Math.Clamp(targetZoom.Value, MinZoom, MaxZoom);
         }
 
-        double cx = IsPsgLoaded ? node.X : node.X + NodeCenterOffsetX;
-        double cy = IsPsgLoaded ? node.Y : node.Y + NodeCenterOffsetY;
+        double cx = IsPsgLoaded
+            ? node.X
+            : IsSpatialGraphLoaded
+                ? node.X + (SpatialCardWidth / 2.0)
+                : node.X + NodeCenterOffsetX;
+        double cy = IsPsgLoaded
+            ? node.Y
+            : IsSpatialGraphLoaded
+                ? node.Y + (SpatialCardHeight / 2.0)
+                : node.Y + NodeCenterOffsetY;
         PanX = Math.Round((_viewportWidth / 2.0) - (cx * Zoom), 1);
         PanY = Math.Round((_viewportHeight / 2.0) - (cy * Zoom), 1);
         VisualChanged?.Invoke(this, EventArgs.Empty);
@@ -857,6 +945,12 @@ public sealed class GraphViewModel : ViewModelBase
         ArgumentNullException.ThrowIfNull(node);
         node.X = Math.Round(x, 2);
         node.Y = Math.Round(y, 2);
+        if (IsSpatialGraphLoaded && _spatialDisplayScale > 0)
+        {
+            node.RawX = Math.Round(_spatialOriginX + (node.X / _spatialDisplayScale));
+            node.RawY = Math.Round(_spatialOriginY + (node.Y / _spatialDisplayScale));
+        }
+
         SyncEdgesForNode(node);
         if (ReferenceEquals(node, SelectedNode))
         {
@@ -874,18 +968,30 @@ public sealed class GraphViewModel : ViewModelBase
         }
 
         string prevId = node.Id;
+        double commitX = node.X;
+        double commitY = node.Y;
+        if (IsSpatialGraphLoaded && _spatialDisplayScale > 0)
+        {
+            double rawX = Math.Round(_spatialOriginX + (node.X / _spatialDisplayScale));
+            double rawY = Math.Round(_spatialOriginY + (node.Y / _spatialDisplayScale));
+            commitX = rawX * TerrainServiceScaleX;
+            commitY = rawY * TerrainServiceScaleY;
+        }
+
         try
         {
             AssetOperationResult<GraphDocumentResult> res = _assets.Graph.Edit(
                 SelectedGraphAsset.VirtualPath,
-                new GraphEditRequest("move_node", NodeId: node.Id, X: node.X, Y: node.Y));
+                new GraphEditRequest("move_node", NodeId: node.Id, X: commitX, Y: commitY));
 
             if (res.Ok && res.Data is not null)
             {
                 ApplyDocument(res.Data);
                 SelectNode(prevId);
                 _onTransactionChanged();
-                StatusMessage = $"Moved node '{prevId}' to ({node.X:0.#}, {node.Y:0.#}).";
+                StatusMessage = IsSpatialGraphLoaded && SelectedNode is { HasRawCoords: true }
+                    ? $"Moved node '{prevId}' to ({SelectedNode.RawX:0}, {SelectedNode.RawY:0})."
+                    : $"Moved node '{prevId}' to ({node.X:0.#}, {node.Y:0.#}).";
             }
             else
             {
@@ -1087,8 +1193,11 @@ public sealed class GraphViewModel : ViewModelBase
         Diagnostics.Clear();
 
         bool isPsg = string.Equals(doc.Format, "psg", StringComparison.OrdinalIgnoreCase);
-        double edgeOffsetX = isPsg ? 0.0 : NodeCenterOffsetX;
-        double edgeOffsetY = isPsg ? 0.0 : NodeCenterOffsetY;
+        bool isSpatial = string.Equals(doc.Format, "dgr", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(doc.Format, "tgr", StringComparison.OrdinalIgnoreCase);
+
+        double edgeOffsetX = isPsg ? 0.0 : isSpatial ? SpatialCardWidth / 2.0 : NodeCenterOffsetX;
+        double edgeOffsetY = isPsg ? 0.0 : isSpatial ? SpatialCardHeight / 2.0 : NodeCenterOffsetY;
 
         var nodeMap = new Dictionary<string, GraphNodeViewModel>(doc.Nodes.Count, StringComparer.OrdinalIgnoreCase);
         foreach (GraphNodeDto n in doc.Nodes)
@@ -1096,6 +1205,17 @@ public sealed class GraphViewModel : ViewModelBase
             var vm = new GraphNodeViewModel(n);
             Nodes.Add(vm);
             nodeMap[n.Id] = vm;
+        }
+
+        if (isSpatial && Nodes.Count > 0)
+        {
+            ApplySpatialDisplayLayout();
+        }
+        else
+        {
+            _spatialOriginX = 0.0;
+            _spatialOriginY = 0.0;
+            _spatialDisplayScale = 1.0;
         }
 
         foreach (GraphEdgeDto e in doc.Edges)
@@ -1125,10 +1245,65 @@ public sealed class GraphViewModel : ViewModelBase
         VisualChanged?.Invoke(this, EventArgs.Empty);
     }
 
+    private void ApplySpatialDisplayLayout()
+    {
+        double minX = double.PositiveInfinity;
+        double maxX = double.NegativeInfinity;
+        double minY = double.PositiveInfinity;
+        double maxY = double.NegativeInfinity;
+
+        for (int i = 0; i < Nodes.Count; i++)
+        {
+            GraphNodeViewModel n = Nodes[i];
+            double rx = n.HasRawCoords ? n.RawX : n.X / TerrainServiceScaleX;
+            double ry = n.HasRawCoords ? n.RawY : n.Y / TerrainServiceScaleY;
+            if (rx < minX) minX = rx;
+            if (rx > maxX) maxX = rx;
+            if (ry < minY) minY = ry;
+            if (ry > maxY) maxY = ry;
+        }
+
+        double spanX = Math.Max(0.0, maxX - minX);
+        double spanY = Math.Max(0.0, maxY - minY);
+
+        double scale;
+        if (spanX < 1e-6 && spanY < 1e-6)
+        {
+            scale = SpatialMaxDisplayScale;
+        }
+        else
+        {
+            double sx = spanX >= 1e-6 ? SpatialTargetWidth / spanX : SpatialMaxDisplayScale;
+            double sy = spanY >= 1e-6 ? SpatialTargetHeight / spanY : SpatialMaxDisplayScale;
+            scale = Math.Clamp(Math.Min(sx, sy), SpatialMinDisplayScale, SpatialMaxDisplayScale);
+        }
+
+        _spatialOriginX = minX;
+        _spatialOriginY = minY;
+        _spatialDisplayScale = scale;
+
+        for (int i = 0; i < Nodes.Count; i++)
+        {
+            GraphNodeViewModel n = Nodes[i];
+            double rx = n.HasRawCoords ? n.RawX : n.X / TerrainServiceScaleX;
+            double ry = n.HasRawCoords ? n.RawY : n.Y / TerrainServiceScaleY;
+            n.X = Math.Round((rx - minX) * scale, 2);
+            n.Y = Math.Round((ry - minY) * scale, 2);
+        }
+    }
+
     private void SyncEdgesForNode(GraphNodeViewModel node)
     {
-        double cx = IsPsgLoaded ? node.X : node.X + NodeCenterOffsetX;
-        double cy = IsPsgLoaded ? node.Y : node.Y + NodeCenterOffsetY;
+        double cx = IsPsgLoaded
+            ? node.X
+            : IsSpatialGraphLoaded
+                ? node.X + (SpatialCardWidth / 2.0)
+                : node.X + NodeCenterOffsetX;
+        double cy = IsPsgLoaded
+            ? node.Y
+            : IsSpatialGraphLoaded
+                ? node.Y + (SpatialCardHeight / 2.0)
+                : node.Y + NodeCenterOffsetY;
         foreach (GraphEdgeViewModel edge in Edges)
         {
             if (string.Equals(edge.SourceId, node.Id, StringComparison.OrdinalIgnoreCase))

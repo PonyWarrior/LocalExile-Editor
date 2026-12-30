@@ -175,7 +175,7 @@
       <!-- 1. Assets & VFS Explorer -->
       <Grid Grid.Row="1" IsVisible="{Binding IsAssetsVfsSelected}" ColumnDefinitions="360,12,*" RowDefinitions="Auto,8,*">
         <WrapPanel Grid.Row="0" Grid.ColumnSpan="3" Orientation="Horizontal">
-          <TextBox Width="240" PlaceholderText="Search virtual paths..." Text="{Binding SearchQuery}" Margin="0,0,8,4" />
+          <TextBox x:Name="VfsSearchBox" Width="240" PlaceholderText="Search virtual paths..." Text="{Binding SearchQuery}" Margin="0,0,8,4" />
           <TextBox Width="110" PlaceholderText=".ui / .psg / .dds" Text="{Binding ExtensionFilter}" Margin="0,0,8,4" />
           <Button Content="Refresh" Command="{Binding RefreshAssetsCommand}" Margin="0,0,8,4" />
           <Button Content="Open In Tab" Command="{Binding OpenAssetTabCommand}" Margin="0,0,8,4" />
@@ -251,17 +251,17 @@
 
       <!-- 2. Data / SQLite Table Editor View -->
       <Border Grid.Row="1" IsVisible="{Binding IsDataSqliteSelected}">
-        <views:DataTableEditorView DataContext="{Binding DataTableEditor}" />
+        <views:DataTableEditorView x:Name="DataTableViewControl" DataContext="{Binding DataTableEditor}" />
       </Border>
 
       <!-- 3. Interactive Canvas Graph Editor View (.mat, .fxgraph, .psg, .dgr, .tgr) -->
       <Border Grid.Row="1" IsVisible="{Binding IsGraphsLayoutsSelected}">
-        <views:GraphEditorView DataContext="{Binding GraphEditor}" />
+        <views:GraphEditorView x:Name="GraphEditorViewControl" DataContext="{Binding GraphEditor}" />
       </Border>
 
       <!-- 4. Structured Asset Inspector View (.ui, .env, .ot/.ao/.it, .geal, .mat, .fxgraph, .ffx) -->
       <Border Grid.Row="1" IsVisible="{Binding IsObjectsGealSelected}">
-        <views:StructuredAssetInspectorView DataContext="{Binding StructuredInspector}" />
+        <views:StructuredAssetInspectorView x:Name="StructuredInspectorViewControl" DataContext="{Binding StructuredInspector}" />
       </Border>
 
       <!-- 5. Shaders, Materials & Env Quick Patch View -->

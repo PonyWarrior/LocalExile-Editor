@@ -19,6 +19,10 @@ public sealed class GraphCanvasControl : Control
     private const double BoxWidth = 168.0;
     private const double BoxHeight = 56.0;
     private const double BoxHalfHeight = BoxHeight / 2.0;
+    private const double SpatialWidth = GraphViewModel.SpatialCardWidth;
+    private const double SpatialHeight = GraphViewModel.SpatialCardHeight;
+    private const double SpatialHalfWidth = SpatialWidth / 2.0;
+    private const double SpatialHalfHeight = SpatialHeight / 2.0;
 
     private static readonly Typeface UiTypeface = new("Inter, Segoe UI, Arial, sans-serif");
     private static readonly Typeface UiBoldTypeface = new("Inter, Segoe UI, Arial, sans-serif", FontStyle.Normal, FontWeight.SemiBold);
@@ -50,6 +54,19 @@ public sealed class GraphCanvasControl : Control
     private static readonly IBrush InputPortBrush = new SolidColorBrush(Color.Parse("#58A6FF"));
     private static readonly IBrush OutputPortBrush = new SolidColorBrush(Color.Parse("#81C995"));
     private static readonly IPen PortOutlinePen = new Pen(new SolidColorBrush(Color.Parse("#0D1117")), 1.4);
+
+    // Spatial room-graph palettes (.dgr = teal, .tgr = emerald)
+    private static readonly IBrush DgrCardFill = new SolidColorBrush(Color.Parse("#152429"));
+    private static readonly IBrush DgrCardSelectedFill = new SolidColorBrush(Color.Parse("#1B363E"));
+    private static readonly IBrush DgrAccentBrush = new SolidColorBrush(Color.Parse("#2DD4BF"));
+    private static readonly IPen DgrCardBorderPen = new Pen(new SolidColorBrush(Color.Parse("#14B8A6")), 1.6);
+    private static readonly IBrush DgrEdgeBrush = new SolidColorBrush(Color.Parse("#38989A"));
+
+    private static readonly IBrush TgrCardFill = new SolidColorBrush(Color.Parse("#14251E"));
+    private static readonly IBrush TgrCardSelectedFill = new SolidColorBrush(Color.Parse("#1B392C"));
+    private static readonly IBrush TgrAccentBrush = new SolidColorBrush(Color.Parse("#34D399"));
+    private static readonly IPen TgrCardBorderPen = new Pen(new SolidColorBrush(Color.Parse("#10B981")), 1.6);
+    private static readonly IBrush TgrEdgeBrush = new SolidColorBrush(Color.Parse("#3B9B74"));
 
     // Selection, search, edge & label brushes
     private static readonly IPen SelectedRingPen = new Pen(new SolidColorBrush(Color.Parse("#F2CC60")), 3.0);
@@ -167,9 +184,15 @@ public sealed class GraphCanvasControl : Control
         }
 
         bool isPsg = string.Equals(vm.LoadedFormat, "psg", StringComparison.OrdinalIgnoreCase);
+        bool isSpatial = string.Equals(vm.LoadedFormat, "dgr", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(vm.LoadedFormat, "tgr", StringComparison.OrdinalIgnoreCase);
         if (isPsg)
         {
             RenderPsgGraph(context, vm, w, h, panX, panY, zoom);
+        }
+        else if (isSpatial)
+        {
+            RenderSpatialRoomGraph(context, vm, w, h, panX, panY, zoom);
         }
         else
         {
@@ -336,6 +359,150 @@ public sealed class GraphCanvasControl : Control
                 var pill = new Rect(tx - 4.0, ty - 1.5, ft.Width + 8.0, ft.Height + 3.0);
                 context.FillRectangle(LabelBgBrush, pill, 3.0f);
                 context.DrawText(ft, new Point(tx, ty));
+            }
+        }
+    }
+
+    private static void RenderSpatialRoomGraph(
+        DrawingContext context,
+        GraphViewModel vm,
+        double w,
+        double h,
+        double panX,
+        double panY,
+        double zoom)
+    {
+        bool isTgr = string.Equals(vm.LoadedFormat, "tgr", StringComparison.OrdinalIgnoreCase);
+        IBrush cardFill = isTgr ? TgrCardFill : DgrCardFill;
+        IBrush cardSelectedFill = isTgr ? TgrCardSelectedFill : DgrCardSelectedFill;
+        IBrush accentBrush = isTgr ? TgrAccentBrush : DgrAccentBrush;
+        IPen cardBorderPen = isTgr ? TgrCardBorderPen : DgrCardBorderPen;
+        IBrush spatialEdgeBrush = isTgr ? TgrEdgeBrush : DgrEdgeBrush;
+        string formatTag = isTgr ? "TGR" : "DGR";
+
+        double cardW = SpatialWidth * zoom;
+        double cardH = SpatialHeight * zoom;
+        double edgeThickness = Math.Clamp(2.2 * zoom, 1.3, 3.2);
+        var edgePen = new Pen(spatialEdgeBrush, edgeThickness);
+        var selectedEdgePen = new Pen(SelectedEdgeBrush, edgeThickness + 1.0);
+        string? selectedId = vm.SelectedNode?.Id;
+
+        var nodeLookup = new Dictionary<string, GraphNodeViewModel>(vm.Nodes.Count, StringComparer.OrdinalIgnoreCase);
+        for (int i = 0; i < vm.Nodes.Count; i++)
+        {
+            nodeLookup[vm.Nodes[i].Id] = vm.Nodes[i];
+        }
+
+        // 1. Straight center-to-center lines between spatial room nodes
+        for (int i = 0; i < vm.Edges.Count; i++)
+        {
+            GraphEdgeViewModel edge = vm.Edges[i];
+            if (!nodeLookup.TryGetValue(edge.SourceId, out GraphNodeViewModel? src)
+                || !nodeLookup.TryGetValue(edge.TargetId, out GraphNodeViewModel? dst))
+            {
+                continue;
+            }
+
+            Point p0 = new((src.X + SpatialHalfWidth) * zoom + panX, (src.Y + SpatialHalfHeight) * zoom + panY);
+            Point p1 = new((dst.X + SpatialHalfWidth) * zoom + panX, (dst.Y + SpatialHalfHeight) * zoom + panY);
+
+            if ((p0.X < -24 && p1.X < -24) || (p0.X > w + 24 && p1.X > w + 24)
+                || (p0.Y < -24 && p1.Y < -24) || (p0.Y > h + 24 && p1.Y > h + 24))
+            {
+                continue;
+            }
+
+            bool isSelectedEdge = selectedId is not null
+                && (string.Equals(edge.SourceId, selectedId, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(edge.TargetId, selectedId, StringComparison.OrdinalIgnoreCase));
+
+            context.DrawLine(isSelectedEdge ? selectedEdgePen : edgePen, p0, p1);
+        }
+
+        // 2. Spatial room cards (room ID badge, tag/label, and raw world (x, y) coords)
+        double cornerR = Math.Clamp(6.0 * zoom, 2.5, 8.0);
+        double accentBarW = Math.Clamp(4.0 * zoom, 2.0, 5.0);
+        double titleFont = Math.Clamp(12.0 * zoom, 8.5, 14.5);
+        double subFont = Math.Clamp(10.0 * zoom, 7.5, 11.5);
+        double badgeFont = Math.Clamp(10.0 * zoom, 7.5, 11.5);
+
+        for (int i = 0; i < vm.Nodes.Count; i++)
+        {
+            GraphNodeViewModel node = vm.Nodes[i];
+            double sx = node.X * zoom + panX;
+            double sy = node.Y * zoom + panY;
+
+            if (sx + cardW < -24 || sx > w + 24 || sy + cardH < -24 || sy > h + 24)
+            {
+                continue;
+            }
+
+            var rect = new Rect(sx, sy, cardW, cardH);
+            IBrush fill = node.IsSelected ? cardSelectedFill : cardFill;
+            IPen border = node.IsSelected
+                ? SelectedRingPen
+                : node.IsSearchMatch
+                    ? SearchMatchRingPen
+                    : cardBorderPen;
+
+            context.DrawRectangle(fill, border, rect, cornerR, cornerR);
+
+            // Left accent stripe
+            var barRect = new Rect(sx + 1.0, sy + 2.0, accentBarW, Math.Max(2.0, cardH - 4.0));
+            context.FillRectangle(accentBrush, barRect, 2.0f);
+
+            if (zoom >= 0.22)
+            {
+                double padLeft = accentBarW + Math.Max(7.0 * zoom, 4.0);
+                double padRight = Math.Max(7.0 * zoom, 4.0);
+
+                string idText = $"#{node.Id}";
+                var idFt = new FormattedText(
+                    idText,
+                    CultureInfo.InvariantCulture,
+                    FlowDirection.LeftToRight,
+                    UiBoldTypeface,
+                    badgeFont,
+                    accentBrush);
+
+                double idX = sx + cardW - padRight - idFt.Width;
+                double topY = sy + Math.Max(7.0 * zoom, 4.0);
+                if (idX > sx + padLeft + 24.0)
+                {
+                    context.DrawText(idFt, new Point(idX, topY));
+                }
+
+                double maxTitleW = Math.Max(12.0, (idX - 4.0) - (sx + padLeft));
+                var titleFt = new FormattedText(
+                    node.Label,
+                    CultureInfo.InvariantCulture,
+                    FlowDirection.LeftToRight,
+                    UiBoldTypeface,
+                    titleFont,
+                    LabelTextBrush)
+                {
+                    MaxTextWidth = maxTitleW,
+                    MaxLineCount = 1,
+                    Trimming = TextTrimming.CharacterEllipsis,
+                };
+                context.DrawText(titleFt, new Point(sx + padLeft, topY));
+
+                string coordText = node.HasRawCoords
+                    ? $"{formatTag}  •  ({node.RawX.ToString("0", CultureInfo.InvariantCulture)}, {node.RawY.ToString("0", CultureInfo.InvariantCulture)})"
+                    : formatTag;
+                var subFt = new FormattedText(
+                    coordText,
+                    CultureInfo.InvariantCulture,
+                    FlowDirection.LeftToRight,
+                    UiTypeface,
+                    subFont,
+                    SubLabelTextBrush)
+                {
+                    MaxTextWidth = Math.Max(12.0, cardW - padLeft - padRight),
+                    MaxLineCount = 1,
+                    Trimming = TextTrimming.CharacterEllipsis,
+                };
+                context.DrawText(subFt, new Point(sx + padLeft, sy + Math.Max(27.0 * zoom, 16.0)));
             }
         }
     }
@@ -535,8 +702,10 @@ public sealed class GraphCanvasControl : Control
             return best;
         }
 
-        double boxW = BoxWidth * zoom;
-        double boxH = BoxHeight * zoom;
+        bool isSpatial = string.Equals(vm.LoadedFormat, "dgr", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(vm.LoadedFormat, "tgr", StringComparison.OrdinalIgnoreCase);
+        double boxW = (isSpatial ? SpatialWidth : BoxWidth) * zoom;
+        double boxH = (isSpatial ? SpatialHeight : BoxHeight) * zoom;
         for (int i = vm.Nodes.Count - 1; i >= 0; i--)
         {
             GraphNodeViewModel node = vm.Nodes[i];

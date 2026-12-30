@@ -8,4 +8,10 @@ public sealed partial class DataTableEditorView : UserControl
     {
         InitializeComponent();
     }
+
+    public void FocusSearchBox()
+    {
+        RowFilterBox.Focus();
+        RowFilterBox.SelectAll();
+    }
 }

@@ -8,4 +8,10 @@ public sealed partial class StructuredAssetInspectorView : UserControl
     {
         InitializeComponent();
     }
+
+    public void FocusSearchBox()
+    {
+        FieldFilterBox.Focus();
+        FieldFilterBox.SelectAll();
+    }
 }

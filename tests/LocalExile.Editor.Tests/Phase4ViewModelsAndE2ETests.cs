@@ -409,6 +409,129 @@ public sealed class Phase4ViewModelsAndE2ETests : IDisposable
         Assert.Equal(vm.SelectedAsset.VirtualPath, graphVm.SelectedGraphAsset!.VirtualPath);
     }
 
+    [Fact]
+    public void GraphViewModel_UndoRedo_RefreshesActiveGraphViewAndPreservesState()
+    {
+        using var vm = MainWindowViewModel.CreateDefault(_workspaceDir, allowWrites: true);
+        GraphViewModel graphVm = vm.GraphEditor;
+        vm.ActiveSection = EditorWorkspaceSection.GraphsLayouts;
+        graphVm.LoadGraphByPath("zone.dgr");
+        Assert.Equal(2, graphVm.Nodes.Count);
+        string originalLabel = graphVm.Nodes[0].Label;
+
+        // Add node -> Undo -> Redo must immediately update GraphEditor.Nodes
+        graphVm.NewNodeIdInput = "crypt_room";
+        graphVm.AddNodeCommand.Execute(null);
+        Assert.Equal(3, graphVm.Nodes.Count);
+        Assert.Equal(1, vm.UndoCount);
+
+        vm.UndoCommand.Execute(null);
+        Assert.Equal(2, graphVm.Nodes.Count);
+        Assert.Equal(0, vm.UndoCount);
+        Assert.Equal(1, vm.RedoCount);
+
+        vm.RedoCommand.Execute(null);
+        Assert.Equal(3, graphVm.Nodes.Count);
+        Assert.Equal(1, vm.UndoCount);
+        Assert.Equal(0, vm.RedoCount);
+
+        // Edit property -> Undo -> Redo must immediately update node label
+        graphVm.SelectedNode = graphVm.Nodes[0];
+        graphVm.EditPropertyKey = "tag";
+        graphVm.EditPropertyValue = "renamed_hub";
+        graphVm.ApplyNodePropertyCommand.Execute(null);
+        Assert.Equal("renamed_hub", graphVm.Nodes[0].Label);
+
+        vm.UndoCommand.Execute(null);
+        Assert.Equal(originalLabel, graphVm.Nodes[0].Label);
+
+        vm.RedoCommand.Execute(null);
+        Assert.Equal("renamed_hub", graphVm.Nodes[0].Label);
+
+        // SaveActiveView (Ctrl+S) saves active graph and updates shell status bar
+        vm.SaveActiveView();
+        Assert.Contains("Saved", vm.StatusMessage, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void GraphViewModel_SpatialTerrainGraph_NormalizesDisplayScaleAndPreservesExactRawCoords()
+    {
+        string dgrContent =
+            "version 19\n" +
+            "Size: 5 4\n" +
+            "MasterFile: \"Metadata/Terrain/Act1/Area3a/master.tsi\"\n" +
+            "Nodes: 4\n" +
+            "Edges: 3\n" +
+            "\"\"\n" +
+            "Default%: 0 0 0\n" +
+            "105 61 1 0 \"miniboss\" R270 0 100 0 N\n" +
+            "8 28 2 0 1 \"transition\" R270 0 100 0 N\n" +
+            "12 80 1 1 \"sidecave\" (any) 0 100 0 V\n" +
+            "107 6 1 2 \"\" (any) 0 100 0 V\n" +
+            "0 1 0 100 0 \"\" 0 0 \"\" 0 100 0 I N 1\n" +
+            "1 2 0 100 0 \"\" 0 0 \"\" 0 100 0 I N 1\n" +
+            "0 3 0 100 0 \"\" 0 0 \"\" 0 100 0 I N 1\n";
+
+        string tgrContent =
+            "version 19\n" +
+            "Size: 10 10\n" +
+            "MasterFile: \"Metadata/Terrain/master.tsi\"\n" +
+            "Nodes: 3\n" +
+            "Edges: 2\n" +
+            "\"\"\n" +
+            "Default%: 0 0 0\n" +
+            "100 200 1 0 \"start\" I 0 100 0 N\n" +
+            "9500 4200 2 0 1 \"mid\" I 0 100 0 N\n" +
+            "18000 12000 1 1 \"end\" I 0 100 0 N\n" +
+            "0 1 0 100 0 \"\" 0 0 \"\" 0 100 0 I N 1\n" +
+            "1 2 0 100 0 \"\" 0 0 \"\" 0 100 0 I N 1\n";
+
+        File.WriteAllText(Path.Combine(_workspaceDir, "fetid_sample.dgr"), dgrContent, Encoding.Unicode);
+        File.WriteAllText(Path.Combine(_workspaceDir, "huge_sample.tgr"), tgrContent, Encoding.Unicode);
+
+        using var vm = MainWindowViewModel.CreateDefault(_workspaceDir, allowWrites: true);
+        GraphViewModel graphVm = vm.GraphEditor;
+
+        // 1. .dgr: FitToView lands in readable 50%-120% range (not 4%!), preserves exact raw coords
+        graphVm.LoadGraphByPath("fetid_sample.dgr");
+        Assert.True(graphVm.IsSpatialGraphLoaded);
+        Assert.False(graphVm.IsPsgLoaded);
+        Assert.False(graphVm.IsFxGraphLoaded);
+        graphVm.FitToView(860, 680, padding: 40.0);
+        Assert.InRange(graphVm.Zoom, 0.50, 1.25);
+
+        GraphNodeViewModel miniboss = graphVm.Nodes[0];
+        Assert.Equal(105.0, miniboss.RawX);
+        Assert.Equal(61.0, miniboss.RawY);
+
+        // Drag-move node 0 by (+10, -5) in world units -> CommitNodeMove -> exact integer coords saved
+        double targetDisplayX = miniboss.X + (10.0 * graphVm.SpatialDisplayScale);
+        double targetDisplayY = miniboss.Y - (5.0 * graphVm.SpatialDisplayScale);
+        graphVm.DragNodeTo(miniboss, targetDisplayX, targetDisplayY);
+        graphVm.CommitNodeMove(miniboss);
+
+        string savedDgr = AssetTextEncoding.Decode(File.ReadAllBytes(Path.Combine(_workspaceDir, "fetid_sample.dgr")));
+        Assert.Contains("115 56 1 0 \"miniboss\"", savedDgr);
+        Assert.Contains("8 28 2 0 1 \"transition\"", savedDgr);
+        Assert.Contains("12 80 1 1 \"sidecave\"", savedDgr);
+        Assert.Contains("107 6 1 2 \"\"", savedDgr);
+
+        // 2. .tgr with 18000x12000 world span: FitToView STILL lands in readable 50%-120% range
+        graphVm.LoadGraphByPath("huge_sample.tgr");
+        Assert.True(graphVm.IsSpatialGraphLoaded);
+        graphVm.FitToView(860, 680, padding: 40.0);
+        Assert.InRange(graphVm.Zoom, 0.50, 1.25);
+        Assert.Equal(18000.0, graphVm.Nodes[2].RawX);
+        Assert.Equal(12000.0, graphVm.Nodes[2].RawY);
+
+        // Lossless save preserves exact raw .tgr coordinates
+        graphVm.SaveToWorkspaceCommand.Execute(null);
+        string savedTgr = AssetTextEncoding.Decode(File.ReadAllBytes(Path.Combine(_workspaceDir, "huge_sample.tgr")));
+        Assert.Contains("100 200 1 0 \"start\"", savedTgr);
+        Assert.Contains("9500 4200 2 0 1 \"mid\"", savedTgr);
+        Assert.Contains("18000 12000 1 1 \"end\"", savedTgr);
+    }
+
     // -------------------------------------------------------------------------
     // 4. Headless ViewModel Tests: Structured Asset Inspector
     // -------------------------------------------------------------------------

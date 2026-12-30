@@ -7,7 +7,7 @@
       <TextBlock Text="DB:" VerticalAlignment="Center" Foreground="#C9D1D9" />
       <ComboBox Width="220" ItemsSource="{Binding Databases}" SelectedItem="{Binding SelectedDatabase}" />
       <TextBox Width="180" PlaceholderText="Filter tables..." Text="{Binding TableFilterText}" />
-      <TextBox Width="200" PlaceholderText="Filter rows..." Text="{Binding RowFilterText}" />
+      <TextBox x:Name="RowFilterBox" Width="200" PlaceholderText="Filter rows..." Text="{Binding RowFilterText}" />
       <Button Content="Run Query" Command="{Binding RunQueryCommand}" />
       <Button Content="Refresh" Command="{Binding RefreshDatabasesCommand}" />
     </StackPanel>
