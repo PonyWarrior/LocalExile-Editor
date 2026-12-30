@@ -39,10 +39,32 @@
       <Button Content="Find" Command="{Binding SearchNodesCommand}" Margin="0,0,4,4" />
       <TextBlock Text="{Binding SearchStatusText}" Foreground="#38BDF8" VerticalAlignment="Center" Margin="0,0,10,4" FontSize="11" />
 
-      <!-- Validate & Save -->
+      <!-- Validate, Save, History & Reset to Default -->
       <Button Content="Validate PSG" IsVisible="{Binding IsPsgLoaded}" Command="{Binding ValidateGraphCommand}" Margin="0,0,4,4" />
       <Button Content="Save to Workspace" Command="{Binding SaveToWorkspaceCommand}" Margin="0,0,4,4" />
-      <Button Content="Save &amp; Hot Reload" Command="{Binding SaveAndHotReloadCommand}" ToolTip.Tip="Save graph to workspace overlay and push LECE hot-reload (Ctrl+Shift+S)" Margin="0,0,10,4" />
+      <Button Content="Save &amp; Hot Reload" Command="{Binding SaveAndHotReloadCommand}" ToolTip.Tip="Save graph to workspace overlay and push LECE hot-reload (Ctrl+Shift+S)" Margin="0,0,6,4" />
+      <ComboBox Width="250"
+                ItemsSource="{Binding Revisions}"
+                SelectedItem="{Binding SelectedRevision}"
+                PlaceholderText="History (no saved revisions)"
+                ToolTip.Tip="Persistent revision history across Editor restarts"
+                Margin="0,0,4,4">
+        <ComboBox.ItemTemplate>
+          <DataTemplate>
+            <TextBlock Text="{Binding DisplayText}" FontSize="11" TextTrimming="CharacterEllipsis" />
+          </DataTemplate>
+        </ComboBox.ItemTemplate>
+      </ComboBox>
+      <Button Content="Restore"
+              Command="{Binding RestoreRevisionCommand}"
+              IsEnabled="{Binding CanRestoreRevision}"
+              ToolTip.Tip="Restore selected revision into workspace (saves 'Before restore' snapshot first)"
+              Margin="0,0,4,4" />
+      <Button Content="Reset to Default"
+              Command="{Binding ResetToDefaultCommand}"
+              IsEnabled="{Binding CanResetToDefault}"
+              ToolTip.Tip="Revert graph back to stock Bundles2 default (saves 'Before reset to stock' snapshot first)"
+              Margin="0,0,10,4" />
 
       <!-- Node / Edge Edit Controls -->
       <TextBox Width="90" PlaceholderText="Node ID/Tag" Text="{Binding NewNodeIdInput}" Margin="0,0,4,4" />

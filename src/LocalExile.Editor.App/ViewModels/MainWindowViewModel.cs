@@ -68,6 +68,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
 
     private readonly IAssetService _assets;
     private readonly bool _ownsAssetService;
+    private readonly RelayCommand _resetActiveToDefaultCommand;
     private LiveMcpOptions _liveOptions;
 
     private WorkspaceTabItem? _activeTab;
@@ -148,18 +149,6 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
         _clientUrlText = clientEp?.BaseUri.ToString() ?? string.Empty;
         _serverUrlText = serverEp?.BaseUri.ToString() ?? string.Empty;
 
-        DataTableEditor = new DataTableEditorViewModel(_assets, RefreshTransactionState, () => SaveAndHotReloadActiveViewAsync());
-        GraphEditor = new GraphViewModel(_assets, RefreshTransactionState, JumpToPassiveSkillsFromGraph, () => SaveAndHotReloadActiveViewAsync());
-        GraphEditor.PropertyChanged += (_, args) =>
-        {
-            if (args.PropertyName == nameof(GraphViewModel.ActiveExtensionFilter))
-            {
-                OnPropertyChanged(nameof(IsPassiveTreesNavSelected));
-                OnPropertyChanged(nameof(IsInteractiveGraphNavSelected));
-                OnPropertyChanged(nameof(ActiveSectionTitle));
-            }
-        };
-        StructuredInspector = new StructuredAssetInspectorViewModel(_assets, RefreshTransactionState, () => SaveAndHotReloadActiveViewAsync());
         LiveBridge = new LiveBridgeViewModel(_liveOptions, allowWrites: _assets.Workspace.AllowWrites, clientRestartConfig: clientRestartConfig, processRunner: clientProcessRunner);
         LiveBridge.PropertyChanged += (_, args) =>
         {
@@ -168,6 +157,38 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
                 StatusMessage = LiveBridge.StatusMessage;
             }
         };
+
+        DataTableEditor = new DataTableEditorViewModel(_assets, RefreshTransactionState, () => SaveAndHotReloadActiveViewAsync());
+        GraphEditor = new GraphViewModel(
+            _assets,
+            RefreshTransactionState,
+            JumpToPassiveSkillsFromGraph,
+            () => SaveAndHotReloadActiveViewAsync(),
+            isLiveMode: () => LiveBridge.HasConfiguredEndpoints || LiveBridge.IsConnected);
+        GraphEditor.PropertyChanged += (_, args) =>
+        {
+            if (args.PropertyName == nameof(GraphViewModel.ActiveExtensionFilter))
+            {
+                OnPropertyChanged(nameof(IsPassiveTreesNavSelected));
+                OnPropertyChanged(nameof(IsInteractiveGraphNavSelected));
+                OnPropertyChanged(nameof(ActiveSectionTitle));
+            }
+            else if (args.PropertyName is nameof(GraphViewModel.CanResetToDefault) or nameof(GraphViewModel.SelectedGraphAsset))
+            {
+                NotifyCanResetActiveChanged();
+            }
+        };
+        StructuredInspector = new StructuredAssetInspectorViewModel(_assets, RefreshTransactionState, () => SaveAndHotReloadActiveViewAsync());
+        StructuredInspector.PropertyChanged += (_, args) =>
+        {
+            if (args.PropertyName == nameof(StructuredAssetInspectorViewModel.SelectedAsset))
+            {
+                NotifyCanResetActiveChanged();
+            }
+        };
+
+        _resetActiveToDefaultCommand = new RelayCommand(ResetActiveToDefault, () => CanResetActiveToDefault);
+        ResetActiveToDefaultCommand = _resetActiveToDefaultCommand;
 
         OpenPassiveTreesCommand = new RelayCommand(OpenPassiveTrees);
         OpenSelectedInGraphEditorCommand = new RelayCommand(OpenSelectedInGraphEditor);
@@ -299,6 +320,21 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
     public LiveBridgeViewModel LiveBridge { get; }
     public bool CanRestartClient => LiveBridge.CanRestartClient;
     public ICommand RestartClientCommand { get; }
+    public bool CanResetActiveToDefault
+    {
+        get
+        {
+            if (ActiveSection == EditorWorkspaceSection.GraphsLayouts)
+            {
+                return GraphEditor.CanResetToDefault;
+            }
+
+            string? path = GetActiveResettableVirtualPath();
+            return !string.IsNullOrWhiteSpace(path) && _assets.Revisions.CanResetToStock(path);
+        }
+    }
+
+    public ICommand ResetActiveToDefaultCommand { get; }
 
     public ObservableCollection<WorkspaceTabItem> OpenTabs { get; } = [];
 
@@ -370,6 +406,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
                 OnPropertyChanged(nameof(IsUndoDiffSelected));
                 OnPropertyChanged(nameof(IsLiveInspectorSelected));
                 OnPropertyChanged(nameof(IsMcpStatusSelected));
+                NotifyCanResetActiveChanged();
             }
         }
     }
@@ -447,6 +484,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
             if (SetField(ref _selectedAsset, value))
             {
                 LoadSelectedAssetPreview();
+                NotifyCanResetActiveChanged();
             }
         }
     }
@@ -528,6 +566,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
             if (SetField(ref _documentVirtualPath, value))
             {
                 OnPropertyChanged(nameof(ActiveSectionTitle));
+                NotifyCanResetActiveChanged();
             }
         }
     }
@@ -748,6 +787,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
             if (SetField(ref _selectedShaderEnvAsset, value))
             {
                 InspectSelectedShaderEnv();
+                NotifyCanResetActiveChanged();
             }
         }
     }
@@ -1419,6 +1459,111 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
         OnPropertyChanged(nameof(UndoCount));
         OnPropertyChanged(nameof(RedoCount));
         OnPropertyChanged(nameof(StagedCount));
+        NotifyCanResetActiveChanged();
+    }
+
+    private string? GetActiveResettableVirtualPath() => ActiveSection switch
+    {
+        EditorWorkspaceSection.GraphsLayouts => GraphEditor.SelectedGraphAsset?.VirtualPath,
+        EditorWorkspaceSection.AssetDocument => string.IsNullOrWhiteSpace(DocumentVirtualPath) ? null : DocumentVirtualPath,
+        EditorWorkspaceSection.AssetsVfs => SelectedAsset?.VirtualPath,
+        EditorWorkspaceSection.ObjectsGeal => StructuredInspector.SelectedAsset?.VirtualPath,
+        EditorWorkspaceSection.ShaderEnv => SelectedShaderEnvAsset?.VirtualPath,
+        _ => null,
+    };
+
+    private void NotifyCanResetActiveChanged()
+    {
+        OnPropertyChanged(nameof(CanResetActiveToDefault));
+        _resetActiveToDefaultCommand?.RaiseCanExecuteChanged();
+    }
+
+    public void ResetActiveToDefault()
+    {
+        if (ActiveSection == EditorWorkspaceSection.GraphsLayouts)
+        {
+            GraphEditor.ResetToDefault();
+            StatusMessage = GraphEditor.StatusMessage;
+            NotifyCanResetActiveChanged();
+            return;
+        }
+
+        string? path = GetActiveResettableVirtualPath();
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            StatusMessage = "No active asset selected to reset to stock default.";
+            return;
+        }
+
+        if (!AllowWrites)
+        {
+            StatusMessage = $"Write blocked ({EditorErrorCodes.ReadOnlyMode}): launch with --allow-writes to reset to stock default.";
+            return;
+        }
+
+        try
+        {
+            ResetToStockResult res = _assets.Revisions.ResetToStockDefault(path);
+            if (!res.ResetPerformed)
+            {
+                StatusMessage = res.Message;
+                NotifyCanResetActiveChanged();
+                return;
+            }
+
+            switch (ActiveSection)
+            {
+                case EditorWorkspaceSection.AssetDocument:
+                    LoadAssetDocument(path);
+                    break;
+
+                case EditorWorkspaceSection.AssetsVfs:
+                {
+                    RefreshAssets();
+                    WorkspaceFileEntry? match = AssetEntries.FirstOrDefault(
+                        a => string.Equals(a.VirtualPath, path, StringComparison.OrdinalIgnoreCase));
+                    if (match is not null)
+                    {
+                        SelectedAsset = match;
+                    }
+                    else
+                    {
+                        LoadSelectedAssetPreview();
+                    }
+                    break;
+                }
+
+                case EditorWorkspaceSection.ObjectsGeal:
+                    StructuredInspector.RefreshAssets();
+                    StructuredInspector.LoadAssetByPath(path);
+                    break;
+
+                case EditorWorkspaceSection.ShaderEnv:
+                    RefreshShaderEnvAssets();
+                    WorkspaceFileEntry? envMatch = ShaderEnvAssets.FirstOrDefault(
+                        a => string.Equals(a.VirtualPath, path, StringComparison.OrdinalIgnoreCase));
+                    if (envMatch is not null)
+                    {
+                        SelectedShaderEnvAsset = envMatch;
+                    }
+                    else
+                    {
+                        InspectSelectedShaderEnv();
+                    }
+                    break;
+            }
+
+            RefreshTransactionState();
+            bool isPsg = path.EndsWith(".psg", StringComparison.OrdinalIgnoreCase);
+            StatusMessage = isPsg
+                ? $"{res.Message} Restart client if PoE is running to reload stock .psg."
+                : res.Message;
+            NotifyCanResetActiveChanged();
+        }
+        catch (Exception ex)
+        {
+            StatusMessage = $"Reset to default error: {ex.Message}";
+        }
     }
 
     public void ExecuteUndo()

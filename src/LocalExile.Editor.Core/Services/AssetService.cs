@@ -49,6 +49,7 @@ public interface IAssetService : IDisposable
     EditorWorkspace Workspace { get; }
     DocumentSession Session { get; }
     WorkspaceTransactionLog TransactionLog { get; }
+    RevisionHistoryService Revisions { get; }
     PsgService Psg { get; }
     ObjFileService Obj { get; }
     UiService Ui { get; }
@@ -71,6 +72,7 @@ public sealed class AssetService : IAssetService
     public EditorWorkspace Workspace => Session.Workspace;
     public DocumentSession Session { get; }
     public WorkspaceTransactionLog TransactionLog => Session.WorkspaceLog;
+    public RevisionHistoryService Revisions => Session.Revisions;
     public PsgService Psg { get; }
     public ObjFileService Obj { get; }
     public UiService Ui { get; }

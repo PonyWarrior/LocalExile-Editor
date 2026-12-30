@@ -2,6 +2,7 @@ using System.Text;
 using LocalExile.Client.AssetPipeline.Codecs;
 using LocalExile.Editor.Core.Diagnostics;
 using LocalExile.Editor.Core.Diff;
+using LocalExile.Editor.Core.Services;
 using LocalExile.Editor.Core.Workspace;
 
 namespace LocalExile.Editor.Core.Transactions;
@@ -52,13 +53,23 @@ public sealed class WorkspaceTransactionLog
 {
     private readonly EditorWorkspace _workspace;
     private readonly TransactionLog _transactions;
+    private readonly RevisionHistoryService? _revisions;
     private readonly Dictionary<string, StagedFileEdit> _staged = new(StringComparer.OrdinalIgnoreCase);
     private readonly object _gate = new();
 
     public WorkspaceTransactionLog(EditorWorkspace workspace, TransactionLog? transactions = null)
+        : this(workspace, transactions, revisions: null)
+    {
+    }
+
+    public WorkspaceTransactionLog(
+        EditorWorkspace workspace,
+        TransactionLog? transactions,
+        RevisionHistoryService? revisions)
     {
         _workspace = workspace ?? throw new ArgumentNullException(nameof(workspace));
         _transactions = transactions ?? new TransactionLog();
+        _revisions = revisions;
     }
 
     public int StagedCount { get { lock (_gate) return _staged.Count; } }
@@ -295,6 +306,18 @@ public sealed class WorkspaceTransactionLog
             string desc = string.IsNullOrWhiteSpace(description)
                 ? (stagedList.Count == 1 ? stagedList[0].Description : $"commit:{stagedList.Count} files")
                 : description;
+
+            if (_revisions is not null)
+            {
+                foreach (FileChangeRecord change in changes)
+                {
+                    if (change.AfterBytes is not null)
+                    {
+                        _revisions.RecordAutomaticSave(change.VirtualPath, change.BeforeBytes, change.AfterBytes, desc);
+                    }
+                }
+            }
+
             var diff = new SemanticDiff($"Committed {stagedList.Count} file(s).", diffEntries);
             var record = new TransactionRecord(txId, desc, DateTimeOffset.UtcNow, changes, diff);
             _transactions.Push(record);

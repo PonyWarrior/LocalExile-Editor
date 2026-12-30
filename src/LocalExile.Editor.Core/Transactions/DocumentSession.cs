@@ -1,4 +1,5 @@
 using LocalExile.Editor.Core.Diagnostics;
+using LocalExile.Editor.Core.Services;
 using LocalExile.Editor.Core.Workspace;
 
 namespace LocalExile.Editor.Core.Transactions;
@@ -276,11 +277,18 @@ public sealed class DocumentSession : IDisposable
     public EditorWorkspace Workspace { get; }
     public TransactionLog Transactions { get; } = new();
     public WorkspaceTransactionLog WorkspaceLog { get; }
+    public RevisionHistoryService Revisions { get; }
 
     public DocumentSession(EditorWorkspace workspace)
+        : this(workspace, revisions: null)
+    {
+    }
+
+    public DocumentSession(EditorWorkspace workspace, RevisionHistoryService? revisions)
     {
         Workspace = workspace ?? throw new ArgumentNullException(nameof(workspace));
-        WorkspaceLog = new WorkspaceTransactionLog(Workspace, Transactions);
+        Revisions = revisions ?? new RevisionHistoryService(Workspace);
+        WorkspaceLog = new WorkspaceTransactionLog(Workspace, Transactions, Revisions);
     }
 
     public AssetOperationResult<T> CommitSingleFile<T>(
@@ -323,6 +331,7 @@ public sealed class DocumentSession : IDisposable
             byte[]? beforeBytes = existedInWorkspace ? File.ReadAllBytes(Workspace.ResolveWorkspaceFullPath(canonical)) : null;
 
             Workspace.WriteAtomic(canonical, newBytes);
+            Revisions.RecordAutomaticSave(canonical, beforeBytes, newBytes, description);
             txId = Transactions.NextId();
             var record = new TransactionRecord(
                 txId,

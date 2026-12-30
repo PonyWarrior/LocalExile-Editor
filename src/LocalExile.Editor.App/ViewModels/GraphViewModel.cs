@@ -191,8 +191,12 @@ public sealed class GraphViewModel : ViewModelBase
     private readonly IAssetService _assets;
     private readonly Action _onTransactionChanged;
     private readonly Action<GraphNodeViewModel>? _onJumpToPassiveSkills;
+    private readonly Func<bool>? _isLiveMode;
+    private readonly RelayCommand _restoreRevisionCommand;
+    private readonly RelayCommand _resetToDefaultCommand;
 
     private WorkspaceFileEntry? _selectedGraphAsset;
+    private RevisionEntry? _selectedRevision;
     private string _loadedFormat = string.Empty;
     private GraphNodeViewModel? _selectedNode;
     private double _panX;
@@ -224,15 +228,22 @@ public sealed class GraphViewModel : ViewModelBase
         IAssetService assets,
         Action onTransactionChanged,
         Action<GraphNodeViewModel>? onJumpToPassiveSkills = null,
-        Func<Task>? onSaveAndHotReload = null)
+        Func<Task>? onSaveAndHotReload = null,
+        Func<bool>? isLiveMode = null)
     {
         _assets = assets ?? throw new ArgumentNullException(nameof(assets));
         _onTransactionChanged = onTransactionChanged ?? throw new ArgumentNullException(nameof(onTransactionChanged));
         _onJumpToPassiveSkills = onJumpToPassiveSkills;
+        _isLiveMode = isLiveMode;
 
         SaveAndHotReloadCommand = new AsyncRelayCommand(
             () => onSaveAndHotReload is not null ? onSaveAndHotReload() : Task.Run(SaveToWorkspace),
             onError: ex => StatusMessage = $"Save & Hot Reload error: {ex.Message}");
+
+        _restoreRevisionCommand = new RelayCommand(RestoreSelectedRevision, () => CanRestoreRevision);
+        _resetToDefaultCommand = new RelayCommand(ResetToDefault, () => CanResetToDefault);
+        RestoreRevisionCommand = _restoreRevisionCommand;
+        ResetToDefaultCommand = _resetToDefaultCommand;
 
         RefreshAssetsCommand = new RelayCommand(RefreshGraphAssets);
         SelectExtensionFilterCommand = new RelayCommand(p =>
@@ -264,6 +275,24 @@ public sealed class GraphViewModel : ViewModelBase
     public ObservableCollection<EditorDiagnostic> Diagnostics { get; } = [];
     public ObservableCollection<string> AvailablePropertyKeys { get; } = [];
     public ObservableCollection<string> AvailablePropertyValues { get; } = [];
+    public ObservableCollection<RevisionEntry> Revisions { get; } = [];
+
+    public bool HasRevisions => Revisions.Count > 0;
+    public bool CanRestoreRevision => _assets.Workspace.AllowWrites && SelectedGraphAsset is not null && SelectedRevision is not null;
+    public bool CanResetToDefault => SelectedGraphAsset is not null && _assets.Revisions.CanResetToStock(SelectedGraphAsset.VirtualPath);
+
+    public RevisionEntry? SelectedRevision
+    {
+        get => _selectedRevision;
+        set
+        {
+            if (SetField(ref _selectedRevision, value))
+            {
+                OnPropertyChanged(nameof(CanRestoreRevision));
+                _restoreRevisionCommand.RaiseCanExecuteChanged();
+            }
+        }
+    }
 
     public bool HasNoNodes => Nodes.Count == 0;
     public bool IsPsgLoaded => string.Equals(LoadedFormat, "psg", StringComparison.OrdinalIgnoreCase);
@@ -497,6 +526,8 @@ public sealed class GraphViewModel : ViewModelBase
     public ICommand ValidateGraphCommand { get; }
     public ICommand SaveToWorkspaceCommand { get; }
     public ICommand SaveAndHotReloadCommand { get; }
+    public ICommand RestoreRevisionCommand { get; }
+    public ICommand ResetToDefaultCommand { get; }
     public ICommand JumpToPassiveSkillsCommand { get; }
     public ICommand AddNodeCommand { get; }
     public ICommand RemoveSelectedNodeCommand { get; }
@@ -661,6 +692,8 @@ public sealed class GraphViewModel : ViewModelBase
             {
                 SelectNode(prevSelectedId);
             }
+
+            RefreshRevisions();
         }
         catch (Exception ex)
         {
@@ -683,6 +716,7 @@ public sealed class GraphViewModel : ViewModelBase
 
         if (SelectedGraphAsset is null)
         {
+            RefreshRevisions();
             VisualChanged?.Invoke(this, EventArgs.Empty);
             StatusMessage = "Select a graph asset (.psg, .mat, .fxgraph, .dgr, .tgr).";
             return;
@@ -692,11 +726,13 @@ public sealed class GraphViewModel : ViewModelBase
         {
             GraphDocumentResult doc = _assets.Graph.Inspect(SelectedGraphAsset.VirtualPath);
             ApplyDocument(doc);
+            RefreshRevisions();
             GraphLoaded?.Invoke(this, EventArgs.Empty);
             StatusMessage = $"Loaded '{doc.VirtualPath}' ({doc.Format}): {doc.Nodes.Count:N0} node(s), {doc.Edges.Count:N0} edge(s).";
         }
         catch (Exception ex)
         {
+            RefreshRevisions();
             OnPropertyChanged(nameof(HasNoNodes));
             OnPropertyChanged(nameof(GraphStatsText));
             VisualChanged?.Invoke(this, EventArgs.Empty);
@@ -998,6 +1034,8 @@ public sealed class GraphViewModel : ViewModelBase
                 AssetOperationResult<PsgInspectResult> res = _assets.Psg.Save(path, doc, "psg_save_workspace");
                 if (res.Ok)
                 {
+                    UpdateSelectedAssetSource("workspace");
+                    RefreshRevisions();
                     _onTransactionChanged();
                     StatusMessage = $"Saved '{path}' to workspace ({res.TransactionId}).";
                 }
@@ -1014,6 +1052,8 @@ public sealed class GraphViewModel : ViewModelBase
                     new AssetPatchRequest(Base64: Convert.ToBase64String(bytes)));
                 if (res.Ok)
                 {
+                    UpdateSelectedAssetSource("workspace");
+                    RefreshRevisions();
                     _onTransactionChanged();
                     StatusMessage = $"Saved '{path}' to workspace ({res.TransactionId}).";
                 }
@@ -1027,6 +1067,138 @@ public sealed class GraphViewModel : ViewModelBase
         {
             StatusMessage = $"Save error: {ex.Message}";
         }
+    }
+
+    public void RefreshRevisions()
+    {
+        Revisions.Clear();
+        if (SelectedGraphAsset is not null)
+        {
+            try
+            {
+                foreach (RevisionEntry entry in _assets.Revisions.ListRevisions(SelectedGraphAsset.VirtualPath))
+                {
+                    Revisions.Add(entry);
+                }
+            }
+            catch
+            {
+                // Ignore invalid/unreadable history paths during refresh.
+            }
+        }
+
+        SelectedRevision = Revisions.Count > 0 ? Revisions[0] : null;
+        OnPropertyChanged(nameof(HasRevisions));
+        OnPropertyChanged(nameof(CanRestoreRevision));
+        OnPropertyChanged(nameof(CanResetToDefault));
+        _restoreRevisionCommand.RaiseCanExecuteChanged();
+        _resetToDefaultCommand.RaiseCanExecuteChanged();
+    }
+
+    public void RestoreSelectedRevision()
+    {
+        if (SelectedGraphAsset is null || SelectedRevision is null)
+        {
+            StatusMessage = "Select a saved revision from History to restore.";
+            return;
+        }
+
+        if (!_assets.Workspace.AllowWrites)
+        {
+            StatusMessage = $"Write blocked ({EditorErrorCodes.ReadOnlyMode}): launch with --allow-writes to restore revisions.";
+            return;
+        }
+
+        try
+        {
+            string path = SelectedGraphAsset.VirtualPath;
+            string targetId = SelectedRevision.Id;
+            RestoreRevisionResult res = _assets.Revisions.RestoreRevision(path, targetId);
+            UpdateSelectedAssetSource("workspace");
+            ReloadCurrentGraphPreservingView();
+            _onTransactionChanged();
+
+            if (IsPsgLoaded)
+            {
+                bool live = _isLiveMode?.Invoke() ?? false;
+                StatusMessage = live
+                    ? $"{res.Message} Live Mode: restart client to reload .psg in-game."
+                    : $"{res.Message} Restart client if PoE is running to apply .psg changes.";
+            }
+            else
+            {
+                StatusMessage = res.Message;
+            }
+        }
+        catch (Exception ex)
+        {
+            StatusMessage = $"Restore revision error: {ex.Message}";
+        }
+    }
+
+    public void ResetToDefault()
+    {
+        if (SelectedGraphAsset is null)
+        {
+            StatusMessage = "Select a graph asset to reset.";
+            return;
+        }
+
+        if (!_assets.Workspace.AllowWrites)
+        {
+            StatusMessage = $"Write blocked ({EditorErrorCodes.ReadOnlyMode}): launch with --allow-writes to reset to stock default.";
+            return;
+        }
+
+        try
+        {
+            string path = SelectedGraphAsset.VirtualPath;
+            ResetToStockResult res = _assets.Revisions.ResetToStockDefault(path);
+            if (!res.ResetPerformed)
+            {
+                RefreshRevisions();
+                StatusMessage = res.Message;
+                return;
+            }
+
+            UpdateSelectedAssetSource("stock");
+            ReloadCurrentGraphPreservingView();
+            _onTransactionChanged();
+
+            if (IsPsgLoaded)
+            {
+                bool live = _isLiveMode?.Invoke() ?? false;
+                StatusMessage = live
+                    ? $"{res.Message} Live Mode: restart client (click Restart Client) to reload stock .psg in-game."
+                    : $"{res.Message} Restart client if PoE is running to reload stock .psg.";
+            }
+            else
+            {
+                StatusMessage = res.Message;
+            }
+        }
+        catch (Exception ex)
+        {
+            StatusMessage = $"Reset to default error: {ex.Message}";
+        }
+    }
+
+    private void UpdateSelectedAssetSource(string newSource)
+    {
+        if (SelectedGraphAsset is null || string.Equals(SelectedGraphAsset.Source, newSource, StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        WorkspaceFileEntry updated = SelectedGraphAsset with { Source = newSource };
+        int idx = GraphAssets.IndexOf(SelectedGraphAsset);
+        _selectedGraphAsset = updated;
+        if (idx >= 0)
+        {
+            GraphAssets[idx] = updated;
+        }
+
+        OnPropertyChanged(nameof(SelectedGraphAsset));
     }
 
     public void JumpToPassiveSkills()
@@ -1102,6 +1274,8 @@ public sealed class GraphViewModel : ViewModelBase
             {
                 ApplyDocument(res.Data);
                 SelectNode(prevId);
+                UpdateSelectedAssetSource("workspace");
+                RefreshRevisions();
                 _onTransactionChanged();
                 StatusMessage = IsSpatialGraphLoaded && SelectedNode is { HasRawCoords: true }
                     ? $"Moved node '{prevId}' to ({SelectedNode.RawX:0}, {SelectedNode.RawY:0})."
@@ -1148,6 +1322,8 @@ public sealed class GraphViewModel : ViewModelBase
             if (res.Ok && res.Data is not null)
             {
                 ApplyDocument(res.Data);
+                UpdateSelectedAssetSource("workspace");
+                RefreshRevisions();
                 _onTransactionChanged();
                 StatusMessage = $"Added node to '{SelectedGraphAsset.VirtualPath}' ({Nodes.Count:N0} total).";
             }
@@ -1180,6 +1356,8 @@ public sealed class GraphViewModel : ViewModelBase
             if (res.Ok && res.Data is not null)
             {
                 ApplyDocument(res.Data);
+                UpdateSelectedAssetSource("workspace");
+                RefreshRevisions();
                 _onTransactionChanged();
                 StatusMessage = $"Removed node '{id}'.";
             }
@@ -1214,6 +1392,8 @@ public sealed class GraphViewModel : ViewModelBase
             {
                 ApplyDocument(res.Data);
                 SelectNode(srcId);
+                UpdateSelectedAssetSource("workspace");
+                RefreshRevisions();
                 _onTransactionChanged();
                 StatusMessage = $"Connected '{srcId}' -> '{dstId}'.";
             }
@@ -1248,6 +1428,8 @@ public sealed class GraphViewModel : ViewModelBase
             {
                 ApplyDocument(res.Data);
                 SelectNode(srcId);
+                UpdateSelectedAssetSource("workspace");
+                RefreshRevisions();
                 _onTransactionChanged();
                 StatusMessage = $"Disconnected '{srcId}' -x- '{dstId}'.";
             }
@@ -1318,6 +1500,8 @@ public sealed class GraphViewModel : ViewModelBase
                     p => string.Equals(p.Key, propKey, StringComparison.OrdinalIgnoreCase));
                 EditPropertyValue = updatedProp?.Value ?? propValue;
 
+                UpdateSelectedAssetSource("workspace");
+                RefreshRevisions();
                 _onTransactionChanged();
                 StatusMessage = $"Updated '{propKey}' on node '{targetSelectId}'.";
             }

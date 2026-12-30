@@ -25,6 +25,7 @@ public sealed record WorkspaceSearchHit(
 public sealed class EditorWorkspace : IDisposable
 {
     public const long MaxReadBytes = 64L * 1024 * 1024;
+    public const string HistoryDirectoryName = ".le-editor-history";
 
     private static readonly StringComparison PathComparison = OperatingSystem.IsWindows()
         ? StringComparison.OrdinalIgnoreCase
@@ -53,6 +54,18 @@ public sealed class EditorWorkspace : IDisposable
             BundlesRoot = Path.GetFullPath(bundlesRoot);
             _stockArchive = GameArchiveReader.Open(BundlesRoot);
         }
+    }
+
+    public EditorWorkspace(string workspaceRoot, IGameArchiveReader? stockArchive, bool allowWrites = false)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(workspaceRoot);
+        WorkspaceRoot = Path.GetFullPath(workspaceRoot);
+        Directory.CreateDirectory(WorkspaceRoot);
+        _rootWithSeparator = WorkspaceRoot.EndsWith(Path.DirectorySeparatorChar)
+            ? WorkspaceRoot
+            : WorkspaceRoot + Path.DirectorySeparatorChar;
+        AllowWrites = allowWrites;
+        _stockArchive = stockArchive;
     }
 
     /// <summary>
@@ -91,7 +104,8 @@ public sealed class EditorWorkspace : IDisposable
             }
 
             if (seg.Equals(".git", StringComparison.OrdinalIgnoreCase)
-                || seg.Equals(".le-editor", StringComparison.OrdinalIgnoreCase))
+                || seg.Equals(".le-editor", StringComparison.OrdinalIgnoreCase)
+                || seg.Equals(HistoryDirectoryName, StringComparison.OrdinalIgnoreCase))
             {
                 throw new EditorException(EditorErrorCodes.PathOutsideWorkspace, $"Internal metadata path segment '{seg}' is forbidden: '{virtualPath}'.");
             }
@@ -183,6 +197,12 @@ public sealed class EditorWorkspace : IDisposable
     {
         string canonical = NormalizeVirtualPath(virtualPath);
         return File.Exists(ResolveWorkspaceFullPath(canonical));
+    }
+
+    public bool StockFileExists(string virtualPath)
+    {
+        string canonical = NormalizeVirtualPath(virtualPath);
+        return _stockArchive?.FileExists(canonical) ?? false;
     }
 
     public bool Exists(string virtualPath)
@@ -556,6 +576,7 @@ public sealed class EditorWorkspace : IDisposable
         {
             if (seg.Equals(".git", StringComparison.OrdinalIgnoreCase)
                 || seg.Equals(".le-editor", StringComparison.OrdinalIgnoreCase)
+                || seg.Equals(HistoryDirectoryName, StringComparison.OrdinalIgnoreCase)
                 || seg.EndsWith(".bak", StringComparison.OrdinalIgnoreCase)
                 || seg.Contains(".le-tmp.", StringComparison.OrdinalIgnoreCase))
             {
