@@ -1,60 +1,109 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              x:Class="LocalExile.Editor.App.Views.StructuredAssetInspectorView">
-  <Grid ColumnDefinitions="320,10,320,10,*" RowDefinitions="Auto,8,*">
+  <Grid RowDefinitions="Auto,8,*">
     <!-- Toolbar -->
-    <StackPanel Grid.Row="0" Grid.ColumnSpan="5" Orientation="Horizontal" Spacing="8">
-      <TextBox x:Name="FieldFilterBox" Width="200" PlaceholderText="Filter fields..." Text="{Binding FieldFilterText}" />
-      <Button Content="Validate" Command="{Binding ValidateAssetCommand}" />
-      <Button Content="Save &amp; Hot Reload" Command="{Binding SaveAndHotReloadCommand}" ToolTip.Tip="Apply edit, commit, and hot-reload via LECE (Ctrl+Shift+S)" />
-      <Button Content="Refresh" Command="{Binding RefreshAssetsCommand}" />
-      <TextBlock Text="{Binding StatusMessage}" Foreground="#D2A8FF" VerticalAlignment="Center" FontSize="12" Margin="8,0,0,0" />
-    </StackPanel>
-
-    <!-- Asset List (.ui, .env, .ot/.ao/.it, .geal, .mat, .fxgraph, .ffx) -->
-    <Border Grid.Row="2" Grid.Column="0" Background="#1B1F26" BorderBrush="#2D333D" BorderThickness="1" CornerRadius="4">
-      <ListBox ItemsSource="{Binding Assets}"
-               SelectedItem="{Binding SelectedAsset}"
-               Background="Transparent"
-               ScrollViewer.HorizontalScrollBarVisibility="Auto">
-        <ListBox.ItemTemplate>
-          <DataTemplate>
-            <TextBlock Text="{Binding VirtualPath}" ToolTip.Tip="{Binding VirtualPath}" Foreground="#E6EDF3" FontSize="12" TextTrimming="CharacterEllipsis" />
-          </DataTemplate>
-        </ListBox.ItemTemplate>
-      </ListBox>
+    <Border Grid.Row="0"
+            Background="{DynamicResource SurfaceRaised}"
+            BorderBrush="{DynamicResource BorderSubtle}"
+            BorderThickness="1"
+            CornerRadius="4"
+            Padding="8,5">
+      <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+        <TextBox x:Name="FieldFilterBox" Width="210" PlaceholderText="Filter fields… (Ctrl+F)" Text="{Binding FieldFilterText}" />
+        <Button Classes="SubtleButton" Content="Validate" Command="{Binding ValidateAssetCommand}" />
+        <Button Classes="SubtleButton" Content="Refresh" Command="{Binding RefreshAssetsCommand}" />
+        <TextBlock Text="{Binding StatusMessage}"
+                   Foreground="{DynamicResource InfoFg}"
+                   VerticalAlignment="Center"
+                   FontSize="12"
+                   TextTrimming="CharacterEllipsis"
+                   Margin="6,0,0,0" />
+      </StackPanel>
     </Border>
 
-    <!-- Structured Fields & Inline Editor -->
-    <Border Grid.Row="2" Grid.Column="2" Background="#1B1F26" BorderBrush="#2D333D" BorderThickness="1" CornerRadius="4" Padding="8">
-      <DockPanel>
-        <TextBlock DockPanel.Dock="Top" Text="Structured Fields" FontWeight="SemiBold" Foreground="#8AB4F8" Margin="0,0,0,6" />
-        <StackPanel DockPanel.Dock="Bottom" Spacing="4" Margin="0,8,0,0">
-          <TextBox PlaceholderText="Control ID / Section / Prefix" Text="{Binding TargetScopeInput}" />
-          <TextBox PlaceholderText="Key / JSON Path" Text="{Binding EditKeyInput}" />
-          <TextBox PlaceholderText="Value" Text="{Binding EditValueInput}" />
-          <Button Content="Apply Structured Edit" Command="{Binding ApplyStructuredEditCommand}" HorizontalAlignment="Stretch" />
-        </StackPanel>
-        <ListBox ItemsSource="{Binding FilteredFields}" SelectedItem="{Binding SelectedField}" Background="#0D1117">
+    <!-- Resizable 3-Pane Split: Asset List | Structured Fields | AST/JSON -->
+    <Grid Grid.Row="2">
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="280" MinWidth="170" MaxWidth="440" />
+        <ColumnDefinition Width="6" />
+        <ColumnDefinition Width="300" MinWidth="200" MaxWidth="460" />
+        <ColumnDefinition Width="6" />
+        <ColumnDefinition Width="*" MinWidth="240" />
+      </Grid.ColumnDefinitions>
+
+      <!-- Asset List (.ui, .env, .ot/.ao/.it, .geal, .mat, .fxgraph, .ffx) -->
+      <Border Grid.Column="0"
+              Background="{DynamicResource SurfaceRaised}"
+              BorderBrush="{DynamicResource BorderSubtle}"
+              BorderThickness="1"
+              CornerRadius="4">
+        <ListBox ItemsSource="{Binding Assets}"
+                 SelectedItem="{Binding SelectedAsset}"
+                 Background="Transparent"
+                 ScrollViewer.HorizontalScrollBarVisibility="Auto">
           <ListBox.ItemTemplate>
             <DataTemplate>
-              <StackPanel Spacing="1">
-                <TextBlock Text="{Binding Path}" FontWeight="SemiBold" Foreground="#D2A8FF" FontSize="12" />
-                <TextBlock Text="{Binding Value}" Foreground="#E6EDF3" FontSize="11" TextTrimming="CharacterEllipsis" />
-              </StackPanel>
+              <TextBlock Text="{Binding VirtualPath}"
+                         ToolTip.Tip="{Binding VirtualPath}"
+                         Foreground="{DynamicResource TextPrimary}"
+                         FontSize="12"
+                         TextTrimming="CharacterEllipsis" />
             </DataTemplate>
           </ListBox.ItemTemplate>
         </ListBox>
-      </DockPanel>
-    </Border>
+      </Border>
 
-    <!-- Full AST / JSON Inspector -->
-    <TextBox Grid.Row="2" Grid.Column="4"
-             IsReadOnly="True"
-             AcceptsReturn="True"
-             FontFamily="Consolas, Monospace"
-             Text="{Binding StructuredJsonText}"
-             Background="#0D1117"
-             Foreground="#E6EDF3" />
+      <GridSplitter Grid.Column="1" Classes="PaneSplitter" AutomationProperties.Name="Resize structured asset list" />
+
+      <!-- Structured Fields & Inline Editor -->
+      <Border Grid.Column="2"
+              Background="{DynamicResource SurfaceRaised}"
+              BorderBrush="{DynamicResource BorderSubtle}"
+              BorderThickness="1"
+              CornerRadius="4"
+              Padding="8">
+        <DockPanel>
+          <TextBlock DockPanel.Dock="Top"
+                     Text="Structured Fields"
+                     FontWeight="SemiBold"
+                     Foreground="{DynamicResource TextPrimary}"
+                     Margin="0,0,0,6" />
+          <StackPanel DockPanel.Dock="Bottom" Spacing="5" Margin="0,8,0,0">
+            <TextBox PlaceholderText="Control ID / Section / Prefix…" Text="{Binding TargetScopeInput}" />
+            <TextBox PlaceholderText="Key / JSON Path…" Text="{Binding EditKeyInput}" />
+            <TextBox PlaceholderText="Value…" Text="{Binding EditValueInput}" />
+            <Button Classes="PrimaryButton"
+                    Content="Apply Structured Edit"
+                    Command="{Binding ApplyStructuredEditCommand}"
+                    HorizontalAlignment="Stretch" />
+          </StackPanel>
+          <ListBox ItemsSource="{Binding FilteredFields}"
+                   SelectedItem="{Binding SelectedField}"
+                   Background="{DynamicResource SurfaceCanvas}"
+                   CornerRadius="3">
+            <ListBox.ItemTemplate>
+              <DataTemplate>
+                <StackPanel Spacing="1">
+                  <TextBlock Classes="MonoTabular" Text="{Binding Path}" FontWeight="SemiBold" Foreground="{DynamicResource InfoFg}" FontSize="12" />
+                  <TextBlock Classes="MonoTabular" Text="{Binding Value}" Foreground="{DynamicResource TextPrimary}" FontSize="11" TextTrimming="CharacterEllipsis" />
+                </StackPanel>
+              </DataTemplate>
+            </ListBox.ItemTemplate>
+          </ListBox>
+        </DockPanel>
+      </Border>
+
+      <GridSplitter Grid.Column="3" Classes="PaneSplitter" AutomationProperties.Name="Resize structured fields pane" />
+
+      <!-- Full AST / JSON Inspector -->
+      <TextBox Grid.Column="4"
+               IsReadOnly="True"
+               AcceptsReturn="True"
+               FontFamily="{StaticResource MonoFont}"
+               Text="{Binding StructuredJsonText}"
+               Background="{DynamicResource SurfaceCanvas}"
+               Foreground="{DynamicResource TextPrimary}" />
+    </Grid>
   </Grid>
 </UserControl>

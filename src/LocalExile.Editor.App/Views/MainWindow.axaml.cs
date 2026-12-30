@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
@@ -7,10 +8,67 @@ namespace LocalExile.Editor.App.Views;
 
 public sealed partial class MainWindow : Window
 {
+    private MainWindowViewModel? _subscribedVm;
+    private double _lastExpandedNavWidth = 220.0;
+
     public MainWindow()
     {
         InitializeComponent();
+        DataContextChanged += OnMainDataContextChanged;
         AddHandler(KeyDownEvent, OnWindowKeyDown, RoutingStrategies.Tunnel);
+    }
+
+    private void OnMainDataContextChanged(object? sender, EventArgs e)
+    {
+        if (_subscribedVm is not null)
+        {
+            _subscribedVm.PropertyChanged -= OnVmPropertyChanged;
+            _subscribedVm = null;
+        }
+
+        if (DataContext is MainWindowViewModel vm)
+        {
+            _subscribedVm = vm;
+            _subscribedVm.PropertyChanged += OnVmPropertyChanged;
+            ApplyNavRailColumnWidth(vm.IsNavRailCollapsed);
+        }
+    }
+
+    private void OnVmPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName == nameof(MainWindowViewModel.IsNavRailCollapsed) && _subscribedVm is not null)
+        {
+            ApplyNavRailColumnWidth(_subscribedVm.IsNavRailCollapsed);
+        }
+    }
+
+    private void ApplyNavRailColumnWidth(bool collapsed)
+    {
+        if (ShellSplitGrid.ColumnDefinitions.Count < 2)
+        {
+            return;
+        }
+
+        ColumnDefinition navCol = ShellSplitGrid.ColumnDefinitions[0];
+        ColumnDefinition splitterCol = ShellSplitGrid.ColumnDefinitions[1];
+
+        if (collapsed)
+        {
+            if (navCol.Width.IsAbsolute && navCol.Width.Value >= 120)
+            {
+                _lastExpandedNavWidth = navCol.Width.Value;
+            }
+
+            navCol.MinWidth = 0;
+            navCol.Width = new GridLength(0);
+            splitterCol.Width = new GridLength(0);
+        }
+        else
+        {
+            navCol.MinWidth = 170;
+            navCol.Width = new GridLength(Math.Clamp(_lastExpandedNavWidth, 170, 320));
+            splitterCol.Width = new GridLength(6);
+        }
     }
 
     private void OnWindowKeyDown(object? sender, KeyEventArgs e)
@@ -28,20 +86,7 @@ public sealed partial class MainWindow : Window
             return;
         }
 
-        if (ctrl && shift && e.Key == Key.S)
-        {
-            vm.SaveAndHotReloadActiveViewCommand.Execute(null);
-            e.Handled = true;
-            return;
-        }
-
-        if (ctrl && !shift && e.Key == Key.S)
-        {
-            vm.SaveActiveView();
-            e.Handled = true;
-            return;
-        }
-
+        // Ctrl+F focuses the active view's search input.
         if (ctrl && !shift && e.Key == Key.F)
         {
             FocusActiveSearchBox(vm);
@@ -55,14 +100,8 @@ public sealed partial class MainWindow : Window
             return;
         }
 
-        if (ctrl && !shift && e.Key == Key.Z)
-        {
-            vm.UndoCommand.Execute(null);
-            e.Handled = true;
-            return;
-        }
-
-        if ((ctrl && !shift && e.Key == Key.Y) || (ctrl && shift && e.Key == Key.Z))
+        // Ctrl+Shift+Z alternate Redo binding alongside XAML KeyBindings (Ctrl+S, Ctrl+Shift+S, Ctrl+Z, Ctrl+Y, Ctrl+W).
+        if (ctrl && shift && e.Key == Key.Z)
         {
             vm.RedoCommand.Execute(null);
             e.Handled = true;

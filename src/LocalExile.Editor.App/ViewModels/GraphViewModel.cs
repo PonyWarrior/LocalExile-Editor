@@ -23,6 +23,17 @@ public sealed record GraphPropertyItem(
     public bool HasShortDescription => !string.IsNullOrWhiteSpace(ShortDescription);
 }
 
+public sealed record ConnectedNodeItem(
+    string NodeId,
+    string Label,
+    ICommand SelectCommand,
+    ICommand DisconnectCommand)
+{
+    public string DisplayText => string.IsNullOrWhiteSpace(Label) || string.Equals(Label, NodeId, StringComparison.OrdinalIgnoreCase)
+        ? $"#{NodeId}"
+        : $"{Label} (#{NodeId})";
+}
+
 public sealed class PassiveStatEntryViewModel : ViewModelBase
 {
     private string _valueText;
@@ -276,6 +287,16 @@ public sealed class GraphViewModel : ViewModelBase
     private string _editPropertyKey = string.Empty;
     private string _editPropertyValue = string.Empty;
     private string _statusMessage = "Select a .psg, .mat, .fxgraph, .dgr, or .tgr asset.";
+    private bool _isAssetListCollapsed;
+    private bool _isInspectorCollapsed;
+    private string _connectSearchQuery = string.Empty;
+    private GraphNodeViewModel? _contextMenuTargetNode;
+    private double _contextMenuWorldX;
+    private double _contextMenuWorldY;
+    private readonly RelayCommand _connectContextToSelectedCommand;
+    private readonly RelayCommand _disconnectContextFromSelectedCommand;
+    private readonly RelayCommand _resetContextNodePositionCommand;
+    private readonly RelayCommand _deleteContextNodeCommand;
 
     public GraphViewModel(
         IAssetService assets,
@@ -285,7 +306,9 @@ public sealed class GraphViewModel : ViewModelBase
         Func<bool>? isLiveMode = null,
         ServerPassiveSyncService? serverPassiveSync = null,
         ICommand? restartServerCommand = null,
-        Func<bool>? canRestartServer = null)
+        Func<bool>? canRestartServer = null,
+        ICommand? undoCommand = null,
+        ICommand? redoCommand = null)
     {
         _assets = assets ?? throw new ArgumentNullException(nameof(assets));
         _onTransactionChanged = onTransactionChanged ?? throw new ArgumentNullException(nameof(onTransactionChanged));
@@ -294,10 +317,72 @@ public sealed class GraphViewModel : ViewModelBase
         _serverPassiveSync = serverPassiveSync;
         _canRestartServer = canRestartServer;
         RestartServerCommand = restartServerCommand ?? new RelayCommand(static () => { }, static () => false);
+        UndoCommand = undoCommand ?? new RelayCommand(static () => { }, static () => false);
+        RedoCommand = redoCommand ?? new RelayCommand(static () => { }, static () => false);
 
         SaveAndHotReloadCommand = new AsyncRelayCommand(
             () => onSaveAndHotReload is not null ? onSaveAndHotReload() : Task.Run(SaveToWorkspace),
             onError: ex => StatusMessage = $"Save & Hot Reload error: {ex.Message}");
+        PrimarySaveCommand = new AsyncRelayCommand(
+            async () =>
+            {
+                if (IsLiveMode && onSaveAndHotReload is not null)
+                {
+                    await onSaveAndHotReload();
+                }
+                else
+                {
+                    SaveToWorkspace();
+                }
+            },
+            onError: ex => StatusMessage = $"Save error: {ex.Message}");
+
+        ToggleAssetListCommand = new RelayCommand(() => IsAssetListCollapsed = !IsAssetListCollapsed);
+        ToggleInspectorCommand = new RelayCommand(() => IsInspectorCollapsed = !IsInspectorCollapsed);
+
+        AddNodeAtContextCommand = new RelayCommand(() => AddNodeAt(_contextMenuWorldX, _contextMenuWorldY));
+        _connectContextToSelectedCommand = new RelayCommand(
+            () =>
+            {
+                if (SelectedNode is not null && _contextMenuTargetNode is not null)
+                {
+                    ConnectNodes(SelectedNode.Id, _contextMenuTargetNode.Id);
+                }
+            },
+            () => CanConnectContextToSelected);
+        _disconnectContextFromSelectedCommand = new RelayCommand(
+            () =>
+            {
+                if (SelectedNode is not null && _contextMenuTargetNode is not null)
+                {
+                    DisconnectNodes(SelectedNode.Id, _contextMenuTargetNode.Id);
+                }
+            },
+            () => CanDisconnectContextFromSelected);
+        _resetContextNodePositionCommand = new RelayCommand(
+            () =>
+            {
+                GraphNodeViewModel? target = _contextMenuTargetNode ?? SelectedNode;
+                if (target is not null)
+                {
+                    ResetNodePosition(target);
+                }
+            },
+            () => (_contextMenuTargetNode ?? SelectedNode) is not null);
+        _deleteContextNodeCommand = new RelayCommand(
+            () =>
+            {
+                GraphNodeViewModel? target = _contextMenuTargetNode ?? SelectedNode;
+                if (target is not null)
+                {
+                    RemoveNodeById(target.Id);
+                }
+            },
+            () => (_contextMenuTargetNode ?? SelectedNode) is not null);
+        ConnectContextToSelectedCommand = _connectContextToSelectedCommand;
+        DisconnectContextFromSelectedCommand = _disconnectContextFromSelectedCommand;
+        ResetContextNodePositionCommand = _resetContextNodePositionCommand;
+        DeleteContextNodeCommand = _deleteContextNodeCommand;
 
         _restoreRevisionCommand = new RelayCommand(RestoreSelectedRevision, () => CanRestoreRevision);
         _resetToDefaultCommand = new RelayCommand(ResetToDefault, () => CanResetToDefault);
@@ -341,6 +426,89 @@ public sealed class GraphViewModel : ViewModelBase
     public ObservableCollection<RevisionEntry> Revisions { get; } = [];
     public ObservableCollection<PassiveStatEntryViewModel> PassiveStatEntries { get; } = [];
     public ObservableCollection<string> FilteredStatIds { get; } = [];
+    public ObservableCollection<ConnectedNodeItem> SelectedNodeConnections { get; } = [];
+    public ObservableCollection<string> FilteredConnectTargets { get; } = [];
+
+    public bool IsLiveMode => _isLiveMode?.Invoke() ?? false;
+    public string PrimarySaveLabel => IsLiveMode ? "Save & Hot Reload" : "Save";
+    public string PassiveSyncStatusLabel => IsServerDbSyncConfigured ? "Synced with server DB" : "Client tooltip only";
+    public bool HasSelectedNode => SelectedNode is not null;
+    public bool HasNoSelectedNode => SelectedNode is null;
+    public bool HasSelectedNodeConnections => SelectedNodeConnections.Count > 0;
+    public bool HasNoSelectedNodeConnections => SelectedNodeConnections.Count == 0;
+    public string ConnectionsSectionHeader => $"Connections ({SelectedNodeConnections.Count})";
+
+    public bool IsAssetListCollapsed
+    {
+        get => _isAssetListCollapsed;
+        set
+        {
+            if (SetField(ref _isAssetListCollapsed, value))
+            {
+                OnPropertyChanged(nameof(IsAssetListExpanded));
+                OnPropertyChanged(nameof(AssetListToggleTooltip));
+            }
+        }
+    }
+
+    public bool IsAssetListExpanded => !IsAssetListCollapsed;
+    public string AssetListToggleTooltip => IsAssetListCollapsed ? "Show graph list" : "Hide graph list";
+
+    public bool IsInspectorCollapsed
+    {
+        get => _isInspectorCollapsed;
+        set
+        {
+            if (SetField(ref _isInspectorCollapsed, value))
+            {
+                OnPropertyChanged(nameof(IsInspectorExpanded));
+                OnPropertyChanged(nameof(InspectorToggleTooltip));
+            }
+        }
+    }
+
+    public bool IsInspectorExpanded => !IsInspectorCollapsed;
+    public string InspectorToggleTooltip => IsInspectorCollapsed ? "Show node inspector" : "Hide node inspector";
+
+    public string ConnectSearchQuery
+    {
+        get => _connectSearchQuery;
+        set
+        {
+            if (SetField(ref _connectSearchQuery, value))
+            {
+                RefreshConnectTargetSuggestions();
+            }
+        }
+    }
+
+    public bool HasContextTargetNode => (_contextMenuTargetNode ?? SelectedNode) is not null;
+
+    public bool CanConnectContextToSelected =>
+        SelectedNode is not null
+        && _contextMenuTargetNode is not null
+        && !string.Equals(SelectedNode.Id, _contextMenuTargetNode.Id, StringComparison.OrdinalIgnoreCase)
+        && !AreNodesConnected(SelectedNode.Id, _contextMenuTargetNode.Id);
+
+    public bool CanDisconnectContextFromSelected =>
+        SelectedNode is not null
+        && _contextMenuTargetNode is not null
+        && !string.Equals(SelectedNode.Id, _contextMenuTargetNode.Id, StringComparison.OrdinalIgnoreCase)
+        && AreNodesConnected(SelectedNode.Id, _contextMenuTargetNode.Id);
+
+    public string ConnectContextMenuHeader => SelectedNode is not null && _contextMenuTargetNode is not null
+        ? $"Connect to Selected (#{SelectedNode.Id})"
+        : "Connect to Selected Node";
+
+    public string DisconnectContextMenuHeader => SelectedNode is not null && _contextMenuTargetNode is not null
+        ? $"Disconnect from Selected (#{SelectedNode.Id})"
+        : "Disconnect from Selected";
+
+    public void NotifyLiveModeChanged()
+    {
+        OnPropertyChanged(nameof(IsLiveMode));
+        OnPropertyChanged(nameof(PrimarySaveLabel));
+    }
 
     public bool HasRevisions => Revisions.Count > 0;
     public bool CanRestoreRevision => _assets.Workspace.AllowWrites && SelectedGraphAsset is not null && SelectedRevision is not null;
@@ -590,9 +758,13 @@ public sealed class GraphViewModel : ViewModelBase
                 }
 
                 LoadSelectedPassiveEffect();
+                RefreshSelectedNodeConnections();
                 OnPropertyChanged(nameof(SelectedNodeSummary));
+                OnPropertyChanged(nameof(HasSelectedNode));
+                OnPropertyChanged(nameof(HasNoSelectedNode));
                 OnPropertyChanged(nameof(CanJumpToPassiveSkills));
                 OnPropertyChanged(nameof(ShowPassiveEffectSection));
+                NotifyContextMenuCommandsChanged();
                 VisualChanged?.Invoke(this, EventArgs.Empty);
             }
         }
@@ -677,6 +849,16 @@ public sealed class GraphViewModel : ViewModelBase
     public ICommand ValidateGraphCommand { get; }
     public ICommand SaveToWorkspaceCommand { get; }
     public ICommand SaveAndHotReloadCommand { get; }
+    public ICommand PrimarySaveCommand { get; }
+    public ICommand UndoCommand { get; }
+    public ICommand RedoCommand { get; }
+    public ICommand ToggleAssetListCommand { get; }
+    public ICommand ToggleInspectorCommand { get; }
+    public ICommand AddNodeAtContextCommand { get; }
+    public ICommand ConnectContextToSelectedCommand { get; }
+    public ICommand DisconnectContextFromSelectedCommand { get; }
+    public ICommand ResetContextNodePositionCommand { get; }
+    public ICommand DeleteContextNodeCommand { get; }
     public ICommand RestoreRevisionCommand { get; }
     public ICommand ResetToDefaultCommand { get; }
     public ICommand JumpToPassiveSkillsCommand { get; }
@@ -1970,14 +2152,96 @@ public sealed class GraphViewModel : ViewModelBase
     {
         if (SelectedGraphAsset is null || SelectedNode is null || string.IsNullOrWhiteSpace(ConnectTargetNodeIdInput))
         {
-            StatusMessage = "Select a source node and enter Target Node ID.";
+            StatusMessage = "Select a source node and pick a target node to connect.";
+            return;
+        }
+
+        string dstId = ExtractNodeIdToken(ConnectTargetNodeIdInput);
+        ConnectNodes(SelectedNode.Id, dstId);
+    }
+
+    public void DisconnectSelectedNode()
+    {
+        if (SelectedGraphAsset is null || SelectedNode is null || string.IsNullOrWhiteSpace(ConnectTargetNodeIdInput))
+        {
+            StatusMessage = "Select a source node and pick a target node to disconnect.";
+            return;
+        }
+
+        string dstId = ExtractNodeIdToken(ConnectTargetNodeIdInput);
+        DisconnectNodes(SelectedNode.Id, dstId);
+    }
+
+    public void PrepareContextMenu(GraphNodeViewModel? targetNode, double worldX, double worldY)
+    {
+        _contextMenuTargetNode = targetNode;
+        _contextMenuWorldX = worldX;
+        _contextMenuWorldY = worldY;
+        NotifyContextMenuCommandsChanged();
+    }
+
+    public void AddNodeAt(double worldX, double worldY)
+    {
+        if (SelectedGraphAsset is null)
+        {
+            StatusMessage = "Select a graph asset first.";
+            return;
+        }
+
+        double commitX = Math.Round(worldX, 1);
+        double commitY = Math.Round(worldY, 1);
+        if (IsSpatialGraphLoaded && _spatialDisplayScale > 0)
+        {
+            double rawX = Math.Round(_spatialOriginX + (worldX / _spatialDisplayScale));
+            double rawY = Math.Round(_spatialOriginY + (worldY / _spatialDisplayScale));
+            commitX = rawX * TerrainServiceScaleX;
+            commitY = rawY * TerrainServiceScaleY;
+        }
+
+        try
+        {
+            AssetOperationResult<GraphDocumentResult> res = _assets.Graph.Edit(
+                SelectedGraphAsset.VirtualPath,
+                new GraphEditRequest(
+                    "add_node",
+                    NodeId: string.IsNullOrWhiteSpace(NewNodeIdInput) ? null : NewNodeIdInput.Trim(),
+                    NodeType: string.IsNullOrWhiteSpace(NewNodeTypeInput) ? "ConstantFloat" : NewNodeTypeInput.Trim(),
+                    Label: string.IsNullOrWhiteSpace(NewNodeIdInput) ? "room" : NewNodeIdInput.Trim(),
+                    X: commitX,
+                    Y: commitY,
+                    GroupIndex: 0));
+
+            if (res.Ok && res.Data is not null)
+            {
+                ApplyDocument(res.Data);
+                UpdateSelectedAssetSource("workspace");
+                RefreshRevisions();
+                _onTransactionChanged();
+                StatusMessage = $"Added node at ({worldX:0.#}, {worldY:0.#}) ({Nodes.Count:N0} total).";
+            }
+            else
+            {
+                StatusMessage = $"Add node failed: {res.ErrorMessage}";
+            }
+        }
+        catch (Exception ex)
+        {
+            StatusMessage = $"Add node error: {ex.Message}";
+        }
+    }
+
+    public void ConnectNodes(string sourceNodeId, string targetNodeId)
+    {
+        if (SelectedGraphAsset is null || string.IsNullOrWhiteSpace(sourceNodeId) || string.IsNullOrWhiteSpace(targetNodeId))
+        {
+            StatusMessage = "Select a source node and a target node to connect.";
             return;
         }
 
         try
         {
-            string srcId = SelectedNode.Id;
-            string dstId = ConnectTargetNodeIdInput.Trim();
+            string srcId = sourceNodeId.Trim();
+            string dstId = targetNodeId.Trim();
             AssetOperationResult<GraphDocumentResult> res = _assets.Graph.Edit(
                 SelectedGraphAsset.VirtualPath,
                 new GraphEditRequest("connect_edge", NodeId: srcId, TargetNodeId: dstId));
@@ -1986,6 +2250,7 @@ public sealed class GraphViewModel : ViewModelBase
             {
                 ApplyDocument(res.Data);
                 SelectNode(srcId);
+                ConnectTargetNodeIdInput = string.Empty;
                 UpdateSelectedAssetSource("workspace");
                 RefreshRevisions();
                 _onTransactionChanged();
@@ -2002,18 +2267,18 @@ public sealed class GraphViewModel : ViewModelBase
         }
     }
 
-    public void DisconnectSelectedNode()
+    public void DisconnectNodes(string sourceNodeId, string targetNodeId)
     {
-        if (SelectedGraphAsset is null || SelectedNode is null || string.IsNullOrWhiteSpace(ConnectTargetNodeIdInput))
+        if (SelectedGraphAsset is null || string.IsNullOrWhiteSpace(sourceNodeId) || string.IsNullOrWhiteSpace(targetNodeId))
         {
-            StatusMessage = "Select a source node and enter Target Node ID to disconnect.";
+            StatusMessage = "Select a source node and a target node to disconnect.";
             return;
         }
 
         try
         {
-            string srcId = SelectedNode.Id;
-            string dstId = ConnectTargetNodeIdInput.Trim();
+            string srcId = sourceNodeId.Trim();
+            string dstId = targetNodeId.Trim();
             AssetOperationResult<GraphDocumentResult> res = _assets.Graph.Edit(
                 SelectedGraphAsset.VirtualPath,
                 new GraphEditRequest("disconnect_edge", NodeId: srcId, TargetNodeId: dstId));
@@ -2036,6 +2301,190 @@ public sealed class GraphViewModel : ViewModelBase
         {
             StatusMessage = $"Disconnect error: {ex.Message}";
         }
+    }
+
+    public void RemoveNodeById(string nodeId)
+    {
+        if (SelectedGraphAsset is null || string.IsNullOrWhiteSpace(nodeId))
+        {
+            StatusMessage = "Select a node to remove.";
+            return;
+        }
+
+        try
+        {
+            string id = nodeId.Trim();
+            AssetOperationResult<GraphDocumentResult> res = _assets.Graph.Edit(
+                SelectedGraphAsset.VirtualPath,
+                new GraphEditRequest("remove_node", NodeId: id));
+
+            if (res.Ok && res.Data is not null)
+            {
+                ApplyDocument(res.Data);
+                UpdateSelectedAssetSource("workspace");
+                RefreshRevisions();
+                _onTransactionChanged();
+                StatusMessage = $"Removed node '{id}'.";
+            }
+            else
+            {
+                StatusMessage = $"Remove node failed: {res.ErrorMessage}";
+            }
+        }
+        catch (Exception ex)
+        {
+            StatusMessage = $"Remove node error: {ex.Message}";
+        }
+    }
+
+    public void ResetNodePosition(GraphNodeViewModel node)
+    {
+        if (SelectedGraphAsset is null || node is null)
+        {
+            return;
+        }
+
+        string id = node.Id;
+        double targetX = 0.0;
+        double targetY = 0.0;
+        try
+        {
+            AssetOperationResult<GraphDocumentResult> res = _assets.Graph.Edit(
+                SelectedGraphAsset.VirtualPath,
+                new GraphEditRequest("move_node", NodeId: id, X: targetX, Y: targetY));
+
+            if (res.Ok && res.Data is not null)
+            {
+                ApplyDocument(res.Data);
+                SelectNode(id);
+                UpdateSelectedAssetSource("workspace");
+                RefreshRevisions();
+                _onTransactionChanged();
+                StatusMessage = $"Reset position of node '{id}'.";
+            }
+            else
+            {
+                StatusMessage = $"Reset position failed: {res.ErrorMessage}";
+            }
+        }
+        catch (Exception ex)
+        {
+            StatusMessage = $"Reset position error: {ex.Message}";
+        }
+    }
+
+    private static string ExtractNodeIdToken(string input)
+    {
+        string trimmed = input.Trim();
+        int sep = trimmed.IndexOf(" — ", StringComparison.Ordinal);
+        return sep > 0 ? trimmed[..sep].Trim() : trimmed;
+    }
+
+    private bool AreNodesConnected(string aId, string bId)
+    {
+        for (int i = 0; i < Edges.Count; i++)
+        {
+            GraphEdgeViewModel e = Edges[i];
+            if ((string.Equals(e.SourceId, aId, StringComparison.OrdinalIgnoreCase) && string.Equals(e.TargetId, bId, StringComparison.OrdinalIgnoreCase))
+                || (string.Equals(e.SourceId, bId, StringComparison.OrdinalIgnoreCase) && string.Equals(e.TargetId, aId, StringComparison.OrdinalIgnoreCase)))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private void RefreshSelectedNodeConnections()
+    {
+        SelectedNodeConnections.Clear();
+        if (SelectedNode is not null)
+        {
+            string selId = SelectedNode.Id;
+            var neighborIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < Edges.Count; i++)
+            {
+                GraphEdgeViewModel e = Edges[i];
+                if (string.Equals(e.SourceId, selId, StringComparison.OrdinalIgnoreCase))
+                {
+                    neighborIds.Add(e.TargetId);
+                }
+                else if (string.Equals(e.TargetId, selId, StringComparison.OrdinalIgnoreCase))
+                {
+                    neighborIds.Add(e.SourceId);
+                }
+            }
+
+            foreach (string nid in neighborIds.OrderBy(static s => s, StringComparer.OrdinalIgnoreCase))
+            {
+                GraphNodeViewModel? neighbor = Nodes.FirstOrDefault(n => string.Equals(n.Id, nid, StringComparison.OrdinalIgnoreCase));
+                string label = neighbor?.Label ?? nid;
+                string capturedId = nid;
+                SelectedNodeConnections.Add(new ConnectedNodeItem(
+                    capturedId,
+                    label,
+                    SelectCommand: new RelayCommand(() =>
+                    {
+                        if (SelectNode(capturedId) && SelectedNode is not null)
+                        {
+                            CenterOnNode(SelectedNode);
+                        }
+                    }),
+                    DisconnectCommand: new RelayCommand(() => DisconnectNodes(selId, capturedId))));
+            }
+        }
+
+        OnPropertyChanged(nameof(HasSelectedNodeConnections));
+        OnPropertyChanged(nameof(HasNoSelectedNodeConnections));
+        OnPropertyChanged(nameof(ConnectionsSectionHeader));
+        RefreshConnectTargetSuggestions();
+    }
+
+    private void RefreshConnectTargetSuggestions()
+    {
+        FilteredConnectTargets.Clear();
+        if (SelectedNode is null)
+        {
+            return;
+        }
+
+        string selId = SelectedNode.Id;
+        string q = (ConnectSearchQuery ?? string.Empty).Trim();
+        int added = 0;
+        for (int i = 0; i < Nodes.Count && added < 60; i++)
+        {
+            GraphNodeViewModel n = Nodes[i];
+            if (string.Equals(n.Id, selId, StringComparison.OrdinalIgnoreCase) || AreNodesConnected(selId, n.Id))
+            {
+                continue;
+            }
+
+            if (q.Length > 0
+                && !n.Id.Contains(q, StringComparison.OrdinalIgnoreCase)
+                && !n.Label.Contains(q, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            string display = string.IsNullOrWhiteSpace(n.Label) || string.Equals(n.Label, n.Id, StringComparison.OrdinalIgnoreCase)
+                ? n.Id
+                : $"{n.Id} — {n.Label}";
+            FilteredConnectTargets.Add(display);
+            added++;
+        }
+    }
+
+    private void NotifyContextMenuCommandsChanged()
+    {
+        OnPropertyChanged(nameof(HasContextTargetNode));
+        OnPropertyChanged(nameof(CanConnectContextToSelected));
+        OnPropertyChanged(nameof(CanDisconnectContextFromSelected));
+        OnPropertyChanged(nameof(ConnectContextMenuHeader));
+        OnPropertyChanged(nameof(DisconnectContextMenuHeader));
+        _connectContextToSelectedCommand.RaiseCanExecuteChanged();
+        _disconnectContextFromSelectedCommand.RaiseCanExecuteChanged();
+        _resetContextNodePositionCommand.RaiseCanExecuteChanged();
+        _deleteContextNodeCommand.RaiseCanExecuteChanged();
     }
 
     public void ApplyNodeProperty()

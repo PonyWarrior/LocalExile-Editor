@@ -4,427 +4,807 @@
              x:Class="LocalExile.Editor.App.Views.GraphEditorView">
   <UserControl.Styles>
     <Style Selector="Button.ext-chip">
-      <Setter Property="Background" Value="#21262D" />
-      <Setter Property="Foreground" Value="#C9D1D9" />
-      <Setter Property="BorderBrush" Value="#30363D" />
+      <Setter Property="Background" Value="{DynamicResource SurfaceOverlay}" />
+      <Setter Property="Foreground" Value="{DynamicResource TextSecondary}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource BorderSubtle}" />
       <Setter Property="BorderThickness" Value="1" />
       <Setter Property="CornerRadius" Value="4" />
       <Setter Property="Padding" Value="7,3" />
       <Setter Property="FontSize" Value="11" />
     </Style>
+    <Style Selector="Button.ext-chip:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource SurfaceHover}" />
+      <Setter Property="Foreground" Value="{DynamicResource TextPrimary}" />
+    </Style>
     <Style Selector="Button.ext-chip.active">
-      <Setter Property="Background" Value="#243B55" />
-      <Setter Property="Foreground" Value="#F0F6FC" />
-      <Setter Property="BorderBrush" Value="#58A6FF" />
+      <Setter Property="Background" Value="{DynamicResource SurfaceActive}" />
+      <Setter Property="Foreground" Value="{DynamicResource TextPrimary}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource BorderAccent}" />
       <Setter Property="FontWeight" Value="SemiBold" />
     </Style>
   </UserControl.Styles>
 
-  <Grid ColumnDefinitions="280,8,*,8,340" RowDefinitions="Auto,8,*">
-    <!-- Top Graph Toolbar -->
-    <WrapPanel Grid.Row="0" Grid.ColumnSpan="5" Orientation="Horizontal">
-      <Button Content="Zoom +" Command="{Binding ZoomInCommand}" Margin="0,0,4,4" />
-      <Button Content="Zoom -" Command="{Binding ZoomOutCommand}" Margin="0,0,4,4" />
-      <Button Content="Fit View" Click="OnFitViewClicked" Margin="0,0,4,4" />
-      <Button Content="Reset" Command="{Binding ResetViewCommand}" Margin="0,0,4,4" />
-      <TextBlock Text="{Binding ZoomPercentText}" Foreground="#8AB4F8" VerticalAlignment="Center" Margin="2,0,10,4" MinWidth="38" />
+  <Grid RowDefinitions="Auto,8,*">
+    <!-- Crisp Single-Row Graph Toolbar (5 logical groups separated by dividers) -->
+    <Border Grid.Row="0"
+            Background="{DynamicResource SurfaceRaised}"
+            BorderBrush="{DynamicResource BorderSubtle}"
+            BorderThickness="1"
+            CornerRadius="4"
+            Padding="8,5">
+      <Grid ColumnDefinitions="Auto,*,Auto">
+        <!-- Left Groups: 1. Panel Toggles | 2. History | 3. View & Search -->
+        <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+          <!-- 1. Panel Toggles -->
+          <Button Classes="IconButton"
+                  Classes.active="{Binding IsAssetListExpanded}"
+                  Command="{Binding ToggleAssetListCommand}"
+                  ToolTip.Tip="{Binding AssetListToggleTooltip}"
+                  AutomationProperties.Name="Toggle graph file list">
+            <PathIcon Width="14" Height="14"
+                      Data="M3,4 H9 V20 H3 Z M11,4 H21 V20 H11 Z M5,6 V18 H7 V6 Z" />
+          </Button>
+          <Button Classes="IconButton"
+                  Classes.active="{Binding IsInspectorExpanded}"
+                  Command="{Binding ToggleInspectorCommand}"
+                  ToolTip.Tip="{Binding InspectorToggleTooltip}"
+                  AutomationProperties.Name="Toggle node inspector">
+            <PathIcon Width="14" Height="14"
+                      Data="M3,4 H13 V20 H3 Z M15,4 H21 V20 H15 Z M17,6 V18 H19 V6 Z" />
+          </Button>
 
-      <!-- Node Search -->
-      <TextBox x:Name="NodeSearchBox"
-               Width="175"
-               PlaceholderText="Search node ID / name..."
-               Text="{Binding NodeSearchQuery}"
-               KeyDown="OnNodeSearchKeyDown"
-               Margin="0,0,4,4" />
-      <Button Content="Find" Command="{Binding SearchNodesCommand}" Margin="0,0,4,4" />
-      <TextBlock Text="{Binding SearchStatusText}" Foreground="#38BDF8" VerticalAlignment="Center" Margin="0,0,10,4" FontSize="11" />
+          <Border Classes="ToolbarSeparator" />
 
-      <!-- Validate, Save, History & Reset to Default -->
-      <Button Content="Validate PSG" IsVisible="{Binding IsPsgLoaded}" Command="{Binding ValidateGraphCommand}" Margin="0,0,4,4" />
-      <Button Content="Save to Workspace" Command="{Binding SaveToWorkspaceCommand}" Margin="0,0,4,4" />
-      <Button Content="Save &amp; Hot Reload" Command="{Binding SaveAndHotReloadCommand}" ToolTip.Tip="Save graph to workspace overlay and push LECE hot-reload (Ctrl+Shift+S)" Margin="0,0,6,4" />
-      <ComboBox Width="250"
-                ItemsSource="{Binding Revisions}"
-                SelectedItem="{Binding SelectedRevision}"
-                PlaceholderText="History (no saved revisions)"
-                ToolTip.Tip="Persistent revision history across Editor restarts"
-                Margin="0,0,4,4">
-        <ComboBox.ItemTemplate>
-          <DataTemplate>
-            <TextBlock Text="{Binding DisplayText}" FontSize="11" TextTrimming="CharacterEllipsis" />
-          </DataTemplate>
-        </ComboBox.ItemTemplate>
-      </ComboBox>
-      <Button Content="Restore"
-              Command="{Binding RestoreRevisionCommand}"
-              IsEnabled="{Binding CanRestoreRevision}"
-              ToolTip.Tip="Restore selected revision into workspace (saves 'Before restore' snapshot first)"
-              Margin="0,0,4,4" />
-      <Button Content="Reset to Default"
-              Command="{Binding ResetToDefaultCommand}"
-              IsEnabled="{Binding CanResetToDefault}"
-              ToolTip.Tip="Revert graph back to stock Bundles2 default (saves 'Before reset to stock' snapshot first)"
-              Margin="0,0,10,4" />
+          <!-- 2. History (Undo / Redo) -->
+          <Button Classes="IconButton"
+                  Command="{Binding UndoCommand}"
+                  ToolTip.Tip="Undo (Ctrl+Z)"
+                  AutomationProperties.Name="Undo">
+            <PathIcon Width="13" Height="13"
+                      Data="M12.5,8 C9.85,8 7.45,8.99 5.6,10.6 L2,7 V16 H11 L7.38,12.38 C8.77,11.22 10.54,10.5 12.5,10.5 C16.04,10.5 19.05,12.81 20.1,16 L22.47,15.22 C21.08,11.03 17.15,8 12.5,8 Z" />
+          </Button>
+          <Button Classes="IconButton"
+                  Command="{Binding RedoCommand}"
+                  ToolTip.Tip="Redo (Ctrl+Y)"
+                  AutomationProperties.Name="Redo">
+            <PathIcon Width="13" Height="13"
+                      Data="M18.4,10.6 C16.55,8.99 14.15,8 11.5,8 C6.85,8 2.92,11.03 1.54,15.22 L3.9,16 C4.95,12.81 7.95,10.5 11.5,10.5 C13.45,10.5 15.23,11.22 16.62,12.38 L13,16 H22 V7 L18.4,10.6 Z" />
+          </Button>
 
-      <!-- Node / Edge Edit Controls -->
-      <TextBox Width="90" PlaceholderText="Node ID/Tag" Text="{Binding NewNodeIdInput}" Margin="0,0,4,4" />
-      <TextBox Width="110" PlaceholderText="Fx Node Type" IsVisible="{Binding IsFxGraphLoaded}" Text="{Binding NewNodeTypeInput}" Margin="0,0,4,4" />
-      <Button Content="Add Node" Command="{Binding AddNodeCommand}" Margin="0,0,4,4" />
-      <Button Content="Remove Node" Command="{Binding RemoveSelectedNodeCommand}" Margin="0,0,4,4" />
-      <TextBox Width="96" PlaceholderText="Target Node ID" Text="{Binding ConnectTargetNodeIdInput}" Margin="0,0,4,4" />
-      <Button Content="Connect" Command="{Binding ConnectSelectedNodeCommand}" Margin="0,0,4,4" />
-      <Button Content="Disconnect" Command="{Binding DisconnectSelectedNodeCommand}" Margin="0,0,0,4" />
-    </WrapPanel>
+          <Border Classes="ToolbarSeparator" />
 
-    <!-- Left Graph Asset List (.psg, .mat, .fxgraph, .dgr, .tgr) with Search & Extension Chips -->
-    <Border Grid.Row="2" Grid.Column="0" Background="#1B1F26" BorderBrush="#2D333D" BorderThickness="1" CornerRadius="4" Padding="6">
-      <Grid RowDefinitions="Auto,6,Auto,6,*">
-        <TextBox Grid.Row="0"
-                 PlaceholderText="Filter graph files..."
-                 Text="{Binding AssetSearchQuery}"
-                 FontSize="12" />
+          <!-- 3. View (Zoom - / Fit / Zoom +) -->
+          <Button Classes="IconButton"
+                  Command="{Binding ZoomOutCommand}"
+                  ToolTip.Tip="Zoom out (Ctrl+-)"
+                  AutomationProperties.Name="Zoom out">
+            <PathIcon Width="12" Height="12" Data="M4,11 H20 V13 H4 Z" />
+          </Button>
+          <Button Classes="SubtleButton"
+                  Content="Fit"
+                  Click="OnFitViewClicked"
+                  Padding="8,4"
+                  FontSize="12"
+                  ToolTip.Tip="Fit graph to viewport (Ctrl+0)" />
+          <Button Classes="IconButton"
+                  Command="{Binding ZoomInCommand}"
+                  ToolTip.Tip="Zoom in (Ctrl++)"
+                  AutomationProperties.Name="Zoom in">
+            <PathIcon Width="12" Height="12" Data="M11,4 H13 V11 H20 V13 H13 V20 H11 V13 H4 V11 H11 Z" />
+          </Button>
+          <TextBlock Classes="MonoTabular"
+                     Text="{Binding ZoomPercentText}"
+                     Foreground="{DynamicResource AccentFg}"
+                     FontSize="12"
+                     VerticalAlignment="Center"
+                     MinWidth="40"
+                     Margin="2,0,4,0" />
+        </StackPanel>
 
-        <WrapPanel Grid.Row="2" Orientation="Horizontal">
-          <Button Content="All" Classes="ext-chip" Classes.active="{Binding IsFilterAll}" Command="{Binding SelectExtensionFilterCommand}" CommandParameter="All" Margin="0,0,4,4" />
-          <Button Content=".psg" Classes="ext-chip" Classes.active="{Binding IsFilterPsg}" Command="{Binding SelectExtensionFilterCommand}" CommandParameter=".psg" Margin="0,0,4,4" />
-          <Button Content=".mat" Classes="ext-chip" Classes.active="{Binding IsFilterMat}" Command="{Binding SelectExtensionFilterCommand}" CommandParameter=".mat" Margin="0,0,4,4" />
-          <Button Content=".fxgraph" Classes="ext-chip" Classes.active="{Binding IsFilterFxgraph}" Command="{Binding SelectExtensionFilterCommand}" CommandParameter=".fxgraph" Margin="0,0,4,4" />
-          <Button Content=".dgr" Classes="ext-chip" Classes.active="{Binding IsFilterDgr}" Command="{Binding SelectExtensionFilterCommand}" CommandParameter=".dgr" Margin="0,0,4,4" />
-          <Button Content=".tgr" Classes="ext-chip" Classes.active="{Binding IsFilterTgr}" Command="{Binding SelectExtensionFilterCommand}" CommandParameter=".tgr" Margin="0,0,0,4" />
-        </WrapPanel>
+        <!-- Center: Search Filter -->
+        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center" Margin="8,0">
+          <TextBox x:Name="NodeSearchBox"
+                   Width="190"
+                   PlaceholderText="Search node ID / name… (Ctrl+F)"
+                   Text="{Binding NodeSearchQuery}"
+                   KeyDown="OnNodeSearchKeyDown"
+                   FontSize="12" />
+          <Button Classes="SubtleButton"
+                  Content="Find"
+                  Command="{Binding SearchNodesCommand}"
+                  Padding="8,4"
+                  FontSize="12" />
+          <TextBlock Classes="MonoTabular"
+                     Text="{Binding SearchStatusText}"
+                     Foreground="{DynamicResource AccentFg}"
+                     VerticalAlignment="Center"
+                     FontSize="11"
+                     Margin="4,0,0,0" />
+        </StackPanel>
 
-        <ListBox Grid.Row="4"
-                 ItemsSource="{Binding GraphAssets}"
-                 SelectedItem="{Binding SelectedGraphAsset}"
-                 Background="#0D1117"
-                 CornerRadius="3"
-                 ScrollViewer.HorizontalScrollBarVisibility="Auto">
-          <ListBox.ItemTemplate>
-            <DataTemplate>
-              <StackPanel Orientation="Horizontal" Spacing="6" ToolTip.Tip="{Binding VirtualPath}">
-                <TextBlock Text="{Binding VirtualPath}"
-                           Foreground="#E6EDF3"
-                           FontSize="12"
-                           TextTrimming="CharacterEllipsis" />
-                <TextBlock Text="{Binding Source, StringFormat='[{0}]'}"
-                           Foreground="#8B949E"
-                           FontSize="10"
-                           VerticalAlignment="Center" />
-              </StackPanel>
-            </DataTemplate>
-          </ListBox.ItemTemplate>
-        </ListBox>
+        <!-- Right Groups: 4. Revisions & Reset | 5. Primary Save -->
+        <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+          <!-- 4. Revisions Flyout + Validate + Reset -->
+          <Button Classes="SubtleButton"
+                  Content="History ▾"
+                  FontSize="12"
+                  ToolTip.Tip="Persistent revision history &amp; validation"
+                  AutomationProperties.Name="Graph revision history">
+            <Button.Flyout>
+              <Flyout Placement="BottomEdgeAlignedRight">
+                <StackPanel Width="290" Spacing="8" Margin="4">
+                  <TextBlock Text="Saved Revisions"
+                             FontWeight="SemiBold"
+                             FontSize="12"
+                             Foreground="{DynamicResource TextPrimary}" />
+                  <ComboBox ItemsSource="{Binding Revisions}"
+                            SelectedItem="{Binding SelectedRevision}"
+                            PlaceholderText="No saved revisions yet…"
+                            HorizontalAlignment="Stretch">
+                    <ComboBox.ItemTemplate>
+                      <DataTemplate>
+                        <TextBlock Text="{Binding DisplayText}" FontSize="11" TextTrimming="CharacterEllipsis" />
+                      </DataTemplate>
+                    </ComboBox.ItemTemplate>
+                  </ComboBox>
+                  <Button Classes="PrimaryButton"
+                          Content="Restore Selected Revision"
+                          Command="{Binding RestoreRevisionCommand}"
+                          IsEnabled="{Binding CanRestoreRevision}"
+                          HorizontalAlignment="Stretch"
+                          ToolTip.Tip="Restore selected revision into workspace (saves safety snapshot first)" />
+                  <Border Classes="SectionDivider" />
+                  <Button Classes="SubtleButton"
+                          Content="Validate PSG"
+                          IsVisible="{Binding IsPsgLoaded}"
+                          Command="{Binding ValidateGraphCommand}"
+                          HorizontalAlignment="Stretch" />
+                  <Button Classes="SubtleButton"
+                          Content="Save to Workspace Only"
+                          Command="{Binding SaveToWorkspaceCommand}"
+                          HorizontalAlignment="Stretch" />
+                  <Button Classes="SubtleButton"
+                          Content="Reset Camera (100%)"
+                          Command="{Binding ResetViewCommand}"
+                          HorizontalAlignment="Stretch" />
+                </StackPanel>
+              </Flyout>
+            </Button.Flyout>
+          </Button>
+
+          <Button Classes="DangerButton"
+                  Content="Reset to Default"
+                  Command="{Binding ResetToDefaultCommand}"
+                  IsEnabled="{Binding CanResetToDefault}"
+                  FontSize="12"
+                  ToolTip.Tip="Reset .psg layout, PassiveSkills.datc64, and server DB to stock" />
+
+          <Border Classes="ToolbarSeparator" />
+
+          <!-- 5. Single Primary Save CTA -->
+          <Button Classes="PrimaryButton"
+                  Content="{Binding PrimarySaveLabel}"
+                  Command="{Binding PrimarySaveCommand}"
+                  FontSize="12"
+                  ToolTip.Tip="Save graph edits (Ctrl+S) / Save &amp; Hot Reload (Ctrl+Shift+S)" />
+        </StackPanel>
       </Grid>
     </Border>
 
-    <!-- Center High-Performance DrawingContext Canvas -->
-    <Border Grid.Row="2" Grid.Column="2" Background="#0D1117" BorderBrush="#2D333D" BorderThickness="1" CornerRadius="4" ClipToBounds="True"
-            x:Name="CanvasViewport"
-            SizeChanged="OnViewportSizeChanged">
-      <Panel ClipToBounds="True">
-        <controls:GraphCanvasControl x:Name="GraphCanvas" />
+    <!-- Resizable + Collapsible 3-Pane Workspace: Graph List | Canvas | Node Inspector -->
+    <Grid Grid.Row="2" x:Name="GraphSplitGrid">
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="240" MinWidth="170" MaxWidth="380" />
+        <ColumnDefinition Width="6" />
+        <ColumnDefinition Width="*" MinWidth="320" />
+        <ColumnDefinition Width="6" />
+        <ColumnDefinition Width="310" MinWidth="240" MaxWidth="460" />
+      </Grid.ColumnDefinitions>
 
-        <!-- Empty/Info Overlay -->
-        <TextBlock Text="{Binding StatusMessage}"
-                   IsVisible="{Binding HasNoNodes}"
-                   Foreground="#8B949E"
-                   FontSize="12"
-                   TextWrapping="Wrap"
-                   HorizontalAlignment="Center"
-                   VerticalAlignment="Center"
-                   TextAlignment="Center"
-                   Margin="24"
-                   IsHitTestVisible="False" />
+      <!-- Left Graph Asset List (.psg, .mat, .fxgraph, .dgr, .tgr) -->
+      <Border Grid.Column="0"
+              IsVisible="{Binding IsAssetListExpanded}"
+              Background="{DynamicResource SurfaceRaised}"
+              BorderBrush="{DynamicResource BorderSubtle}"
+              BorderThickness="1"
+              CornerRadius="4"
+              Padding="8">
+        <Grid RowDefinitions="Auto,6,Auto,6,*">
+          <TextBox Grid.Row="0"
+                   PlaceholderText="Filter graph files…"
+                   Text="{Binding AssetSearchQuery}"
+                   FontSize="12" />
 
-        <!-- Top-Left Canvas Stats Badge -->
-        <Border HorizontalAlignment="Left" VerticalAlignment="Top" Margin="8" Padding="8,4" CornerRadius="4" Background="#CC161B22" BorderBrush="#2D333D" BorderThickness="1" IsHitTestVisible="False">
-          <TextBlock Text="{Binding GraphStatsText}" FontSize="11" Foreground="#8AB4F8" />
-        </Border>
+          <WrapPanel Grid.Row="2" Orientation="Horizontal">
+            <Button Content="All" Classes="ext-chip" Classes.active="{Binding IsFilterAll}" Command="{Binding SelectExtensionFilterCommand}" CommandParameter="All" Margin="0,0,4,4" />
+            <Button Content=".psg" Classes="ext-chip" Classes.active="{Binding IsFilterPsg}" Command="{Binding SelectExtensionFilterCommand}" CommandParameter=".psg" Margin="0,0,4,4" />
+            <Button Content=".mat" Classes="ext-chip" Classes.active="{Binding IsFilterMat}" Command="{Binding SelectExtensionFilterCommand}" CommandParameter=".mat" Margin="0,0,4,4" />
+            <Button Content=".fxgraph" Classes="ext-chip" Classes.active="{Binding IsFilterFxgraph}" Command="{Binding SelectExtensionFilterCommand}" CommandParameter=".fxgraph" Margin="0,0,4,4" />
+            <Button Content=".dgr" Classes="ext-chip" Classes.active="{Binding IsFilterDgr}" Command="{Binding SelectExtensionFilterCommand}" CommandParameter=".dgr" Margin="0,0,4,4" />
+            <Button Content=".tgr" Classes="ext-chip" Classes.active="{Binding IsFilterTgr}" Command="{Binding SelectExtensionFilterCommand}" CommandParameter=".tgr" Margin="0,0,0,4" />
+          </WrapPanel>
 
-        <!-- Bottom-Left PSG Node Kind Legend -->
-        <Border HorizontalAlignment="Left" VerticalAlignment="Bottom" Margin="8" Padding="8,4" CornerRadius="4" Background="#CC161B22" BorderBrush="#2D333D" BorderThickness="1"
-                IsVisible="{Binding IsPsgLoaded}" IsHitTestVisible="False">
-          <StackPanel Orientation="Horizontal" Spacing="10">
-            <StackPanel Orientation="Horizontal" Spacing="4">
-              <Ellipse Width="9" Height="9" Fill="#D4A017" Stroke="#FFE680" StrokeThickness="1" VerticalAlignment="Center" />
-              <TextBlock Text="Keystone" FontSize="10" Foreground="#E6EDF3" />
-            </StackPanel>
-            <StackPanel Orientation="Horizontal" Spacing="4">
-              <Ellipse Width="9" Height="9" Fill="#D97706" Stroke="#FDE68A" StrokeThickness="1" VerticalAlignment="Center" />
-              <TextBlock Text="Notable" FontSize="10" Foreground="#E6EDF3" />
-            </StackPanel>
-            <StackPanel Orientation="Horizontal" Spacing="4">
-              <Ellipse Width="9" Height="9" Fill="#0891B2" Stroke="#67E8F9" StrokeThickness="1" VerticalAlignment="Center" />
-              <TextBlock Text="Jewel" FontSize="10" Foreground="#E6EDF3" />
-            </StackPanel>
-            <StackPanel Orientation="Horizontal" Spacing="4">
-              <Ellipse Width="9" Height="9" Fill="#7C3AED" Stroke="#C4B5FD" StrokeThickness="1" VerticalAlignment="Center" />
-              <TextBlock Text="Mastery" FontSize="10" Foreground="#E6EDF3" />
-            </StackPanel>
-            <StackPanel Orientation="Horizontal" Spacing="4">
-              <Ellipse Width="9" Height="9" Fill="#16A34A" Stroke="#86EFAC" StrokeThickness="1" VerticalAlignment="Center" />
-              <TextBlock Text="Root" FontSize="10" Foreground="#E6EDF3" />
-            </StackPanel>
-            <StackPanel Orientation="Horizontal" Spacing="4">
-              <Ellipse Width="8" Height="8" Fill="#475569" Stroke="#94A3B8" StrokeThickness="1" VerticalAlignment="Center" />
-              <TextBlock Text="Small" FontSize="10" Foreground="#C9D1D9" />
-            </StackPanel>
-          </StackPanel>
-        </Border>
-      </Panel>
-    </Border>
-
-    <!-- Right Property Inspector -->
-    <Border Grid.Row="2" Grid.Column="4" Background="#1B1F26" BorderBrush="#2D333D" BorderThickness="1" CornerRadius="4" Padding="8">
-      <Grid RowDefinitions="Auto,*">
-        <StackPanel Grid.Row="0" Spacing="4" Margin="0,0,0,8">
-          <TextBlock Text="Node Property Inspector" FontWeight="SemiBold" Foreground="#8AB4F8" />
-          <TextBlock Text="{Binding SelectedNodeSummary}" FontSize="11" Foreground="#C9D1D9" TextWrapping="Wrap" />
-        </StackPanel>
-
-        <!-- PSG Inspector: Inline Passive Effect Editor + Collapsible Layout (PSG Position) -->
-        <ScrollViewer Grid.Row="1"
-                      IsVisible="{Binding IsPsgLoaded}"
-                      VerticalScrollBarVisibility="Auto">
-          <StackPanel Spacing="8">
-            <!-- Inline Passive Effect Card -->
-            <Border IsVisible="{Binding ShowPassiveEffectSection}"
-                    Background="#13171E"
-                    BorderBrush="#2D333D"
-                    BorderThickness="1"
-                    CornerRadius="4"
-                    Padding="8">
-              <StackPanel Spacing="6">
-                <Grid ColumnDefinitions="*,Auto">
-                  <TextBlock Grid.Column="0" Text="Passive Effect" FontWeight="SemiBold" Foreground="#F0F6FC" VerticalAlignment="Center" />
-                  <Border Grid.Column="1"
-                          IsVisible="{Binding HasPassiveEffect}"
-                          Background="#243B55"
-                          BorderBrush="#58A6FF"
-                          BorderThickness="1"
-                          CornerRadius="10"
-                          Padding="7,1">
-                    <TextBlock Text="{Binding PassiveEffectRole}" FontSize="10" FontWeight="SemiBold" Foreground="#F0F6FC" />
-                  </Border>
-                </Grid>
-
-                <!-- Matched PassiveSkills.datc64 Editor -->
-                <StackPanel IsVisible="{Binding HasPassiveEffect}" Spacing="6">
-                  <TextBlock Text="{Binding PassiveEffectIdCaption}" FontSize="10" Foreground="#8B949E" TextTrimming="CharacterEllipsis" />
-
-                  <StackPanel Spacing="2">
-                    <TextBlock Text="Name" FontSize="11" Foreground="#C9D1D9" />
-                    <TextBox Text="{Binding EditablePassiveName}"
-                             PlaceholderText="Passive display name..."
-                             FontSize="12" />
-                  </StackPanel>
-
-                  <TextBlock Text="{Binding PassiveStatSlotsCaption}" FontSize="11" FontWeight="SemiBold" Foreground="#C9D1D9" Margin="0,2,0,0" />
-
-                  <ItemsControl ItemsSource="{Binding PassiveStatEntries}">
-                    <ItemsControl.ItemTemplate>
-                      <DataTemplate>
-                        <Border Background="#0D1117" BorderBrush="#21262D" BorderThickness="1" CornerRadius="3" Padding="5,4" Margin="0,0,0,4">
-                          <Grid ColumnDefinitions="*,6,62,4,Auto">
-                            <TextBlock Grid.Column="0"
-                                       Text="{Binding DisplayLabel}"
-                                       ToolTip.Tip="{Binding DisplayLabel}"
-                                       Foreground="#D2A8FF"
-                                       FontSize="11"
-                                       VerticalAlignment="Center"
-                                       TextTrimming="CharacterEllipsis" />
-                            <TextBox Grid.Column="2"
-                                     Text="{Binding ValueText}"
-                                     FontSize="11"
-                                     Padding="4,2"
-                                     HorizontalContentAlignment="Right"
-                                     ToolTip.Tip="Stat integer value (Stat1Value..Stat5Value)" />
-                            <Button Grid.Column="4"
-                                    Content="×"
-                                    Command="{Binding RemoveCommand}"
-                                    ToolTip.Tip="Remove stat"
-                                    Padding="6,1"
-                                    FontSize="12"
-                                    Foreground="#F85149" />
-                          </Grid>
-                        </Border>
-                      </DataTemplate>
-                    </ItemsControl.ItemTemplate>
-                  </ItemsControl>
-
-                  <TextBlock Text="No stats assigned to this passive."
-                             IsVisible="{Binding HasNoPassiveStats}"
-                             FontSize="11"
-                             Foreground="#6E7681"
-                             FontStyle="Italic" />
-
-                  <!-- + Add Stat Row -->
-                  <Border Background="#0D1117" BorderBrush="#21262D" BorderThickness="1" CornerRadius="3" Padding="6">
-                    <StackPanel Spacing="4">
-                      <TextBlock Text="+ Add Stat" FontSize="11" FontWeight="SemiBold" Foreground="#8AB4F8" />
-                      <TextBox Text="{Binding StatSearchQuery}"
-                               PlaceholderText="Filter Stats.datc64 (e.g. spell_damage)..."
-                               FontSize="11"
-                               IsEnabled="{Binding CanAddMorePassiveStats}" />
-                      <Grid ColumnDefinitions="*,4,58,4,Auto">
-                        <ComboBox Grid.Column="0"
-                                  ItemsSource="{Binding FilteredStatIds}"
-                                  Text="{Binding NewStatIdInput}"
-                                  IsEditable="True"
-                                  IsEnabled="{Binding CanAddMorePassiveStats}"
-                                  PlaceholderText="Stat ID..."
-                                  FontSize="11"
-                                  HorizontalAlignment="Stretch" />
-                        <TextBox Grid.Column="2"
-                                 Text="{Binding NewStatValueInput}"
-                                 IsEnabled="{Binding CanAddMorePassiveStats}"
-                                 PlaceholderText="Val"
-                                 FontSize="11"
-                                 HorizontalContentAlignment="Right" />
-                        <Button Grid.Column="4"
-                                Content="Add"
-                                Command="{Binding AddPassiveStatCommand}"
-                                IsEnabled="{Binding CanAddMorePassiveStats}"
-                                Padding="8,3"
-                                FontSize="11" />
-                      </Grid>
-                      <TextBlock Text="Max 5 stats reached — remove a stat to add another."
-                                 IsVisible="{Binding IsPassiveStatSlotsFull}"
-                                 FontSize="10"
-                                 Foreground="#D29922"
-                                 TextWrapping="Wrap" />
-                    </StackPanel>
-                  </Border>
-
-                  <Button Content="Save Effect"
-                          Command="{Binding SavePassiveEffectCommand}"
-                          Background="#1F4B2E"
-                          BorderBrush="#2EA043"
-                          Foreground="#F0F6FC"
-                          FontWeight="SemiBold"
-                          HorizontalAlignment="Stretch" />
-
-                  <Button Content="Reset PassiveSkills.datc64"
-                          Command="{Binding ResetPassiveSkillsToDefaultCommand}"
-                          IsVisible="{Binding CanResetPassiveSkillsToDefault}"
-                          ToolTip.Tip="Revert PassiveSkills.datc64 back to stock Bundles2 default (records a safety snapshot first)"
-                          HorizontalAlignment="Stretch" />
-
-                  <Button Content="Restart Server"
-                          Command="{Binding RestartServerCommand}"
-                          IsVisible="{Binding CanRestartServer}"
-                          ToolTip.Tip="Safely restart the isolated LocalExile Gateway server to apply synced passive stats"
-                          HorizontalAlignment="Stretch" />
-
-                  <TextBlock Text="{Binding PassiveEffectStatusMessage}"
-                             IsVisible="{Binding HasPassiveEffectStatusMessage}"
-                             FontSize="11"
-                             Foreground="#8AB4F8"
-                             TextWrapping="Wrap" />
-                </StackPanel>
-
-                <!-- Unmatched / Missing PassiveSkills.datc64 Fallback -->
-                <TextBlock Text="{Binding PassiveEffectUnavailableReason}"
-                           IsVisible="{Binding ShowPassiveEffectUnavailable}"
-                           FontSize="11"
-                           Foreground="#8B949E"
-                           TextWrapping="Wrap" />
-
-                <Button Content="Open in PassiveSkills.datc64"
-                        IsVisible="{Binding CanJumpToPassiveSkills}"
-                        Command="{Binding JumpToPassiveSkillsCommand}"
-                        HorizontalAlignment="Stretch" />
-              </StackPanel>
-            </Border>
-
-            <!-- Collapsible PSG Geometry / Position Section -->
-            <Expander Header="Layout (PSG Position)"
-                      IsExpanded="False"
-                      HorizontalAlignment="Stretch"
-                      Background="#13171E"
-                      BorderBrush="#2D333D"
-                      BorderThickness="1"
-                      CornerRadius="4"
-                      Padding="6">
-              <StackPanel Spacing="6">
-                <TextBlock Text="Raw .psg tree layout coordinates (ring/orbit position in group)."
-                           FontSize="10"
-                           Foreground="#8B949E"
-                           TextWrapping="Wrap" />
-                <ListBox ItemsSource="{Binding SelectedNode.Properties}"
-                         SelectedItem="{Binding SelectedPropertyItem}"
-                         Background="#0D1117"
-                         MaxHeight="210">
-                  <ListBox.ItemTemplate>
-                    <DataTemplate>
-                      <StackPanel Spacing="1" ToolTip.Tip="{Binding EffectiveTooltip}">
-                        <StackPanel Orientation="Horizontal" Spacing="6">
-                          <TextBlock Text="{Binding Key}" FontWeight="SemiBold" Foreground="#D2A8FF" FontSize="12" />
-                          <TextBlock Text=":" Foreground="#8B949E" FontSize="12" />
-                          <TextBlock Text="{Binding Value}" Foreground="#E6EDF3" FontSize="12" />
-                          <TextBlock Text="(read-only)" IsVisible="{Binding IsReadOnly}" Foreground="#6E7681" FontSize="10" VerticalAlignment="Center" />
-                        </StackPanel>
-                        <TextBlock Text="{Binding ShortDescription}"
-                                   IsVisible="{Binding HasShortDescription}"
-                                   Foreground="#6E7681"
-                                   FontSize="10"
-                                   TextTrimming="CharacterEllipsis" />
-                      </StackPanel>
-                    </DataTemplate>
-                  </ListBox.ItemTemplate>
-                </ListBox>
-
-                <ComboBox ItemsSource="{Binding AvailablePropertyKeys}"
-                          Text="{Binding EditPropertyKey}"
-                          IsEditable="True"
-                          PlaceholderText="Layout property key"
-                          HorizontalAlignment="Stretch" />
-                <ComboBox ItemsSource="{Binding AvailablePropertyValues}"
-                          Text="{Binding EditPropertyValue}"
-                          IsEditable="True"
-                          PlaceholderText="Layout property value"
-                          HorizontalAlignment="Stretch" />
-                <Button Content="Apply Property" Command="{Binding ApplyNodePropertyCommand}" HorizontalAlignment="Stretch" />
-              </StackPanel>
-            </Expander>
-
-            <TextBlock Text="{Binding StatusMessage}" FontSize="11" Foreground="#8B949E" TextWrapping="Wrap" Margin="0,2,0,0" />
-          </StackPanel>
-        </ScrollViewer>
-
-        <!-- Non-PSG Inspector (.dgr, .tgr, .fxgraph, .mat) — Unchanged Behavior -->
-        <DockPanel Grid.Row="1" IsVisible="{Binding IsNonPsgLoaded}">
-          <StackPanel DockPanel.Dock="Bottom" Spacing="4" Margin="0,8,0,0">
-            <ComboBox ItemsSource="{Binding AvailablePropertyKeys}"
-                      Text="{Binding EditPropertyKey}"
-                      IsEditable="True"
-                      PlaceholderText="Property key"
-                      HorizontalAlignment="Stretch" />
-            <ComboBox ItemsSource="{Binding AvailablePropertyValues}"
-                      Text="{Binding EditPropertyValue}"
-                      IsEditable="True"
-                      PlaceholderText="Property value"
-                      HorizontalAlignment="Stretch" />
-            <Button Content="Apply Property" Command="{Binding ApplyNodePropertyCommand}" HorizontalAlignment="Stretch" />
-            <TextBlock Text="{Binding StatusMessage}" FontSize="11" Foreground="#8B949E" TextWrapping="Wrap" Margin="0,4,0,0" />
-          </StackPanel>
-
-          <ListBox ItemsSource="{Binding SelectedNode.Properties}"
-                   SelectedItem="{Binding SelectedPropertyItem}"
-                   Background="#0D1117">
+          <ListBox Grid.Row="4"
+                   ItemsSource="{Binding GraphAssets}"
+                   SelectedItem="{Binding SelectedGraphAsset}"
+                   Background="{DynamicResource SurfaceCanvas}"
+                   CornerRadius="3"
+                   ScrollViewer.HorizontalScrollBarVisibility="Auto">
             <ListBox.ItemTemplate>
               <DataTemplate>
-                <StackPanel Orientation="Horizontal" Spacing="6" ToolTip.Tip="{Binding EffectiveTooltip}">
-                  <TextBlock Text="{Binding Key}" FontWeight="SemiBold" Foreground="#D2A8FF" FontSize="12" />
-                  <TextBlock Text=":" Foreground="#8B949E" FontSize="12" />
-                  <TextBlock Text="{Binding Value}" Foreground="#E6EDF3" FontSize="12" />
-                  <TextBlock Text="(read-only)" IsVisible="{Binding IsReadOnly}" Foreground="#6E7681" FontSize="10" VerticalAlignment="Center" />
+                <StackPanel Orientation="Horizontal" Spacing="6" ToolTip.Tip="{Binding VirtualPath}">
+                  <TextBlock Text="{Binding VirtualPath}"
+                             Foreground="{DynamicResource TextPrimary}"
+                             FontSize="12"
+                             TextTrimming="CharacterEllipsis" />
+                  <TextBlock Text="{Binding Source, StringFormat='[{0}]'}"
+                             Foreground="{DynamicResource TextMuted}"
+                             FontSize="10"
+                             VerticalAlignment="Center" />
                 </StackPanel>
               </DataTemplate>
             </ListBox.ItemTemplate>
           </ListBox>
-        </DockPanel>
-      </Grid>
-    </Border>
+        </Grid>
+      </Border>
+
+      <GridSplitter Grid.Column="1"
+                    Classes="PaneSplitter"
+                    IsVisible="{Binding IsAssetListExpanded}"
+                    AutomationProperties.Name="Resize graph file list" />
+
+      <!-- Center High-Performance DrawingContext Canvas with Right-Click Context Menu -->
+      <Border Grid.Column="2"
+              Background="{DynamicResource SurfaceCanvas}"
+              BorderBrush="{DynamicResource BorderSubtle}"
+              BorderThickness="1"
+              CornerRadius="4"
+              ClipToBounds="True"
+              x:Name="CanvasViewport"
+              SizeChanged="OnViewportSizeChanged">
+        <Panel ClipToBounds="True">
+          <controls:GraphCanvasControl x:Name="GraphCanvas">
+            <controls:GraphCanvasControl.ContextMenu>
+              <ContextMenu>
+                <MenuItem Header="Add Node Here"
+                          Command="{Binding AddNodeAtContextCommand}" />
+                <MenuItem Header="{Binding ConnectContextMenuHeader}"
+                          Command="{Binding ConnectContextToSelectedCommand}"
+                          IsVisible="{Binding CanConnectContextToSelected}" />
+                <MenuItem Header="{Binding DisconnectContextMenuHeader}"
+                          Command="{Binding DisconnectContextFromSelectedCommand}"
+                          IsVisible="{Binding CanDisconnectContextFromSelected}" />
+                <Separator />
+                <MenuItem Header="Reset Node Position"
+                          Command="{Binding ResetContextNodePositionCommand}"
+                          IsEnabled="{Binding HasContextTargetNode}" />
+                <MenuItem Header="Delete Node"
+                          Classes="DangerMenuItem"
+                          Command="{Binding DeleteContextNodeCommand}"
+                          IsEnabled="{Binding HasContextTargetNode}" />
+              </ContextMenu>
+            </controls:GraphCanvasControl.ContextMenu>
+          </controls:GraphCanvasControl>
+
+          <!-- Empty/Info Overlay -->
+          <TextBlock Text="{Binding StatusMessage}"
+                     IsVisible="{Binding HasNoNodes}"
+                     Foreground="{DynamicResource TextMuted}"
+                     FontSize="12"
+                     TextWrapping="Wrap"
+                     HorizontalAlignment="Center"
+                     VerticalAlignment="Center"
+                     TextAlignment="Center"
+                     Margin="24"
+                     IsHitTestVisible="False" />
+
+          <!-- Top-Left Canvas Stats Badge -->
+          <Border HorizontalAlignment="Left"
+                  VerticalAlignment="Top"
+                  Margin="8"
+                  Padding="8,4"
+                  CornerRadius="4"
+                  Background="{DynamicResource SurfaceHud}"
+                  BorderBrush="{DynamicResource BorderSubtle}"
+                  BorderThickness="1"
+                  IsHitTestVisible="False">
+            <TextBlock Classes="MonoTabular"
+                       Text="{Binding GraphStatsText}"
+                       FontSize="11"
+                       Foreground="{DynamicResource AccentFg}" />
+          </Border>
+
+          <!-- Bottom-Left PSG Node Kind Legend -->
+          <Border HorizontalAlignment="Left"
+                  VerticalAlignment="Bottom"
+                  Margin="8"
+                  Padding="8,4"
+                  CornerRadius="4"
+                  Background="{DynamicResource SurfaceHud}"
+                  BorderBrush="{DynamicResource BorderSubtle}"
+                  BorderThickness="1"
+                  IsVisible="{Binding IsPsgLoaded}"
+                  IsHitTestVisible="False">
+            <StackPanel Orientation="Horizontal" Spacing="10">
+              <StackPanel Orientation="Horizontal" Spacing="4">
+                <Ellipse Width="9" Height="9" Fill="#D4A017" Stroke="#FFE680" StrokeThickness="1" VerticalAlignment="Center" />
+                <TextBlock Text="Keystone" FontSize="10" Foreground="{DynamicResource TextPrimary}" />
+              </StackPanel>
+              <StackPanel Orientation="Horizontal" Spacing="4">
+                <Ellipse Width="9" Height="9" Fill="#D97706" Stroke="#FDE68A" StrokeThickness="1" VerticalAlignment="Center" />
+                <TextBlock Text="Notable" FontSize="10" Foreground="{DynamicResource TextPrimary}" />
+              </StackPanel>
+              <StackPanel Orientation="Horizontal" Spacing="4">
+                <Ellipse Width="9" Height="9" Fill="#0891B2" Stroke="#67E8F9" StrokeThickness="1" VerticalAlignment="Center" />
+                <TextBlock Text="Jewel" FontSize="10" Foreground="{DynamicResource TextPrimary}" />
+              </StackPanel>
+              <StackPanel Orientation="Horizontal" Spacing="4">
+                <Ellipse Width="9" Height="9" Fill="#7C3AED" Stroke="#C4B5FD" StrokeThickness="1" VerticalAlignment="Center" />
+                <TextBlock Text="Mastery" FontSize="10" Foreground="{DynamicResource TextPrimary}" />
+              </StackPanel>
+              <StackPanel Orientation="Horizontal" Spacing="4">
+                <Ellipse Width="9" Height="9" Fill="#16A34A" Stroke="#86EFAC" StrokeThickness="1" VerticalAlignment="Center" />
+                <TextBlock Text="Root" FontSize="10" Foreground="{DynamicResource TextPrimary}" />
+              </StackPanel>
+              <StackPanel Orientation="Horizontal" Spacing="4">
+                <Ellipse Width="8" Height="8" Fill="#475569" Stroke="#94A3B8" StrokeThickness="1" VerticalAlignment="Center" />
+                <TextBlock Text="Small" FontSize="10" Foreground="{DynamicResource TextSecondary}" />
+              </StackPanel>
+            </StackPanel>
+          </Border>
+        </Panel>
+      </Border>
+
+      <GridSplitter Grid.Column="3"
+                    Classes="PaneSplitter"
+                    IsVisible="{Binding IsInspectorExpanded}"
+                    AutomationProperties.Name="Resize node inspector" />
+
+      <!-- Right Flat Node Property Inspector (no nested cards, hairline dividers) -->
+      <Border Grid.Column="4"
+              IsVisible="{Binding IsInspectorExpanded}"
+              Background="{DynamicResource SurfaceRaised}"
+              BorderBrush="{DynamicResource BorderSubtle}"
+              BorderThickness="1"
+              CornerRadius="4"
+              Padding="10">
+        <Grid RowDefinitions="Auto,*">
+          <!-- Inspector Header -->
+          <StackPanel Grid.Row="0" Spacing="3" Margin="0,0,0,6">
+            <TextBlock Text="Node Inspector"
+                       FontWeight="SemiBold"
+                       FontSize="13"
+                       Foreground="{DynamicResource TextPrimary}" />
+            <TextBlock Classes="MonoTabular"
+                       Text="{Binding SelectedNodeSummary}"
+                       FontSize="11"
+                       Foreground="{DynamicResource TextMuted}"
+                       TextWrapping="Wrap" />
+            <Border Classes="SectionDivider" Margin="0,6,0,0" />
+          </StackPanel>
+
+          <!-- Empty Selection Hint -->
+          <TextBlock Grid.Row="1"
+                     Text="Select a node on the canvas to inspect its stats, connections, and layout.&#10;&#10;Right-click the canvas to add, connect, or delete nodes."
+                     IsVisible="{Binding HasNoSelectedNode}"
+                     Foreground="{DynamicResource TextMuted}"
+                     FontSize="12"
+                     TextWrapping="Wrap"
+                     VerticalAlignment="Top"
+                     Margin="0,8,0,0" />
+
+          <!-- PSG Inspector: Flat Passive Effect Section + Collapsed Connections & Layout Expanders -->
+          <ScrollViewer Grid.Row="1"
+                        IsVisible="{Binding ShowPassiveEffectSection}"
+                        VerticalScrollBarVisibility="Auto">
+            <StackPanel Spacing="8">
+              <!-- Passive Effect Header + Role & Server Sync Pills -->
+              <Grid ColumnDefinitions="*,Auto">
+                <TextBlock Grid.Column="0"
+                           Text="Passive Effect"
+                           FontWeight="SemiBold"
+                           FontSize="13"
+                           Foreground="{DynamicResource TextPrimary}"
+                           VerticalAlignment="Center" />
+                <Border Grid.Column="1"
+                        Classes="BadgePill accent"
+                        IsVisible="{Binding HasPassiveEffect}">
+                  <TextBlock Text="{Binding PassiveEffectRole}"
+                             FontSize="10"
+                             FontWeight="SemiBold"
+                             Foreground="{DynamicResource TextPrimary}" />
+                </Border>
+              </Grid>
+
+              <!-- Sync Status Pill (Synced with server DB vs Client tooltip only) -->
+              <StackPanel Orientation="Horizontal" Spacing="6" IsVisible="{Binding HasPassiveEffect}">
+                <Border Classes="BadgePill success" IsVisible="{Binding IsServerDbSyncConfigured}">
+                  <TextBlock Text="{Binding PassiveSyncStatusLabel}"
+                             FontSize="10"
+                             FontWeight="SemiBold"
+                             Foreground="{DynamicResource SuccessFg}" />
+                </Border>
+                <Border Classes="BadgePill warning" IsVisible="{Binding !IsServerDbSyncConfigured}">
+                  <TextBlock Text="{Binding PassiveSyncStatusLabel}"
+                             FontSize="10"
+                             FontWeight="SemiBold"
+                             Foreground="{DynamicResource WarningFg}" />
+                </Border>
+              </StackPanel>
+
+              <!-- Matched PassiveSkills.datc64 Editor -->
+              <StackPanel IsVisible="{Binding HasPassiveEffect}" Spacing="6">
+                <TextBlock Classes="MonoTabular"
+                           Text="{Binding PassiveEffectIdCaption}"
+                           FontSize="11"
+                           Foreground="{DynamicResource TextMuted}"
+                           TextTrimming="CharacterEllipsis" />
+
+                <StackPanel Spacing="3">
+                  <TextBlock Text="Name" FontSize="11" FontWeight="Medium" Foreground="{DynamicResource TextSecondary}" />
+                  <TextBox Text="{Binding EditablePassiveName}"
+                           PlaceholderText="Passive display name…"
+                           FontSize="12" />
+                </StackPanel>
+
+                <TextBlock Text="{Binding PassiveStatSlotsCaption}"
+                           FontSize="11"
+                           FontWeight="SemiBold"
+                           Foreground="{DynamicResource TextSecondary}"
+                           Margin="0,4,0,0" />
+
+                <ItemsControl ItemsSource="{Binding PassiveStatEntries}">
+                  <ItemsControl.ItemTemplate>
+                    <DataTemplate>
+                      <Grid ColumnDefinitions="*,6,66,4,Auto" Margin="0,0,0,4">
+                        <TextBlock Grid.Column="0"
+                                   Text="{Binding DisplayLabel}"
+                                   ToolTip.Tip="{Binding DisplayLabel}"
+                                   Foreground="{DynamicResource InfoFg}"
+                                   FontSize="11"
+                                   VerticalAlignment="Center"
+                                   TextTrimming="CharacterEllipsis" />
+                        <TextBox Grid.Column="2"
+                                 Text="{Binding ValueText}"
+                                 FontFamily="{StaticResource MonoFont}"
+                                 FontSize="11"
+                                 Padding="4,2"
+                                 HorizontalContentAlignment="Right"
+                                 ToolTip.Tip="Stat integer value (Stat1Value..Stat5Value)" />
+                        <Button Grid.Column="4"
+                                Classes="IconButton"
+                                Command="{Binding RemoveCommand}"
+                                ToolTip.Tip="Remove stat"
+                                AutomationProperties.Name="Remove stat"
+                                Foreground="{DynamicResource DangerFg}">
+                          <PathIcon Width="10" Height="10"
+                                    Data="M19,6.41 L17.59,5 L12,10.59 L6.41,5 L5,6.41 L10.59,12 L5,17.59 L6.41,19 L12,13.41 L17.59,19 L19,17.59 L13.41,12 Z" />
+                        </Button>
+                      </Grid>
+                    </DataTemplate>
+                  </ItemsControl.ItemTemplate>
+                </ItemsControl>
+
+                <TextBlock Text="No stats assigned to this passive."
+                           IsVisible="{Binding HasNoPassiveStats}"
+                           FontSize="11"
+                           Foreground="{DynamicResource TextMuted}"
+                           FontStyle="Italic" />
+
+                <Border Classes="SectionDivider" />
+
+                <!-- + Add Stat Picker -->
+                <StackPanel Spacing="5">
+                  <TextBlock Text="Add Stat"
+                             FontSize="11"
+                             FontWeight="SemiBold"
+                             Foreground="{DynamicResource AccentFg}" />
+                  <TextBox Text="{Binding StatSearchQuery}"
+                           PlaceholderText="Filter Stats.datc64 (e.g. spell_damage)…"
+                           FontSize="11"
+                           IsEnabled="{Binding CanAddMorePassiveStats}" />
+                  <Grid ColumnDefinitions="*,4,62,4,Auto">
+                    <ComboBox Grid.Column="0"
+                              ItemsSource="{Binding FilteredStatIds}"
+                              Text="{Binding NewStatIdInput}"
+                              IsEditable="True"
+                              IsEnabled="{Binding CanAddMorePassiveStats}"
+                              PlaceholderText="Stat ID…"
+                              FontSize="11"
+                              HorizontalAlignment="Stretch" />
+                    <TextBox Grid.Column="2"
+                             Text="{Binding NewStatValueInput}"
+                             IsEnabled="{Binding CanAddMorePassiveStats}"
+                             PlaceholderText="Val"
+                             FontFamily="{StaticResource MonoFont}"
+                             FontSize="11"
+                             HorizontalContentAlignment="Right" />
+                    <Button Grid.Column="4"
+                            Classes="SubtleButton"
+                            Content="Add"
+                            Command="{Binding AddPassiveStatCommand}"
+                            IsEnabled="{Binding CanAddMorePassiveStats}"
+                            Padding="8,4"
+                            FontSize="11" />
+                  </Grid>
+                  <TextBlock Text="Max 5 stats reached — remove a stat to add another."
+                             IsVisible="{Binding IsPassiveStatSlotsFull}"
+                             FontSize="11"
+                             Foreground="{DynamicResource WarningFg}"
+                             TextWrapping="Wrap" />
+                </StackPanel>
+
+                <Button Classes="SuccessButton"
+                        Content="Save Effect"
+                        Command="{Binding SavePassiveEffectCommand}"
+                        HorizontalAlignment="Stretch"
+                        Margin="0,4,0,0" />
+
+                <Button Classes="DangerButton"
+                        Content="Reset PassiveSkills.datc64"
+                        Command="{Binding ResetPassiveSkillsToDefaultCommand}"
+                        IsVisible="{Binding CanResetPassiveSkillsToDefault}"
+                        ToolTip.Tip="Revert PassiveSkills.datc64 and server DB to stock default"
+                        HorizontalAlignment="Stretch" />
+
+                <TextBlock Text="{Binding PassiveEffectStatusMessage}"
+                           IsVisible="{Binding HasPassiveEffectStatusMessage}"
+                           FontSize="11"
+                           Foreground="{DynamicResource AccentFg}"
+                           TextWrapping="Wrap" />
+              </StackPanel>
+
+              <!-- Unmatched / Missing PassiveSkills.datc64 Fallback -->
+              <TextBlock Text="{Binding PassiveEffectUnavailableReason}"
+                         IsVisible="{Binding ShowPassiveEffectUnavailable}"
+                         FontSize="11"
+                         Foreground="{DynamicResource TextMuted}"
+                         TextWrapping="Wrap" />
+
+              <Button Classes="SubtleButton"
+                      Content="Open in PassiveSkills.datc64"
+                      IsVisible="{Binding CanJumpToPassiveSkills}"
+                      Command="{Binding JumpToPassiveSkillsCommand}"
+                      HorizontalAlignment="Stretch" />
+
+              <Border Classes="SectionDivider" />
+
+              <!-- Collapsible Connections Section -->
+              <Expander Header="{Binding ConnectionsSectionHeader}"
+                        IsExpanded="False"
+                        HorizontalAlignment="Stretch"
+                        Background="Transparent"
+                        BorderThickness="0"
+                        Padding="0,4">
+                <StackPanel Spacing="6" Margin="0,4,0,0">
+                  <ItemsControl ItemsSource="{Binding SelectedNodeConnections}">
+                    <ItemsControl.ItemTemplate>
+                      <DataTemplate>
+                        <Grid ColumnDefinitions="*,Auto" Margin="0,0,0,3">
+                          <Button Grid.Column="0"
+                                  Classes="SubtleButton"
+                                  Content="{Binding DisplayText}"
+                                  Command="{Binding SelectCommand}"
+                                  HorizontalAlignment="Stretch"
+                                  HorizontalContentAlignment="Left"
+                                  Padding="6,3"
+                                  FontSize="11"
+                                  ToolTip.Tip="Select and center on connected node" />
+                          <Button Grid.Column="1"
+                                  Classes="IconButton"
+                                  Command="{Binding DisconnectCommand}"
+                                  ToolTip.Tip="Disconnect edge"
+                                  AutomationProperties.Name="Disconnect node"
+                                  Foreground="{DynamicResource DangerFg}"
+                                  Margin="4,0,0,0">
+                            <PathIcon Width="10" Height="10"
+                                      Data="M19,6.41 L17.59,5 L12,10.59 L6.41,5 L5,6.41 L10.59,12 L5,17.59 L6.41,19 L12,13.41 L17.59,19 L19,17.59 L13.41,12 Z" />
+                          </Button>
+                        </Grid>
+                      </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                  </ItemsControl>
+
+                  <TextBlock Text="No connected nodes."
+                             IsVisible="{Binding HasNoSelectedNodeConnections}"
+                             FontSize="11"
+                             Foreground="{DynamicResource TextMuted}"
+                             FontStyle="Italic" />
+
+                  <TextBox Text="{Binding ConnectSearchQuery}"
+                           PlaceholderText="Filter nodes to connect…"
+                           FontSize="11" />
+                  <Grid ColumnDefinitions="*,4,Auto">
+                    <ComboBox Grid.Column="0"
+                              ItemsSource="{Binding FilteredConnectTargets}"
+                              Text="{Binding ConnectTargetNodeIdInput}"
+                              IsEditable="True"
+                              PlaceholderText="Pick target node…"
+                              FontSize="11"
+                              HorizontalAlignment="Stretch" />
+                    <Button Grid.Column="2"
+                            Classes="SubtleButton"
+                            Content="Connect"
+                            Command="{Binding ConnectSelectedNodeCommand}"
+                            Padding="8,4"
+                            FontSize="11" />
+                  </Grid>
+                </StackPanel>
+              </Expander>
+
+              <Border Classes="SectionDivider" />
+
+              <!-- Collapsible PSG Geometry / Position Section -->
+              <Expander Header="Layout (PSG Position)"
+                        IsExpanded="False"
+                        HorizontalAlignment="Stretch"
+                        Background="Transparent"
+                        BorderThickness="0"
+                        Padding="0,4">
+                <StackPanel Spacing="6" Margin="0,4,0,0">
+                  <TextBlock Text="Raw .psg tree layout coordinates (ring/orbit position in group)."
+                             FontSize="11"
+                             Foreground="{DynamicResource TextMuted}"
+                             TextWrapping="Wrap" />
+                  <ListBox ItemsSource="{Binding SelectedNode.Properties}"
+                           SelectedItem="{Binding SelectedPropertyItem}"
+                           Background="{DynamicResource SurfaceCanvas}"
+                           CornerRadius="3"
+                           MaxHeight="190">
+                    <ListBox.ItemTemplate>
+                      <DataTemplate>
+                        <StackPanel Spacing="1" ToolTip.Tip="{Binding EffectiveTooltip}">
+                          <StackPanel Orientation="Horizontal" Spacing="6">
+                            <TextBlock Classes="MonoTabular" Text="{Binding Key}" FontWeight="SemiBold" Foreground="{DynamicResource InfoFg}" FontSize="11" />
+                            <TextBlock Text=":" Foreground="{DynamicResource TextMuted}" FontSize="11" />
+                            <TextBlock Classes="MonoTabular" Text="{Binding Value}" Foreground="{DynamicResource TextPrimary}" FontSize="11" />
+                            <TextBlock Text="(read-only)" IsVisible="{Binding IsReadOnly}" Foreground="{DynamicResource TextMuted}" FontSize="10" VerticalAlignment="Center" />
+                          </StackPanel>
+                          <TextBlock Text="{Binding ShortDescription}"
+                                     IsVisible="{Binding HasShortDescription}"
+                                     Foreground="{DynamicResource TextMuted}"
+                                     FontSize="10"
+                                     TextTrimming="CharacterEllipsis" />
+                        </StackPanel>
+                      </DataTemplate>
+                    </ListBox.ItemTemplate>
+                  </ListBox>
+
+                  <ComboBox ItemsSource="{Binding AvailablePropertyKeys}"
+                            Text="{Binding EditPropertyKey}"
+                            IsEditable="True"
+                            PlaceholderText="Layout property key…"
+                            HorizontalAlignment="Stretch" />
+                  <ComboBox ItemsSource="{Binding AvailablePropertyValues}"
+                            Text="{Binding EditPropertyValue}"
+                            IsEditable="True"
+                            PlaceholderText="Layout property value…"
+                            HorizontalAlignment="Stretch" />
+                  <Button Classes="SubtleButton"
+                          Content="Apply Property"
+                          Command="{Binding ApplyNodePropertyCommand}"
+                          HorizontalAlignment="Stretch" />
+                </StackPanel>
+              </Expander>
+
+              <TextBlock Text="{Binding StatusMessage}"
+                         FontSize="11"
+                         Foreground="{DynamicResource TextMuted}"
+                         TextWrapping="Wrap"
+                         Margin="0,4,0,0" />
+            </StackPanel>
+          </ScrollViewer>
+
+          <!-- Non-PSG Inspector (.dgr, .tgr, .fxgraph, .mat) -->
+          <ScrollViewer Grid.Row="1"
+                        IsVisible="{Binding IsNonPsgLoaded}"
+                        VerticalScrollBarVisibility="Auto">
+            <StackPanel Spacing="8" IsVisible="{Binding HasSelectedNode}">
+              <ListBox ItemsSource="{Binding SelectedNode.Properties}"
+                       SelectedItem="{Binding SelectedPropertyItem}"
+                       Background="{DynamicResource SurfaceCanvas}"
+                       CornerRadius="3"
+                       MaxHeight="240">
+                <ListBox.ItemTemplate>
+                  <DataTemplate>
+                    <StackPanel Orientation="Horizontal" Spacing="6" ToolTip.Tip="{Binding EffectiveTooltip}">
+                      <TextBlock Classes="MonoTabular" Text="{Binding Key}" FontWeight="SemiBold" Foreground="{DynamicResource InfoFg}" FontSize="12" />
+                      <TextBlock Text=":" Foreground="{DynamicResource TextMuted}" FontSize="12" />
+                      <TextBlock Classes="MonoTabular" Text="{Binding Value}" Foreground="{DynamicResource TextPrimary}" FontSize="12" />
+                      <TextBlock Text="(read-only)" IsVisible="{Binding IsReadOnly}" Foreground="{DynamicResource TextMuted}" FontSize="10" VerticalAlignment="Center" />
+                    </StackPanel>
+                  </DataTemplate>
+                </ListBox.ItemTemplate>
+              </ListBox>
+
+              <ComboBox ItemsSource="{Binding AvailablePropertyKeys}"
+                        Text="{Binding EditPropertyKey}"
+                        IsEditable="True"
+                        PlaceholderText="Property key…"
+                        HorizontalAlignment="Stretch" />
+              <ComboBox ItemsSource="{Binding AvailablePropertyValues}"
+                        Text="{Binding EditPropertyValue}"
+                        IsEditable="True"
+                        PlaceholderText="Property value…"
+                        HorizontalAlignment="Stretch" />
+              <Button Classes="PrimaryButton"
+                      Content="Apply Property"
+                      Command="{Binding ApplyNodePropertyCommand}"
+                      HorizontalAlignment="Stretch" />
+
+              <Border Classes="SectionDivider" />
+
+              <!-- Connections Expander for non-PSG graphs too -->
+              <Expander Header="{Binding ConnectionsSectionHeader}"
+                        IsExpanded="False"
+                        HorizontalAlignment="Stretch"
+                        Background="Transparent"
+                        BorderThickness="0"
+                        Padding="0,4">
+                <StackPanel Spacing="6" Margin="0,4,0,0">
+                  <ItemsControl ItemsSource="{Binding SelectedNodeConnections}">
+                    <ItemsControl.ItemTemplate>
+                      <DataTemplate>
+                        <Grid ColumnDefinitions="*,Auto" Margin="0,0,0,3">
+                          <Button Grid.Column="0"
+                                  Classes="SubtleButton"
+                                  Content="{Binding DisplayText}"
+                                  Command="{Binding SelectCommand}"
+                                  HorizontalAlignment="Stretch"
+                                  HorizontalContentAlignment="Left"
+                                  Padding="6,3"
+                                  FontSize="11" />
+                          <Button Grid.Column="1"
+                                  Classes="IconButton"
+                                  Command="{Binding DisconnectCommand}"
+                                  ToolTip.Tip="Disconnect edge"
+                                  AutomationProperties.Name="Disconnect node"
+                                  Foreground="{DynamicResource DangerFg}"
+                                  Margin="4,0,0,0">
+                            <PathIcon Width="10" Height="10"
+                                      Data="M19,6.41 L17.59,5 L12,10.59 L6.41,5 L5,6.41 L10.59,12 L5,17.59 L6.41,19 L12,13.41 L17.59,19 L19,17.59 L13.41,12 Z" />
+                          </Button>
+                        </Grid>
+                      </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                  </ItemsControl>
+
+                  <TextBlock Text="No connected nodes."
+                             IsVisible="{Binding HasNoSelectedNodeConnections}"
+                             FontSize="11"
+                             Foreground="{DynamicResource TextMuted}"
+                             FontStyle="Italic" />
+
+                  <TextBox Text="{Binding ConnectSearchQuery}"
+                           PlaceholderText="Filter nodes to connect…"
+                           FontSize="11" />
+                  <Grid ColumnDefinitions="*,4,Auto">
+                    <ComboBox Grid.Column="0"
+                              ItemsSource="{Binding FilteredConnectTargets}"
+                              Text="{Binding ConnectTargetNodeIdInput}"
+                              IsEditable="True"
+                              PlaceholderText="Pick target node…"
+                              FontSize="11"
+                              HorizontalAlignment="Stretch" />
+                    <Button Grid.Column="2"
+                            Classes="SubtleButton"
+                            Content="Connect"
+                            Command="{Binding ConnectSelectedNodeCommand}"
+                            Padding="8,4"
+                            FontSize="11" />
+                  </Grid>
+                </StackPanel>
+              </Expander>
+
+              <TextBlock Text="{Binding StatusMessage}"
+                         FontSize="11"
+                         Foreground="{DynamicResource TextMuted}"
+                         TextWrapping="Wrap"
+                         Margin="0,4,0,0" />
+            </StackPanel>
+          </ScrollViewer>
+        </Grid>
+      </Border>
+    </Grid>
   </Grid>
 </UserControl>

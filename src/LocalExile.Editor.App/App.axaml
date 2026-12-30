@@ -2,7 +2,225 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              x:Class="LocalExile.Editor.App.App"
              RequestedThemeVariant="Dark">
+  <Application.Resources>
+    <ResourceDictionary>
+      <ResourceDictionary.ThemeDictionaries>
+        <ResourceDictionary x:Key="Dark">
+          <!-- Surface ladder (deepest canvas -> base -> raised panels -> overlay/HUD -> active selection) -->
+          <SolidColorBrush x:Key="SurfaceCanvas" Color="#0D1117" />
+          <SolidColorBrush x:Key="SurfaceBg" Color="#14171D" />
+          <SolidColorBrush x:Key="SurfaceRaised" Color="#1B1F27" />
+          <SolidColorBrush x:Key="SurfaceOverlay" Color="#222732" />
+          <SolidColorBrush x:Key="SurfaceHover" Color="#282F3C" />
+          <SolidColorBrush x:Key="SurfacePressed" Color="#1E2430" />
+          <SolidColorBrush x:Key="SurfaceActive" Color="#24344B" />
+          <SolidColorBrush x:Key="SurfaceHud" Color="#D9161B22" />
+
+          <!-- Borders -->
+          <SolidColorBrush x:Key="BorderSubtle" Color="#2A313D" />
+          <SolidColorBrush x:Key="BorderStrong" Color="#3E4756" />
+          <SolidColorBrush x:Key="BorderAccent" Color="#58A6FF" />
+
+          <!-- Text hierarchy (all verified >= 4.5:1 WCAG AA on SurfaceBg/SurfaceRaised/SurfaceCanvas) -->
+          <SolidColorBrush x:Key="TextPrimary" Color="#F0F6FC" />
+          <SolidColorBrush x:Key="TextSecondary" Color="#C9D1D9" />
+          <SolidColorBrush x:Key="TextMuted" Color="#9BA3AE" />
+
+          <!-- Accent & semantic states -->
+          <SolidColorBrush x:Key="AccentPrimary" Color="#1F6FEB" />
+          <SolidColorBrush x:Key="AccentPrimaryHover" Color="#388BFD" />
+          <SolidColorBrush x:Key="AccentPrimaryPressed" Color="#1A5FD1" />
+          <SolidColorBrush x:Key="AccentPrimaryFg" Color="#FFFFFF" />
+          <SolidColorBrush x:Key="AccentFg" Color="#79C0FF" />
+          <SolidColorBrush x:Key="InfoFg" Color="#D2A8FF" />
+
+          <SolidColorBrush x:Key="SuccessBg" Color="#163826" />
+          <SolidColorBrush x:Key="SuccessBgHover" Color="#1E4B33" />
+          <SolidColorBrush x:Key="SuccessFg" Color="#7EE787" />
+          <SolidColorBrush x:Key="SuccessBorder" Color="#2EA043" />
+          <SolidColorBrush x:Key="SuccessDot" Color="#3FB950" />
+
+          <SolidColorBrush x:Key="WarningBg" Color="#382B10" />
+          <SolidColorBrush x:Key="WarningFg" Color="#F2CC60" />
+          <SolidColorBrush x:Key="WarningBorder" Color="#D29922" />
+          <SolidColorBrush x:Key="WarningDot" Color="#E3B341" />
+
+          <SolidColorBrush x:Key="DangerBg" Color="#3B1A1F" />
+          <SolidColorBrush x:Key="DangerBgHover" Color="#522229" />
+          <SolidColorBrush x:Key="DangerFg" Color="#FF7B72" />
+          <SolidColorBrush x:Key="DangerBorder" Color="#F85149" />
+
+          <SolidColorBrush x:Key="FocusRingBrush" Color="#58A6FF" />
+        </ResourceDictionary>
+      </ResourceDictionary.ThemeDictionaries>
+
+      <FontFamily x:Key="MonoFont">Consolas, Cascadia Mono, JetBrains Mono, monospace</FontFamily>
+    </ResourceDictionary>
+  </Application.Resources>
+
   <Application.Styles>
     <FluentTheme />
+
+    <!-- Focus-visible keyboard ring (zero layout shift via FocusAdorner) -->
+    <Style Selector="Control">
+      <Setter Property="FocusAdorner">
+        <FocusAdornerTemplate>
+          <Border BorderBrush="{DynamicResource FocusRingBrush}"
+                  BorderThickness="2"
+                  CornerRadius="4"
+                  Margin="-2" />
+        </FocusAdornerTemplate>
+      </Setter>
+    </Style>
+
+    <!-- Primary CTA Button -->
+    <Style Selector="Button.PrimaryButton">
+      <Setter Property="Background" Value="{DynamicResource AccentPrimary}" />
+      <Setter Property="Foreground" Value="{DynamicResource AccentPrimaryFg}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource BorderAccent}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+      <Setter Property="Padding" Value="12,5" />
+      <Setter Property="CornerRadius" Value="4" />
+    </Style>
+    <Style Selector="Button.PrimaryButton:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource AccentPrimaryHover}" />
+      <Setter Property="Foreground" Value="{DynamicResource AccentPrimaryFg}" />
+    </Style>
+    <Style Selector="Button.PrimaryButton:pressed /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource AccentPrimaryPressed}" />
+      <Setter Property="Foreground" Value="{DynamicResource AccentPrimaryFg}" />
+    </Style>
+
+    <!-- Semantic Success CTA Button (e.g. Save Effect) -->
+    <Style Selector="Button.SuccessButton">
+      <Setter Property="Background" Value="{DynamicResource SuccessBg}" />
+      <Setter Property="Foreground" Value="{DynamicResource TextPrimary}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource SuccessBorder}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+      <Setter Property="Padding" Value="12,5" />
+      <Setter Property="CornerRadius" Value="4" />
+    </Style>
+    <Style Selector="Button.SuccessButton:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource SuccessBgHover}" />
+      <Setter Property="Foreground" Value="{DynamicResource TextPrimary}" />
+    </Style>
+
+    <!-- Subtle / Ghost Secondary Button -->
+    <Style Selector="Button.SubtleButton">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="Foreground" Value="{DynamicResource TextSecondary}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource BorderSubtle}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="Padding" Value="9,5" />
+      <Setter Property="CornerRadius" Value="4" />
+    </Style>
+    <Style Selector="Button.SubtleButton:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource SurfaceHover}" />
+      <Setter Property="Foreground" Value="{DynamicResource TextPrimary}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource BorderStrong}" />
+    </Style>
+    <Style Selector="Button.SubtleButton:pressed /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource SurfacePressed}" />
+    </Style>
+
+    <!-- Danger / Destructive Button -->
+    <Style Selector="Button.DangerButton">
+      <Setter Property="Background" Value="{DynamicResource DangerBg}" />
+      <Setter Property="Foreground" Value="{DynamicResource DangerFg}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource DangerBorder}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="Padding" Value="9,5" />
+      <Setter Property="CornerRadius" Value="4" />
+    </Style>
+    <Style Selector="Button.DangerButton:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource DangerBgHover}" />
+      <Setter Property="Foreground" Value="{DynamicResource TextPrimary}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource DangerBorder}" />
+    </Style>
+
+    <!-- Compact Icon Button (>= 26x26 hit target) -->
+    <Style Selector="Button.IconButton">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="Foreground" Value="{DynamicResource TextSecondary}" />
+      <Setter Property="BorderBrush" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="MinWidth" Value="26" />
+      <Setter Property="MinHeight" Value="26" />
+      <Setter Property="Padding" Value="5,3" />
+      <Setter Property="CornerRadius" Value="4" />
+      <Setter Property="HorizontalContentAlignment" Value="Center" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+    </Style>
+    <Style Selector="Button.IconButton:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource SurfaceHover}" />
+      <Setter Property="Foreground" Value="{DynamicResource TextPrimary}" />
+    </Style>
+    <Style Selector="Button.IconButton.active">
+      <Setter Property="Background" Value="{DynamicResource SurfaceActive}" />
+      <Setter Property="Foreground" Value="{DynamicResource TextPrimary}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource BorderAccent}" />
+    </Style>
+
+    <!-- Danger MenuItem in Flyouts -->
+    <Style Selector="MenuItem.DangerMenuItem">
+      <Setter Property="Foreground" Value="{DynamicResource DangerFg}" />
+    </Style>
+
+    <!-- Vertical Toolbar Separator -->
+    <Style Selector="Border.ToolbarSeparator">
+      <Setter Property="Width" Value="1" />
+      <Setter Property="Height" Value="18" />
+      <Setter Property="Background" Value="{DynamicResource BorderSubtle}" />
+      <Setter Property="Margin" Value="4,0" />
+      <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
+
+    <!-- Horizontal Hairline Section Divider -->
+    <Style Selector="Border.SectionDivider">
+      <Setter Property="Height" Value="1" />
+      <Setter Property="Background" Value="{DynamicResource BorderSubtle}" />
+      <Setter Property="Margin" Value="0,6" />
+    </Style>
+
+    <!-- Compact Status / Metadata Pill -->
+    <Style Selector="Border.BadgePill">
+      <Setter Property="Background" Value="{DynamicResource SurfaceOverlay}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource BorderSubtle}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="10" />
+      <Setter Property="Padding" Value="8,2" />
+      <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
+    <Style Selector="Border.BadgePill.accent">
+      <Setter Property="Background" Value="{DynamicResource SurfaceActive}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource BorderAccent}" />
+    </Style>
+    <Style Selector="Border.BadgePill.success">
+      <Setter Property="Background" Value="{DynamicResource SuccessBg}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource SuccessBorder}" />
+    </Style>
+    <Style Selector="Border.BadgePill.warning">
+      <Setter Property="Background" Value="{DynamicResource WarningBg}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource WarningBorder}" />
+    </Style>
+
+    <!-- Resizable Pane Splitter -->
+    <Style Selector="GridSplitter.PaneSplitter">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="MinWidth" Value="6" />
+      <Setter Property="MinHeight" Value="6" />
+      <Setter Property="ResizeDirection" Value="Columns" />
+    </Style>
+    <Style Selector="GridSplitter.PaneSplitter:pointerover">
+      <Setter Property="Background" Value="{DynamicResource BorderAccent}" />
+      <Setter Property="Opacity" Value="0.45" />
+    </Style>
+
+    <!-- Monospace / Tabular Numerals Text -->
+    <Style Selector="TextBlock.MonoTabular">
+      <Setter Property="FontFamily" Value="{StaticResource MonoFont}" />
+    </Style>
   </Application.Styles>
 </Application>

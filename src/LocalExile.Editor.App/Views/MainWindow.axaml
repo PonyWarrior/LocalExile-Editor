@@ -7,60 +7,114 @@
         Height="880"
         MinWidth="1024"
         MinHeight="640"
-        Background="#14161A">
+        Background="{DynamicResource SurfaceBg}"
+        Foreground="{DynamicResource TextPrimary}">
+  <Window.KeyBindings>
+    <KeyBinding Gesture="Ctrl+S" Command="{Binding SaveActiveViewCommand}" />
+    <KeyBinding Gesture="Ctrl+Shift+S" Command="{Binding SaveAndHotReloadActiveViewCommand}" />
+    <KeyBinding Gesture="Ctrl+Z" Command="{Binding UndoCommand}" />
+    <KeyBinding Gesture="Ctrl+Y" Command="{Binding RedoCommand}" />
+    <KeyBinding Gesture="Ctrl+W" Command="{Binding CloseActiveTabCommand}" />
+  </Window.KeyBindings>
+
   <Window.Styles>
     <Style Selector="Button.nav-item">
       <Setter Property="Background" Value="Transparent" />
-      <Setter Property="Foreground" Value="#C9D1D9" />
+      <Setter Property="Foreground" Value="{DynamicResource TextSecondary}" />
       <Setter Property="BorderBrush" Value="Transparent" />
       <Setter Property="BorderThickness" Value="3,0,0,0" />
       <Setter Property="CornerRadius" Value="4" />
       <Setter Property="Padding" Value="10,7" />
+      <Setter Property="HorizontalAlignment" Value="Stretch" />
+      <Setter Property="HorizontalContentAlignment" Value="Left" />
+    </Style>
+    <Style Selector="Button.nav-item:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource SurfaceHover}" />
+      <Setter Property="Foreground" Value="{DynamicResource TextPrimary}" />
     </Style>
     <Style Selector="Button.nav-item.active">
-      <Setter Property="Background" Value="#243044" />
-      <Setter Property="Foreground" Value="#F0F6FC" />
-      <Setter Property="BorderBrush" Value="#58A6FF" />
+      <Setter Property="Background" Value="{DynamicResource SurfaceActive}" />
+      <Setter Property="Foreground" Value="{DynamicResource TextPrimary}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource BorderAccent}" />
       <Setter Property="FontWeight" Value="SemiBold" />
     </Style>
+
     <Style Selector="Border.tab-chip">
-      <Setter Property="Background" Value="#232832" />
-      <Setter Property="BorderBrush" Value="#373E47" />
+      <Setter Property="Background" Value="{DynamicResource SurfaceOverlay}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource BorderSubtle}" />
       <Setter Property="BorderThickness" Value="1" />
       <Setter Property="CornerRadius" Value="4" />
-      <Setter Property="Padding" Value="8,3" />
+      <Setter Property="Padding" Value="8,2,4,2" />
     </Style>
     <Style Selector="Border.tab-chip.active">
-      <Setter Property="Background" Value="#263042" />
-      <Setter Property="BorderBrush" Value="#58A6FF" />
+      <Setter Property="Background" Value="{DynamicResource SurfaceActive}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource BorderAccent}" />
     </Style>
     <Style Selector="Border.tab-chip Button.tab-title">
-      <Setter Property="Foreground" Value="#8B949E" />
+      <Setter Property="Foreground" Value="{DynamicResource TextMuted}" />
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="0" />
+      <Setter Property="Padding" Value="2,2" />
+      <Setter Property="FontSize" Value="12" />
     </Style>
     <Style Selector="Border.tab-chip.active Button.tab-title">
-      <Setter Property="Foreground" Value="#FFFFFF" />
+      <Setter Property="Foreground" Value="{DynamicResource TextPrimary}" />
       <Setter Property="FontWeight" Value="SemiBold" />
     </Style>
   </Window.Styles>
+
   <DockPanel>
-    <!-- Top Workspace Transaction Toolbar (Undo / Redo / Commit / Discard) -->
-    <Border DockPanel.Dock="Top" Background="#1A1E24" BorderBrush="#2D333D" BorderThickness="0,0,0,1" Padding="10,6">
+    <!-- Single-Row Top Command Bar -->
+    <Border DockPanel.Dock="Top"
+            Background="{DynamicResource SurfaceRaised}"
+            BorderBrush="{DynamicResource BorderSubtle}"
+            BorderThickness="0,0,0,1"
+            Padding="10,6">
       <Grid ColumnDefinitions="Auto,*,Auto">
-        <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="6">
-          <TextBlock Text="LOCALEXILE EDITOR" FontWeight="Bold" FontSize="13" Foreground="#E6EDF3" VerticalAlignment="Center" Margin="0,0,12,0" />
-          <Button Content="Undo" Command="{Binding UndoCommand}" />
-          <Button Content="Redo" Command="{Binding RedoCommand}" />
-          <Button Content="Commit Staged" Command="{Binding CommitStagedCommand}" />
-          <Button Content="Save &amp; Hot Reload" Command="{Binding SaveAndHotReloadActiveViewCommand}" ToolTip.Tip="Save active edits and push live hot-reload (Ctrl+Shift+S)" />
-          <Button Content="Reset to Default" Command="{Binding ResetActiveToDefaultCommand}" IsEnabled="{Binding CanResetActiveToDefault}" ToolTip.Tip="Revert active file to stock Bundles2 default (saves backup in History first)" />
-          <Button Content="Restart Client" IsVisible="{Binding CanRestartClient}" Command="{Binding RestartClientCommand}" ToolTip.Tip="Safely restart the isolated sandboxed PoE client and reconnect LECE" />
-          <Button Content="Restart Server" IsVisible="{Binding CanRestartServer}" Command="{Binding RestartServerCommand}" ToolTip.Tip="Safely restart the isolated LocalExile Gateway server and wait for it to come back up" />
-          <Button Content="Discard Staged" Command="{Binding DiscardStagedCommand}" />
-          <Button Content="Refresh Diff" Command="{Binding RefreshDiffCommand}" />
+        <!-- Left: Sidebar Toggle + Workspace Title + Live Status Pill -->
+        <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+          <Button Classes="IconButton"
+                  Classes.active="{Binding IsNavRailExpanded}"
+                  Command="{Binding ToggleNavRailCommand}"
+                  ToolTip.Tip="{Binding NavRailToggleTooltip}"
+                  AutomationProperties.Name="Toggle workspace sidebar">
+            <PathIcon Width="14" Height="14"
+                      Data="M3,4 H21 V6 H3 Z M3,11 H21 V13 H3 Z M3,18 H21 V20 H3 Z" />
+          </Button>
+
+          <TextBlock Text="LocalExile Editor"
+                     FontWeight="SemiBold"
+                     FontSize="13"
+                     Foreground="{DynamicResource TextPrimary}"
+                     VerticalAlignment="Center" />
+
+          <Border Classes="BadgePill"
+                  Classes.success="{Binding IsLiveConnected}"
+                  Classes.warning="{Binding IsLiveConfigured}"
+                  ToolTip.Tip="{Binding LiveConnectionTooltip}">
+            <StackPanel Orientation="Horizontal" Spacing="6">
+              <Ellipse Width="7" Height="7"
+                       Fill="{DynamicResource SuccessDot}"
+                       IsVisible="{Binding IsLiveConnected}"
+                       VerticalAlignment="Center" />
+              <Ellipse Width="7" Height="7"
+                       Fill="{DynamicResource WarningDot}"
+                       IsVisible="{Binding !IsLiveConnected}"
+                       VerticalAlignment="Center" />
+              <TextBlock Text="{Binding LiveConnectionLabel}"
+                         FontSize="11"
+                         FontWeight="Medium"
+                         Foreground="{DynamicResource TextPrimary}"
+                         VerticalAlignment="Center" />
+            </StackPanel>
+          </Border>
         </StackPanel>
 
-        <!-- Multi-Tab Strip -->
-        <ScrollViewer Grid.Column="1" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled" Margin="14,0">
+        <!-- Center: Open Document Tab Strip with Dirty Indicators -->
+        <ScrollViewer Grid.Column="1"
+                      HorizontalScrollBarVisibility="Auto"
+                      VerticalScrollBarVisibility="Disabled"
+                      Margin="14,0">
           <ItemsControl ItemsSource="{Binding OpenTabs}">
             <ItemsControl.ItemsPanel>
               <ItemsPanelTemplate>
@@ -70,23 +124,29 @@
             <ItemsControl.ItemTemplate>
               <DataTemplate>
                 <Border Classes="tab-chip" Classes.active="{Binding IsActive}">
-                  <StackPanel Orientation="Horizontal" Spacing="6">
-                    <Button Content="{Binding DisplayTitle}"
+                  <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                    <Ellipse Width="7" Height="7"
+                             Fill="{DynamicResource WarningFg}"
+                             IsVisible="{Binding IsDirty}"
+                             ToolTip.Tip="Unsaved changes"
+                             AutomationProperties.Name="Unsaved changes"
+                             VerticalAlignment="Center" />
+                    <Button Content="{Binding Title}"
                             Classes="tab-title"
                             Command="{Binding $parent[Window].DataContext.SelectTabCommand}"
                             CommandParameter="{Binding}"
-                            Background="Transparent"
-                            BorderThickness="0"
-                            Padding="2,0"
-                            FontSize="12" />
-                    <Button Content="x"
+                            ToolTip.Tip="{Binding VirtualPath}" />
+                    <Button Classes="IconButton"
                             IsVisible="{Binding CanClose}"
                             Command="{Binding CloseCommand}"
-                            Background="Transparent"
-                            BorderThickness="0"
-                            Padding="2,0"
-                            Foreground="#8B949E"
-                            FontSize="11" />
+                            MinWidth="24"
+                            MinHeight="24"
+                            Padding="4,2"
+                            ToolTip.Tip="Close tab (Ctrl+W)"
+                            AutomationProperties.Name="Close tab">
+                      <PathIcon Width="9" Height="9"
+                                Data="M19,6.41 L17.59,5 L12,10.59 L6.41,5 L5,6.41 L10.59,12 L5,17.59 L6.41,19 L12,13.41 L17.59,19 L19,17.59 L13.41,12 Z" />
+                    </Button>
                   </StackPanel>
                 </Border>
               </DataTemplate>
@@ -94,391 +154,627 @@
           </ItemsControl>
         </ScrollViewer>
 
-        <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
-          <TextBlock Text="{Binding StagedCount, StringFormat='Staged: {0}'}" Foreground="#F2CC60" FontSize="12" />
-          <TextBlock Text="{Binding UndoCount, StringFormat='Undo: {0}'}" Foreground="#D2A8FF" FontSize="12" />
-          <TextBlock Text="{Binding RedoCount, StringFormat='Redo: {0}'}" Foreground="#D2A8FF" FontSize="12" />
+        <!-- Right: Canonical Workspace Action Cluster -->
+        <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+          <!-- Staged Count Pill (only shown when > 0) -->
+          <Border Classes="BadgePill warning"
+                  IsVisible="{Binding HasStagedChanges}"
+                  ToolTip.Tip="Staged files awaiting commit">
+            <TextBlock Classes="MonoTabular"
+                       Text="{Binding StagedCount, StringFormat='Staged: {0}'}"
+                       Foreground="{DynamicResource WarningFg}"
+                       FontSize="11"
+                       FontWeight="SemiBold" />
+          </Border>
+
+          <!-- Undo / Redo -->
+          <Button Classes="SubtleButton"
+                  Content="Undo"
+                  Command="{Binding UndoCommand}"
+                  ToolTip.Tip="Undo last workspace transaction (Ctrl+Z)" />
+          <Button Classes="SubtleButton"
+                  Content="Redo"
+                  Command="{Binding RedoCommand}"
+                  ToolTip.Tip="Redo workspace transaction (Ctrl+Y)" />
+
+          <Border Classes="ToolbarSeparator" />
+
+          <!-- Primary CTA -->
+          <Button Classes="PrimaryButton"
+                  Content="{Binding PrimarySaveLabel}"
+                  Command="{Binding PrimarySaveCommand}"
+                  ToolTip.Tip="Save active edits (Ctrl+S) or Save &amp; Hot Reload (Ctrl+Shift+S)" />
+
+          <!-- Canonical Live Runtime Controls (single home in shell) -->
+          <Border Classes="ToolbarSeparator" IsVisible="{Binding CanRestartServer}" />
+          <Button Classes="SubtleButton"
+                  Content="Restart Server"
+                  IsVisible="{Binding CanRestartServer}"
+                  Command="{Binding RestartServerCommand}"
+                  ToolTip.Tip="Restart the isolated LocalExile Gateway server and wait for readiness" />
+          <Button Classes="SubtleButton"
+                  Content="Restart Client"
+                  IsVisible="{Binding CanRestartClient}"
+                  Command="{Binding RestartClientCommand}"
+                  ToolTip.Tip="Restart the isolated sandboxed PoE client and reconnect LECE" />
+
+          <!-- Secondary / Destructive Workspace Actions Flyout -->
+          <Button Classes="SubtleButton"
+                  Content="Actions ▾"
+                  AutomationProperties.Name="Workspace actions menu"
+                  ToolTip.Tip="Secondary and destructive workspace actions">
+            <Button.Flyout>
+              <MenuFlyout Placement="BottomEdgeAlignedRight">
+                <MenuItem Header="Save &amp; Hot Reload (Ctrl+Shift+S)"
+                          Command="{Binding SaveAndHotReloadActiveViewCommand}" />
+                <MenuItem Header="Commit Staged Changes"
+                          Command="{Binding CommitStagedCommand}" />
+                <MenuItem Header="Refresh Diff"
+                          Command="{Binding RefreshDiffCommand}" />
+                <Separator />
+                <MenuItem Header="Reset Active File to Stock Default"
+                          Classes="DangerMenuItem"
+                          Command="{Binding ResetActiveToDefaultCommand}"
+                          IsEnabled="{Binding CanResetActiveToDefault}" />
+                <MenuItem Header="Discard Staged Changes"
+                          Classes="DangerMenuItem"
+                          Command="{Binding DiscardStagedCommand}" />
+              </MenuFlyout>
+            </Button.Flyout>
+          </Button>
         </StackPanel>
       </Grid>
     </Border>
 
-    <!-- Bottom Live Connection & Undo/Redo Status Bar -->
-    <Border DockPanel.Dock="Bottom" Background="#1C2026" BorderBrush="#2D333D" BorderThickness="0,1,0,0" Padding="12,6">
+    <!-- Bottom Live Connection & Workspace Status Bar -->
+    <Border DockPanel.Dock="Bottom"
+            Background="{DynamicResource SurfaceRaised}"
+            BorderBrush="{DynamicResource BorderSubtle}"
+            BorderThickness="0,1,0,0"
+            Padding="12,5">
       <Grid ColumnDefinitions="*,Auto,Auto,Auto">
-        <TextBlock Grid.Column="0" Text="{Binding StatusMessage}" Foreground="#C9D1D9" FontSize="12" VerticalAlignment="Center" />
-        <TextBlock Grid.Column="1" Text="{Binding LiveBridge.ClientStatus, StringFormat='LECE: {0}'}" Foreground="#8AB4F8" FontSize="12" Margin="16,0,0,0" VerticalAlignment="Center" />
-        <TextBlock Grid.Column="2" Text="{Binding LiveBridge.ServerStatus, StringFormat='Core RPC: {0}'}" Foreground="#81C995" FontSize="12" Margin="16,0,0,0" VerticalAlignment="Center" />
-        <TextBlock Grid.Column="3" Text="{Binding WorkspaceRoot}" Foreground="#8B949E" FontSize="12" Margin="16,0,0,0" VerticalAlignment="Center" />
+        <TextBlock Grid.Column="0"
+                   Text="{Binding StatusMessage}"
+                   Foreground="{DynamicResource TextSecondary}"
+                   FontSize="12"
+                   TextTrimming="CharacterEllipsis"
+                   VerticalAlignment="Center" />
+
+        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" Margin="16,0,0,0" VerticalAlignment="Center">
+          <Ellipse Width="6" Height="6" Fill="{DynamicResource AccentFg}" VerticalAlignment="Center" />
+          <TextBlock Text="{Binding LiveBridge.ClientStatus, StringFormat='LECE: {0}'}"
+                     Foreground="{DynamicResource AccentFg}"
+                     FontSize="11"
+                     VerticalAlignment="Center" />
+        </StackPanel>
+
+        <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" Margin="16,0,0,0" VerticalAlignment="Center">
+          <Ellipse Width="6" Height="6" Fill="{DynamicResource SuccessFg}" VerticalAlignment="Center" />
+          <TextBlock Text="{Binding LiveBridge.ServerStatus, StringFormat='Core RPC: {0}'}"
+                     Foreground="{DynamicResource SuccessFg}"
+                     FontSize="11"
+                     VerticalAlignment="Center" />
+        </StackPanel>
+
+        <TextBlock Grid.Column="3"
+                   Classes="MonoTabular"
+                   Text="{Binding WorkspaceRoot}"
+                   Foreground="{DynamicResource TextMuted}"
+                   FontSize="11"
+                   MaxWidth="280"
+                   TextTrimming="CharacterEllipsis"
+                   ToolTip.Tip="{Binding WorkspaceRoot}"
+                   Margin="16,0,0,0"
+                   VerticalAlignment="Center" />
       </Grid>
     </Border>
 
-    <!-- Left Navigation Rail & Workspace Explorer -->
-    <Border DockPanel.Dock="Left" Width="230" Background="#1A1D23" BorderBrush="#2D333D" BorderThickness="0,0,1,0" Padding="10">
-      <StackPanel Spacing="6">
-        <TextBlock Text="WORKSPACE VIEWS" FontWeight="SemiBold" FontSize="11" Foreground="#8B949E" Margin="4,4,4,6" />
+    <!-- Main Resizable Shell: Left Navigation Rail | Splitter | Active Workspace -->
+    <Grid x:Name="ShellSplitGrid">
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="220" MinWidth="0" MaxWidth="320" />
+        <ColumnDefinition Width="6" />
+        <ColumnDefinition Width="*" MinWidth="560" />
+      </Grid.ColumnDefinitions>
 
-        <Button Content="Workspace Explorer (VFS)"
-                Classes="nav-item"
-                Classes.active="{Binding IsAssetsVfsSelected}"
-                HorizontalAlignment="Stretch"
-                HorizontalContentAlignment="Left"
-                Command="{Binding SelectSectionCommand}"
-                CommandParameter="AssetsVfs" />
+      <!-- Left Navigation Rail -->
+      <Border Grid.Column="0"
+              IsVisible="{Binding IsNavRailExpanded}"
+              Background="{DynamicResource SurfaceRaised}"
+              BorderBrush="{DynamicResource BorderSubtle}"
+              BorderThickness="0,0,1,0"
+              Padding="8,10">
+        <ScrollViewer VerticalScrollBarVisibility="Auto">
+          <StackPanel Spacing="4">
+            <TextBlock Text="WORKSPACE"
+                       FontWeight="SemiBold"
+                       FontSize="11"
+                       Foreground="{DynamicResource TextMuted}"
+                       Margin="8,2,8,6" />
 
-        <Button Content="Passive &amp; Atlas Trees (.psg)"
-                Classes="nav-item"
-                Classes.active="{Binding IsPassiveTreesNavSelected}"
-                HorizontalAlignment="Stretch"
-                HorizontalContentAlignment="Left"
-                Command="{Binding OpenPassiveTreesCommand}" />
+            <Button Content="Workspace Explorer (VFS)"
+                    Classes="nav-item"
+                    Classes.active="{Binding IsAssetsVfsSelected}"
+                    Command="{Binding SelectSectionCommand}"
+                    CommandParameter="AssetsVfs" />
 
-        <Button Content="Data / SQLite Tables"
-                Classes="nav-item"
-                Classes.active="{Binding IsDataSqliteSelected}"
-                HorizontalAlignment="Stretch"
-                HorizontalContentAlignment="Left"
-                Command="{Binding SelectSectionCommand}"
-                CommandParameter="DataSqlite" />
+            <Button Content="Passive &amp; Atlas Trees (.psg)"
+                    Classes="nav-item"
+                    Classes.active="{Binding IsPassiveTreesNavSelected}"
+                    Command="{Binding OpenPassiveTreesCommand}" />
 
-        <Button Content="Interactive Graph Editor"
-                Classes="nav-item"
-                Classes.active="{Binding IsInteractiveGraphNavSelected}"
-                HorizontalAlignment="Stretch"
-                HorizontalContentAlignment="Left"
-                Command="{Binding SelectSectionCommand}"
-                CommandParameter="GraphsLayouts" />
+            <Button Content="Data / SQLite Tables"
+                    Classes="nav-item"
+                    Classes.active="{Binding IsDataSqliteSelected}"
+                    Command="{Binding SelectSectionCommand}"
+                    CommandParameter="DataSqlite" />
 
-        <Button Content="Structured Asset Inspector"
-                Classes="nav-item"
-                Classes.active="{Binding IsObjectsGealSelected}"
-                HorizontalAlignment="Stretch"
-                HorizontalContentAlignment="Left"
-                Command="{Binding SelectSectionCommand}"
-                CommandParameter="ObjectsGeal" />
+            <Button Content="Interactive Graph Editor"
+                    Classes="nav-item"
+                    Classes.active="{Binding IsInteractiveGraphNavSelected}"
+                    Command="{Binding SelectSectionCommand}"
+                    CommandParameter="GraphsLayouts" />
 
-        <Button Content="Shaders, Materials &amp; Env"
-                Classes="nav-item"
-                Classes.active="{Binding IsShaderEnvSelected}"
-                HorizontalAlignment="Stretch"
-                HorizontalContentAlignment="Left"
-                Command="{Binding SelectSectionCommand}"
-                CommandParameter="ShaderEnv" />
+            <Button Content="Structured Asset Inspector"
+                    Classes="nav-item"
+                    Classes.active="{Binding IsObjectsGealSelected}"
+                    Command="{Binding SelectSectionCommand}"
+                    CommandParameter="ObjectsGeal" />
 
-        <Button Content="Undo / Redo &amp; Diff"
-                Classes="nav-item"
-                Classes.active="{Binding IsUndoDiffSelected}"
-                HorizontalAlignment="Stretch"
-                HorizontalContentAlignment="Left"
-                Command="{Binding SelectSectionCommand}"
-                CommandParameter="UndoDiff" />
+            <Button Content="Shaders, Materials &amp; Env"
+                    Classes="nav-item"
+                    Classes.active="{Binding IsShaderEnvSelected}"
+                    Command="{Binding SelectSectionCommand}"
+                    CommandParameter="ShaderEnv" />
 
-        <Button Content="Live Bridge Panel"
-                Classes="nav-item"
-                Classes.active="{Binding IsLiveInspectorSelected}"
-                HorizontalAlignment="Stretch"
-                HorizontalContentAlignment="Left"
-                Command="{Binding SelectSectionCommand}"
-                CommandParameter="LiveInspector" />
+            <Border Classes="SectionDivider" />
 
-        <Button Content="MCP &amp; External Tools"
-                Classes="nav-item"
-                Classes.active="{Binding IsMcpStatusSelected}"
-                HorizontalAlignment="Stretch"
-                HorizontalContentAlignment="Left"
-                Command="{Binding SelectSectionCommand}"
-                CommandParameter="McpStatus" />
-      </StackPanel>
-    </Border>
+            <Button Content="Undo / Redo &amp; Diff"
+                    Classes="nav-item"
+                    Classes.active="{Binding IsUndoDiffSelected}"
+                    Command="{Binding SelectSectionCommand}"
+                    CommandParameter="UndoDiff" />
 
-    <!-- Main Workspace Area -->
-    <Grid RowDefinitions="Auto,*" Margin="14">
-      <TextBlock Grid.Row="0" Text="{Binding ActiveSectionTitle}" FontSize="18" FontWeight="SemiBold" Foreground="#F0F6FC" Margin="0,0,0,10" />
+            <Button Content="Live Bridge Panel"
+                    Classes="nav-item"
+                    Classes.active="{Binding IsLiveInspectorSelected}"
+                    Command="{Binding SelectSectionCommand}"
+                    CommandParameter="LiveInspector" />
 
-      <!-- 1. Assets & VFS Explorer -->
-      <Grid Grid.Row="1" IsVisible="{Binding IsAssetsVfsSelected}" ColumnDefinitions="360,12,*" RowDefinitions="Auto,8,*">
-        <WrapPanel Grid.Row="0" Grid.ColumnSpan="3" Orientation="Horizontal">
-          <TextBox x:Name="VfsSearchBox" Width="240" PlaceholderText="Search virtual paths..." Text="{Binding SearchQuery}" Margin="0,0,8,4" />
-          <TextBox Width="110" PlaceholderText=".ui / .psg / .dds" Text="{Binding ExtensionFilter}" Margin="0,0,8,4" />
-          <Button Content="Refresh" Command="{Binding RefreshAssetsCommand}" Margin="0,0,8,4" />
-          <Button Content="Open In Tab" Command="{Binding OpenAssetTabCommand}" Margin="0,0,8,4" />
-          <Button Content="Validate Selected" Command="{Binding ValidateSelectedAssetCommand}" Margin="0,0,8,4" />
-          <Button Content="Save to Workspace"
-                  IsVisible="{Binding CanStageTextEdit}"
-                  Command="{Binding StageAssetEditCommand}"
-                  Margin="0,0,8,4" />
-          <Button Content="Save &amp; Hot Reload"
-                  IsVisible="{Binding CanStageTextEdit}"
-                  Command="{Binding SaveAndHotReloadActiveViewCommand}"
-                  ToolTip.Tip="Save to workspace overlay and trigger LECE hot-reload (Ctrl+Shift+S)"
-                  Margin="0,0,8,4" />
-          <Button Content="Open in Graph Editor"
-                  IsVisible="{Binding CanOpenInGraphEditor}"
-                  Command="{Binding OpenSelectedInGraphEditorCommand}"
-                  Margin="0,0,8,4" />
-          <Button Content="Open in Data Table"
-                  IsVisible="{Binding IsDatPreviewVisible}"
-                  Command="{Binding OpenSelectedInDataTablesCommand}"
-                  Margin="0,0,8,4" />
-          <TextBlock Text="{Binding ValidationSummary}" VerticalAlignment="Center" Foreground="#D2A8FF" Margin="4,0,0,4" />
-        </WrapPanel>
+            <Button Content="MCP &amp; External Tools"
+                    Classes="nav-item"
+                    Classes.active="{Binding IsMcpStatusSelected}"
+                    Command="{Binding SelectSectionCommand}"
+                    CommandParameter="McpStatus" />
+          </StackPanel>
+        </ScrollViewer>
+      </Border>
 
-        <Border Grid.Row="2" Grid.Column="0" Background="#1B1F26" BorderBrush="#2D333D" BorderThickness="1" CornerRadius="4">
-          <ListBox ItemsSource="{Binding AssetEntries}"
-                   SelectedItem="{Binding SelectedAsset}"
-                   Background="Transparent"
-                   ScrollViewer.HorizontalScrollBarVisibility="Auto">
-            <ListBox.ItemTemplate>
-              <DataTemplate>
-                <StackPanel Orientation="Horizontal" Spacing="6" ToolTip.Tip="{Binding VirtualPath}">
-                  <TextBlock Text="{Binding VirtualPath}" Foreground="#E6EDF3" />
-                  <TextBlock Text="{Binding Source, StringFormat='[{0}]'}" Foreground="#8B949E" FontSize="11" />
-                </StackPanel>
-              </DataTemplate>
-            </ListBox.ItemTemplate>
-          </ListBox>
-        </Border>
+      <GridSplitter Grid.Column="1"
+                    Classes="PaneSplitter"
+                    IsVisible="{Binding IsNavRailExpanded}"
+                    AutomationProperties.Name="Resize workspace sidebar" />
 
-        <Grid Grid.Row="2" Grid.Column="2" RowDefinitions="Auto,6,*">
+      <!-- Main Workspace Area -->
+      <Grid Grid.Column="2" RowDefinitions="Auto,*" Margin="12,10,12,12">
+        <TextBlock Grid.Row="0"
+                   Text="{Binding ActiveSectionTitle}"
+                   FontSize="16"
+                   FontWeight="SemiBold"
+                   Foreground="{DynamicResource TextPrimary}"
+                   Margin="0,0,0,8" />
+
+        <!-- 1. Assets & VFS Explorer -->
+        <Grid Grid.Row="1" IsVisible="{Binding IsAssetsVfsSelected}" RowDefinitions="Auto,8,*">
+          <WrapPanel Grid.Row="0" Orientation="Horizontal">
+            <TextBox x:Name="VfsSearchBox"
+                     Width="240"
+                     PlaceholderText="Search virtual paths…"
+                     Text="{Binding SearchQuery}"
+                     Margin="0,0,8,4" />
+            <TextBox Width="110"
+                     PlaceholderText=".ui / .psg / .dds…"
+                     Text="{Binding ExtensionFilter}"
+                     Margin="0,0,8,4" />
+            <Button Classes="SubtleButton" Content="Refresh" Command="{Binding RefreshAssetsCommand}" Margin="0,0,6,4" />
+            <Button Classes="SubtleButton" Content="Open in Tab" Command="{Binding OpenAssetTabCommand}" Margin="0,0,6,4" />
+            <Button Classes="SubtleButton" Content="Validate" Command="{Binding ValidateSelectedAssetCommand}" Margin="0,0,6,4" />
+            <Button Classes="PrimaryButton"
+                    Content="Stage Text Edit"
+                    IsVisible="{Binding CanStageTextEdit}"
+                    Command="{Binding StageAssetEditCommand}"
+                    Margin="0,0,6,4" />
+            <Button Classes="SubtleButton"
+                    Content="Open in Graph Editor"
+                    IsVisible="{Binding CanOpenInGraphEditor}"
+                    Command="{Binding OpenSelectedInGraphEditorCommand}"
+                    Margin="0,0,6,4" />
+            <Button Classes="SubtleButton"
+                    Content="Open in Data Table"
+                    IsVisible="{Binding IsDatPreviewVisible}"
+                    Command="{Binding OpenSelectedInDataTablesCommand}"
+                    Margin="0,0,6,4" />
+            <TextBlock Text="{Binding ValidationSummary}"
+                       VerticalAlignment="Center"
+                       Foreground="{DynamicResource InfoFg}"
+                       FontSize="12"
+                       Margin="4,0,0,4" />
+          </WrapPanel>
+
+          <Grid Grid.Row="2">
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="340" MinWidth="200" MaxWidth="560" />
+              <ColumnDefinition Width="6" />
+              <ColumnDefinition Width="*" MinWidth="260" />
+            </Grid.ColumnDefinitions>
+
+            <Border Grid.Column="0"
+                    Background="{DynamicResource SurfaceRaised}"
+                    BorderBrush="{DynamicResource BorderSubtle}"
+                    BorderThickness="1"
+                    CornerRadius="4">
+              <ListBox ItemsSource="{Binding AssetEntries}"
+                       SelectedItem="{Binding SelectedAsset}"
+                       Background="Transparent"
+                       ScrollViewer.HorizontalScrollBarVisibility="Auto">
+                <ListBox.ItemTemplate>
+                  <DataTemplate>
+                    <StackPanel Orientation="Horizontal" Spacing="6" ToolTip.Tip="{Binding VirtualPath}">
+                      <TextBlock Text="{Binding VirtualPath}"
+                                 Foreground="{DynamicResource TextPrimary}"
+                                 TextTrimming="CharacterEllipsis" />
+                      <TextBlock Text="{Binding Source, StringFormat='[{0}]'}"
+                                 Foreground="{DynamicResource TextMuted}"
+                                 FontSize="11" />
+                    </StackPanel>
+                  </DataTemplate>
+                </ListBox.ItemTemplate>
+              </ListBox>
+            </Border>
+
+            <GridSplitter Grid.Column="1" Classes="PaneSplitter" AutomationProperties.Name="Resize VFS list" />
+
+            <Grid Grid.Column="2" RowDefinitions="Auto,6,*">
+              <Border Grid.Row="0"
+                      IsVisible="{Binding PreviewMetadataText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                      Background="{DynamicResource SurfaceRaised}"
+                      BorderBrush="{DynamicResource BorderSubtle}"
+                      BorderThickness="1"
+                      CornerRadius="4"
+                      Padding="8,5">
+                <TextBlock Text="{Binding PreviewMetadataText}"
+                           Foreground="{DynamicResource AccentFg}"
+                           FontSize="12"
+                           TextWrapping="Wrap" />
+              </Border>
+
+              <!-- DDS Texture Visual Preview -->
+              <Border Grid.Row="2"
+                      IsVisible="{Binding IsImagePreviewVisible}"
+                      Background="{DynamicResource SurfaceCanvas}"
+                      BorderBrush="{DynamicResource BorderSubtle}"
+                      BorderThickness="1"
+                      CornerRadius="4"
+                      Padding="12">
+                <Image Source="{Binding PreviewBitmap}"
+                       Stretch="Uniform"
+                       HorizontalAlignment="Center"
+                       VerticalAlignment="Center" />
+              </Border>
+
+              <!-- Text / Structured / Hex Dump Preview -->
+              <TextBox Grid.Row="2"
+                       IsVisible="{Binding IsTextPreviewVisible}"
+                       Text="{Binding AssetPreviewText}"
+                       IsReadOnly="{Binding IsTextPreviewReadOnly}"
+                       AcceptsReturn="True"
+                       TextWrapping="NoWrap"
+                       FontFamily="{StaticResource MonoFont}"
+                       Background="{DynamicResource SurfaceCanvas}"
+                       Foreground="{DynamicResource TextPrimary}" />
+            </Grid>
+          </Grid>
+        </Grid>
+
+        <!-- 1b. Dedicated Full-Pane Asset Document Tab View -->
+        <Grid Grid.Row="1" IsVisible="{Binding IsAssetDocumentSelected}" RowDefinitions="Auto,6,Auto,8,*">
           <Border Grid.Row="0"
-                  IsVisible="{Binding PreviewMetadataText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
-                  Background="#1B1F26"
-                  BorderBrush="#2D333D"
+                  Background="{DynamicResource SurfaceRaised}"
+                  BorderBrush="{DynamicResource BorderSubtle}"
                   BorderThickness="1"
                   CornerRadius="4"
-                  Padding="8,5">
-            <TextBlock Text="{Binding PreviewMetadataText}" Foreground="#8AB4F8" FontSize="12" TextWrapping="Wrap" />
+                  Padding="10,6">
+            <Grid ColumnDefinitions="*,Auto">
+              <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                <TextBlock Text="{Binding DocumentVirtualPath}"
+                           Foreground="{DynamicResource TextPrimary}"
+                           FontFamily="{StaticResource MonoFont}"
+                           FontSize="13"
+                           FontWeight="SemiBold"
+                           VerticalAlignment="Center"
+                           TextTrimming="CharacterEllipsis" />
+                <TextBlock Text="{Binding DocumentValidationSummary}"
+                           IsVisible="{Binding DocumentValidationSummary, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                           Foreground="{DynamicResource InfoFg}"
+                           FontSize="12"
+                           VerticalAlignment="Center" />
+              </StackPanel>
+              <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                <StackPanel Orientation="Horizontal" Spacing="4" IsVisible="{Binding IsDocumentImageVisible}" Margin="0,0,8,0">
+                  <Button Classes="SubtleButton" Content="Fit" Command="{Binding DocumentZoomFitCommand}" />
+                  <Button Classes="SubtleButton" Content="100%" Command="{Binding DocumentZoomActualCommand}" />
+                  <Button Classes="IconButton"
+                          Content="−"
+                          Command="{Binding DocumentZoomOutCommand}"
+                          ToolTip.Tip="Zoom out"
+                          AutomationProperties.Name="Zoom out image" />
+                  <Button Classes="IconButton"
+                          Content="+"
+                          Command="{Binding DocumentZoomInCommand}"
+                          ToolTip.Tip="Zoom in"
+                          AutomationProperties.Name="Zoom in image" />
+                  <TextBlock Classes="MonoTabular"
+                             Text="{Binding DocumentImageZoomLabel}"
+                             Foreground="{DynamicResource AccentFg}"
+                             FontSize="12"
+                             VerticalAlignment="Center"
+                             Margin="4,0,0,0" />
+                </StackPanel>
+                <Button Classes="SubtleButton" Content="Validate" Command="{Binding ValidateDocumentCommand}" />
+                <Button Classes="SubtleButton" Content="Reveal in VFS" Command="{Binding RevealDocumentInVfsCommand}" />
+                <Button Classes="PrimaryButton"
+                        Content="Stage Edit"
+                        IsVisible="{Binding CanStageDocumentTextEdit}"
+                        Command="{Binding StageDocumentEditCommand}" />
+              </StackPanel>
+            </Grid>
           </Border>
 
-          <!-- DDS Texture Visual Preview -->
           <Border Grid.Row="2"
-                  IsVisible="{Binding IsImagePreviewVisible}"
-                  Background="#0D1117"
-                  BorderBrush="#2D333D"
+                  IsVisible="{Binding DocumentMetadataText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                  Background="{DynamicResource SurfaceRaised}"
+                  BorderBrush="{DynamicResource BorderSubtle}"
+                  BorderThickness="1"
+                  CornerRadius="4"
+                  Padding="10,5">
+            <TextBlock Text="{Binding DocumentMetadataText}"
+                       Foreground="{DynamicResource AccentFg}"
+                       FontSize="12"
+                       TextWrapping="Wrap" />
+          </Border>
+
+          <!-- Full-Pane Image Document Preview -->
+          <Border Grid.Row="4"
+                  IsVisible="{Binding IsDocumentImageVisible}"
+                  Background="{DynamicResource SurfaceCanvas}"
+                  BorderBrush="{DynamicResource BorderSubtle}"
                   BorderThickness="1"
                   CornerRadius="4"
                   Padding="12">
-            <Image Source="{Binding PreviewBitmap}"
-                   Stretch="Uniform"
-                   HorizontalAlignment="Center"
-                   VerticalAlignment="Center" />
-          </Border>
-
-          <!-- Text / Structured / Hex Dump Preview -->
-          <TextBox Grid.Row="2"
-                   IsVisible="{Binding IsTextPreviewVisible}"
-                   Text="{Binding AssetPreviewText}"
-                   IsReadOnly="{Binding IsTextPreviewReadOnly}"
-                   AcceptsReturn="True"
-                   TextWrapping="NoWrap"
-                   FontFamily="Consolas, Monospace"
-                   Background="#0D1117"
-                   Foreground="#E6EDF3" />
-        </Grid>
-      </Grid>
-
-      <!-- 1b. Dedicated Full-Pane Asset Document Tab View -->
-      <Grid Grid.Row="1" IsVisible="{Binding IsAssetDocumentSelected}" RowDefinitions="Auto,6,Auto,8,*">
-        <Border Grid.Row="0" Background="#1B1F26" BorderBrush="#2D333D" BorderThickness="1" CornerRadius="4" Padding="10,6">
-          <Grid ColumnDefinitions="*,Auto">
-            <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-              <TextBlock Text="{Binding DocumentVirtualPath}"
-                         Foreground="#F0F6FC"
-                         FontFamily="Consolas, Monospace"
-                         FontSize="13"
-                         FontWeight="SemiBold"
-                         VerticalAlignment="Center"
-                         TextTrimming="CharacterEllipsis" />
-              <TextBlock Text="{Binding DocumentValidationSummary}"
-                         IsVisible="{Binding DocumentValidationSummary, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
-                         Foreground="#D2A8FF"
-                         FontSize="12"
-                         VerticalAlignment="Center" />
-            </StackPanel>
-            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-              <StackPanel Orientation="Horizontal" Spacing="4" IsVisible="{Binding IsDocumentImageVisible}" Margin="0,0,8,0">
-                <Button Content="Fit" Command="{Binding DocumentZoomFitCommand}" />
-                <Button Content="100%" Command="{Binding DocumentZoomActualCommand}" />
-                <Button Content="-" Command="{Binding DocumentZoomOutCommand}" />
-                <Button Content="+" Command="{Binding DocumentZoomInCommand}" />
-                <TextBlock Text="{Binding DocumentImageZoomLabel}" Foreground="#8AB4F8" FontSize="12" VerticalAlignment="Center" Margin="4,0,0,0" />
-              </StackPanel>
-              <Button Content="Validate" Command="{Binding ValidateDocumentCommand}" />
-              <Button Content="Reveal in VFS" Command="{Binding RevealDocumentInVfsCommand}" />
-              <Button Content="Save to Workspace"
-                      IsVisible="{Binding CanStageDocumentTextEdit}"
-                      Command="{Binding StageDocumentEditCommand}" />
-              <Button Content="Save &amp; Hot Reload"
-                      IsVisible="{Binding CanStageDocumentTextEdit}"
-                      Command="{Binding SaveAndHotReloadActiveViewCommand}"
-                      ToolTip.Tip="Save to workspace overlay and trigger LECE hot-reload (Ctrl+Shift+S)" />
-            </StackPanel>
-          </Grid>
-        </Border>
-
-        <Border Grid.Row="2"
-                IsVisible="{Binding DocumentMetadataText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
-                Background="#1B1F26"
-                BorderBrush="#2D333D"
-                BorderThickness="1"
-                CornerRadius="4"
-                Padding="10,5">
-          <TextBlock Text="{Binding DocumentMetadataText}" Foreground="#8AB4F8" FontSize="12" TextWrapping="Wrap" />
-        </Border>
-
-        <!-- Full-Pane Image Document Preview (Fit Mode) -->
-        <Border Grid.Row="4"
-                IsVisible="{Binding IsDocumentImageVisible}"
-                Background="#0D1117"
-                BorderBrush="#2D333D"
-                BorderThickness="1"
-                CornerRadius="4"
-                Padding="12">
-          <Grid>
-            <Image IsVisible="{Binding IsDocumentImageFit}"
-                   Source="{Binding DocumentBitmap}"
-                   Stretch="Uniform"
-                   HorizontalAlignment="Center"
-                   VerticalAlignment="Center" />
-            <ScrollViewer IsVisible="{Binding IsDocumentImageZoomed}"
-                          HorizontalScrollBarVisibility="Auto"
-                          VerticalScrollBarVisibility="Auto">
-              <Image Source="{Binding DocumentBitmap}"
-                     Width="{Binding DocumentImageDisplayWidth}"
-                     Height="{Binding DocumentImageDisplayHeight}"
-                     Stretch="Fill"
+            <Grid>
+              <Image IsVisible="{Binding IsDocumentImageFit}"
+                     Source="{Binding DocumentBitmap}"
+                     Stretch="Uniform"
                      HorizontalAlignment="Center"
                      VerticalAlignment="Center" />
-            </ScrollViewer>
-          </Grid>
-        </Border>
+              <ScrollViewer IsVisible="{Binding IsDocumentImageZoomed}"
+                            HorizontalScrollBarVisibility="Auto"
+                            VerticalScrollBarVisibility="Auto">
+                <Image Source="{Binding DocumentBitmap}"
+                       Width="{Binding DocumentImageDisplayWidth}"
+                       Height="{Binding DocumentImageDisplayHeight}"
+                       Stretch="Fill"
+                       HorizontalAlignment="Center"
+                       VerticalAlignment="Center" />
+              </ScrollViewer>
+            </Grid>
+          </Border>
 
-        <!-- Full-Pane Text / Code / Hex Document View -->
-        <TextBox Grid.Row="4"
-                 IsVisible="{Binding IsDocumentTextVisible}"
-                 Text="{Binding DocumentText}"
-                 IsReadOnly="{Binding IsDocumentTextReadOnly}"
-                 AcceptsReturn="True"
-                 TextWrapping="NoWrap"
-                 FontFamily="Consolas, Monospace"
-                 Background="#0D1117"
-                 Foreground="#E6EDF3" />
-      </Grid>
-
-      <!-- 2. Data / SQLite Table Editor View -->
-      <Border Grid.Row="1" IsVisible="{Binding IsDataSqliteSelected}">
-        <views:DataTableEditorView x:Name="DataTableViewControl" DataContext="{Binding DataTableEditor}" />
-      </Border>
-
-      <!-- 3. Interactive Canvas Graph Editor View (.mat, .fxgraph, .psg, .dgr, .tgr) -->
-      <Border Grid.Row="1" IsVisible="{Binding IsGraphsLayoutsSelected}">
-        <views:GraphEditorView x:Name="GraphEditorViewControl" DataContext="{Binding GraphEditor}" />
-      </Border>
-
-      <!-- 4. Structured Asset Inspector View (.ui, .env, .ot/.ao/.it, .geal, .mat, .fxgraph, .ffx) -->
-      <Border Grid.Row="1" IsVisible="{Binding IsObjectsGealSelected}">
-        <views:StructuredAssetInspectorView x:Name="StructuredInspectorViewControl" DataContext="{Binding StructuredInspector}" />
-      </Border>
-
-      <!-- 5. Shaders, Materials & Env Quick Patch View -->
-      <Grid Grid.Row="1" IsVisible="{Binding IsShaderEnvSelected}" ColumnDefinitions="340,12,*" RowDefinitions="Auto,8,*">
-        <StackPanel Grid.Row="0" Grid.ColumnSpan="3" Orientation="Horizontal" Spacing="8">
-          <Button Content="Inspect" Command="{Binding InspectSelectedShaderEnvCommand}" />
-          <TextBox Width="200" PlaceholderText="Env JSON path (e.g. fog.density)" Text="{Binding EnvPatchJsonPath}" />
-          <TextBox Width="140" PlaceholderText="Value" Text="{Binding EnvPatchValue}" />
-          <Button Content="Patch .env" Command="{Binding PatchSelectedEnvCommand}" />
-          <Button Content="Save &amp; Hot Reload" Command="{Binding SaveAndHotReloadActiveViewCommand}" ToolTip.Tip="Patch, commit, and hot-reload via LECE (Ctrl+Shift+S)" />
-        </StackPanel>
-
-        <Border Grid.Row="2" Grid.Column="0" Background="#1B1F26" BorderBrush="#2D333D" BorderThickness="1" CornerRadius="4">
-          <ListBox ItemsSource="{Binding ShaderEnvAssets}"
-                   SelectedItem="{Binding SelectedShaderEnvAsset}"
-                   Background="Transparent"
-                   ScrollViewer.HorizontalScrollBarVisibility="Auto">
-            <ListBox.ItemTemplate>
-              <DataTemplate>
-                <TextBlock Text="{Binding VirtualPath}" ToolTip.Tip="{Binding VirtualPath}" Foreground="#E6EDF3" FontSize="12" TextTrimming="CharacterEllipsis" />
-              </DataTemplate>
-            </ListBox.ItemTemplate>
-          </ListBox>
-        </Border>
-
-        <TextBox Grid.Row="2" Grid.Column="2" IsReadOnly="True" AcceptsReturn="True" FontFamily="Consolas, Monospace" Text="{Binding ShaderEnvInspectionText}" Background="#0D1117" Foreground="#E6EDF3" />
-      </Grid>
-
-      <!-- 6. Undo / Redo & Diff -->
-      <Grid Grid.Row="1" IsVisible="{Binding IsUndoDiffSelected}" ColumnDefinitions="320,12,*" RowDefinitions="Auto,8,*">
-        <StackPanel Grid.Row="0" Grid.ColumnSpan="3" Orientation="Horizontal" Spacing="8">
-          <Button Content="Undo" Command="{Binding UndoCommand}" />
-          <Button Content="Redo" Command="{Binding RedoCommand}" />
-          <Button Content="Commit Staged" Command="{Binding CommitStagedCommand}" />
-          <Button Content="Save &amp; Hot Reload" Command="{Binding SaveAndHotReloadActiveViewCommand}" ToolTip.Tip="Save active edits and push live hot-reload (Ctrl+Shift+S)" />
-          <Button Content="Discard Staged" Command="{Binding DiscardStagedCommand}" />
-          <Button Content="Refresh Diff" Command="{Binding RefreshDiffCommand}" />
-        </StackPanel>
-
-        <Grid Grid.Row="2" Grid.Column="0" Background="#1B1F26">
-          <ListBox ItemsSource="{Binding TransactionHistory}" Background="Transparent">
-            <ListBox.ItemTemplate>
-              <DataTemplate>
-                <StackPanel Spacing="2">
-                  <TextBlock Text="{Binding Id}" FontWeight="SemiBold" Foreground="#8AB4F8" />
-                  <TextBlock Text="{Binding Description}" Foreground="#E6EDF3" FontSize="12" />
-                  <TextBlock Text="{Binding DiffSummary}" Foreground="#8B949E" FontSize="11" />
-                </StackPanel>
-              </DataTemplate>
-            </ListBox.ItemTemplate>
-          </ListBox>
-          <TextBlock Text="No transactions yet.&#10;Make an edit in any tab to see staged changes and diffs here."
-                     IsVisible="{Binding HasNoTransactions}"
-                     Foreground="#8B949E"
-                     FontSize="12"
-                     TextWrapping="Wrap"
-                     HorizontalAlignment="Center"
-                     VerticalAlignment="Center"
-                     TextAlignment="Center"
-                     Margin="16"
-                     IsHitTestVisible="False" />
+          <!-- Full-Pane Text / Code / Hex Document View -->
+          <TextBox Grid.Row="4"
+                   IsVisible="{Binding IsDocumentTextVisible}"
+                   Text="{Binding DocumentText}"
+                   IsReadOnly="{Binding IsDocumentTextReadOnly}"
+                   AcceptsReturn="True"
+                   TextWrapping="NoWrap"
+                   FontFamily="{StaticResource MonoFont}"
+                   Background="{DynamicResource SurfaceCanvas}"
+                   Foreground="{DynamicResource TextPrimary}" />
         </Grid>
 
-        <TextBox Grid.Row="2" Grid.Column="2" IsReadOnly="True" AcceptsReturn="True" FontFamily="Consolas, Monospace" Text="{Binding UnifiedDiffText}" Background="#0D1117" Foreground="#E6EDF3" />
-      </Grid>
+        <!-- 2. Data / SQLite Table Editor View -->
+        <Border Grid.Row="1" IsVisible="{Binding IsDataSqliteSelected}">
+          <views:DataTableEditorView x:Name="DataTableViewControl" DataContext="{Binding DataTableEditor}" />
+        </Border>
 
-      <!-- 7. Live Bridge Panel View -->
-      <Border Grid.Row="1" IsVisible="{Binding IsLiveInspectorSelected}">
-        <views:LiveBridgePanelView DataContext="{Binding LiveBridge}" />
-      </Border>
+        <!-- 3. Interactive Canvas Graph Editor View (.mat, .fxgraph, .psg, .dgr, .tgr) -->
+        <Border Grid.Row="1" IsVisible="{Binding IsGraphsLayoutsSelected}">
+          <views:GraphEditorView x:Name="GraphEditorViewControl" DataContext="{Binding GraphEditor}" />
+        </Border>
 
-      <!-- 8. MCP Agent & External Tools Status -->
-      <ScrollViewer Grid.Row="1" IsVisible="{Binding IsMcpStatusSelected}" VerticalScrollBarVisibility="Auto">
-        <StackPanel Spacing="10">
-          <TextBlock Text="{Binding OfflineToolCount, StringFormat='Offline MCP Server (le-editor-mcp) — {0} tools'}" FontWeight="SemiBold" Foreground="#E6EDF3" />
-          <TextBox IsReadOnly="True" FontFamily="Consolas, Monospace" Text="{Binding OfflineMcpCommand}" />
+        <!-- 4. Structured Asset Inspector View (.ui, .env, .ot/.ao/.it, .geal, .mat, .fxgraph, .ffx) -->
+        <Border Grid.Row="1" IsVisible="{Binding IsObjectsGealSelected}">
+          <views:StructuredAssetInspectorView x:Name="StructuredInspectorViewControl" DataContext="{Binding StructuredInspector}" />
+        </Border>
 
-          <TextBlock Text="{Binding LiveToolCount, StringFormat='Live MCP Server (le-live-mcp) — {0} tools'}" FontWeight="SemiBold" Foreground="#E6EDF3" Margin="0,6,0,0" />
-          <TextBox IsReadOnly="True" FontFamily="Consolas, Monospace" Text="{Binding LiveMcpCommand}" />
-
-          <StackPanel Orientation="Horizontal" Spacing="10" Margin="0,8,0,0">
-            <TextBlock Text="Zero-GPL External CLI Tools (PATH Detection)" FontWeight="SemiBold" Foreground="#E6EDF3" VerticalAlignment="Center" />
-            <Button Content="Re-scan PATH" Command="{Binding RefreshExternalToolsCommand}" />
+        <!-- 5. Shaders, Materials & Env Quick Patch View -->
+        <Grid Grid.Row="1" IsVisible="{Binding IsShaderEnvSelected}" RowDefinitions="Auto,8,*">
+          <StackPanel Grid.Row="0" Orientation="Horizontal" Spacing="8">
+            <Button Classes="SubtleButton" Content="Inspect" Command="{Binding InspectSelectedShaderEnvCommand}" />
+            <TextBox Width="220" PlaceholderText="Env JSON path (e.g. fog.density)…" Text="{Binding EnvPatchJsonPath}" />
+            <TextBox Width="140" PlaceholderText="Value…" Text="{Binding EnvPatchValue}" />
+            <Button Classes="PrimaryButton" Content="Patch .env" Command="{Binding PatchSelectedEnvCommand}" />
           </StackPanel>
 
-          <ListBox ItemsSource="{Binding ExternalTools}" Height="200" Background="#1B1F26">
-            <ListBox.ItemTemplate>
-              <DataTemplate>
-                <StackPanel Orientation="Horizontal" Spacing="10">
-                  <TextBlock Text="{Binding Id}" FontWeight="SemiBold" Width="120" Foreground="#8AB4F8" />
-                  <TextBlock Text="{Binding Available, StringFormat='Available: {0}'}" Width="115" Foreground="#81C995" />
-                  <TextBlock Text="{Binding LicenseCategory}" Width="240" Foreground="#D2A8FF" />
-                  <TextBlock Text="{Binding ResolvedPath}" Foreground="#8B949E" />
-                </StackPanel>
-              </DataTemplate>
-            </ListBox.ItemTemplate>
-          </ListBox>
+          <Grid Grid.Row="2">
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="320" MinWidth="180" MaxWidth="520" />
+              <ColumnDefinition Width="6" />
+              <ColumnDefinition Width="*" MinWidth="240" />
+            </Grid.ColumnDefinitions>
 
-          <TextBlock Text="{Binding LiveBridge.ClientStatus, StringFormat='LECE Client Bridge: {0}'}" Foreground="#8AB4F8" Margin="0,4,0,0" />
-          <TextBlock Text="{Binding LiveBridge.ServerStatus, StringFormat='Core Gateway Bridge: {0}'}" Foreground="#81C995" />
-        </StackPanel>
-      </ScrollViewer>
+            <Border Grid.Column="0"
+                    Background="{DynamicResource SurfaceRaised}"
+                    BorderBrush="{DynamicResource BorderSubtle}"
+                    BorderThickness="1"
+                    CornerRadius="4">
+              <ListBox ItemsSource="{Binding ShaderEnvAssets}"
+                       SelectedItem="{Binding SelectedShaderEnvAsset}"
+                       Background="Transparent"
+                       ScrollViewer.HorizontalScrollBarVisibility="Auto">
+                <ListBox.ItemTemplate>
+                  <DataTemplate>
+                    <TextBlock Text="{Binding VirtualPath}"
+                               ToolTip.Tip="{Binding VirtualPath}"
+                               Foreground="{DynamicResource TextPrimary}"
+                               FontSize="12"
+                               TextTrimming="CharacterEllipsis" />
+                  </DataTemplate>
+                </ListBox.ItemTemplate>
+              </ListBox>
+            </Border>
+
+            <GridSplitter Grid.Column="1" Classes="PaneSplitter" AutomationProperties.Name="Resize shader asset list" />
+
+            <TextBox Grid.Column="2"
+                     IsReadOnly="True"
+                     AcceptsReturn="True"
+                     FontFamily="{StaticResource MonoFont}"
+                     Text="{Binding ShaderEnvInspectionText}"
+                     Background="{DynamicResource SurfaceCanvas}"
+                     Foreground="{DynamicResource TextPrimary}" />
+          </Grid>
+        </Grid>
+
+        <!-- 6. Undo / Redo & Diff -->
+        <Grid Grid.Row="1" IsVisible="{Binding IsUndoDiffSelected}" RowDefinitions="Auto,8,*">
+          <StackPanel Grid.Row="0" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+            <Button Classes="SubtleButton" Content="Refresh Diff" Command="{Binding RefreshDiffCommand}" />
+            <Border Classes="ToolbarSeparator" />
+            <Button Classes="PrimaryButton" Content="Commit Staged" Command="{Binding CommitStagedCommand}" />
+            <Button Classes="DangerButton" Content="Discard Staged" Command="{Binding DiscardStagedCommand}" />
+            <TextBlock Classes="MonoTabular"
+                       Text="{Binding UndoCount, StringFormat='Undo: {0}'}"
+                       Foreground="{DynamicResource TextMuted}"
+                       FontSize="12"
+                       VerticalAlignment="Center"
+                       Margin="8,0,0,0" />
+            <TextBlock Classes="MonoTabular"
+                       Text="{Binding RedoCount, StringFormat='Redo: {0}'}"
+                       Foreground="{DynamicResource TextMuted}"
+                       FontSize="12"
+                       VerticalAlignment="Center" />
+          </StackPanel>
+
+          <Grid Grid.Row="2">
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="320" MinWidth="180" MaxWidth="520" />
+              <ColumnDefinition Width="6" />
+              <ColumnDefinition Width="*" MinWidth="240" />
+            </Grid.ColumnDefinitions>
+
+            <Border Grid.Column="0"
+                    Background="{DynamicResource SurfaceRaised}"
+                    BorderBrush="{DynamicResource BorderSubtle}"
+                    BorderThickness="1"
+                    CornerRadius="4">
+              <Grid>
+                <ListBox ItemsSource="{Binding TransactionHistory}" Background="Transparent">
+                  <ListBox.ItemTemplate>
+                    <DataTemplate>
+                      <StackPanel Spacing="2">
+                        <TextBlock Classes="MonoTabular" Text="{Binding Id}" FontWeight="SemiBold" Foreground="{DynamicResource AccentFg}" />
+                        <TextBlock Text="{Binding Description}" Foreground="{DynamicResource TextPrimary}" FontSize="12" />
+                        <TextBlock Text="{Binding DiffSummary}" Foreground="{DynamicResource TextMuted}" FontSize="11" />
+                      </StackPanel>
+                    </DataTemplate>
+                  </ListBox.ItemTemplate>
+                </ListBox>
+                <TextBlock Text="No transactions yet.&#10;Edit any asset to review staged changes and unified diffs here."
+                           IsVisible="{Binding HasNoTransactions}"
+                           Foreground="{DynamicResource TextMuted}"
+                           FontSize="12"
+                           TextWrapping="Wrap"
+                           HorizontalAlignment="Center"
+                           VerticalAlignment="Center"
+                           TextAlignment="Center"
+                           Margin="16"
+                           IsHitTestVisible="False" />
+              </Grid>
+            </Border>
+
+            <GridSplitter Grid.Column="1" Classes="PaneSplitter" AutomationProperties.Name="Resize transaction list" />
+
+            <TextBox Grid.Column="2"
+                     IsReadOnly="True"
+                     AcceptsReturn="True"
+                     FontFamily="{StaticResource MonoFont}"
+                     Text="{Binding UnifiedDiffText}"
+                     Background="{DynamicResource SurfaceCanvas}"
+                     Foreground="{DynamicResource TextPrimary}" />
+          </Grid>
+        </Grid>
+
+        <!-- 7. Live Bridge Panel View -->
+        <Border Grid.Row="1" IsVisible="{Binding IsLiveInspectorSelected}">
+          <views:LiveBridgePanelView DataContext="{Binding LiveBridge}" />
+        </Border>
+
+        <!-- 8. MCP Agent & External Tools Status -->
+        <ScrollViewer Grid.Row="1" IsVisible="{Binding IsMcpStatusSelected}" VerticalScrollBarVisibility="Auto">
+          <StackPanel Spacing="10">
+            <TextBlock Text="{Binding OfflineToolCount, StringFormat='Offline MCP Server (le-editor-mcp) — {0} tools'}"
+                       FontWeight="SemiBold"
+                       Foreground="{DynamicResource TextPrimary}" />
+            <TextBox IsReadOnly="True"
+                     FontFamily="{StaticResource MonoFont}"
+                     Background="{DynamicResource SurfaceCanvas}"
+                     Foreground="{DynamicResource TextPrimary}"
+                     Text="{Binding OfflineMcpCommand}" />
+
+            <TextBlock Text="{Binding LiveToolCount, StringFormat='Live MCP Server (le-live-mcp) — {0} tools'}"
+                       FontWeight="SemiBold"
+                       Foreground="{DynamicResource TextPrimary}"
+                       Margin="0,6,0,0" />
+            <TextBox IsReadOnly="True"
+                     FontFamily="{StaticResource MonoFont}"
+                     Background="{DynamicResource SurfaceCanvas}"
+                     Foreground="{DynamicResource TextPrimary}"
+                     Text="{Binding LiveMcpCommand}" />
+
+            <StackPanel Orientation="Horizontal" Spacing="10" Margin="0,8,0,0">
+              <TextBlock Text="Zero-GPL External CLI Tools (PATH Detection)"
+                         FontWeight="SemiBold"
+                         Foreground="{DynamicResource TextPrimary}"
+                         VerticalAlignment="Center" />
+              <Button Classes="SubtleButton" Content="Re-scan PATH" Command="{Binding RefreshExternalToolsCommand}" />
+            </StackPanel>
+
+            <Border Background="{DynamicResource SurfaceRaised}"
+                    BorderBrush="{DynamicResource BorderSubtle}"
+                    BorderThickness="1"
+                    CornerRadius="4">
+              <ListBox ItemsSource="{Binding ExternalTools}" Height="200" Background="Transparent">
+                <ListBox.ItemTemplate>
+                  <DataTemplate>
+                    <StackPanel Orientation="Horizontal" Spacing="10">
+                      <TextBlock Classes="MonoTabular" Text="{Binding Id}" FontWeight="SemiBold" Width="120" Foreground="{DynamicResource AccentFg}" />
+                      <TextBlock Text="{Binding Available, StringFormat='Available: {0}'}" Width="115" Foreground="{DynamicResource SuccessFg}" />
+                      <TextBlock Text="{Binding LicenseCategory}" Width="240" Foreground="{DynamicResource InfoFg}" />
+                      <TextBlock Classes="MonoTabular" Text="{Binding ResolvedPath}" Foreground="{DynamicResource TextMuted}" />
+                    </StackPanel>
+                  </DataTemplate>
+                </ListBox.ItemTemplate>
+              </ListBox>
+            </Border>
+
+            <StackPanel Orientation="Horizontal" Spacing="20" Margin="0,4,0,0">
+              <TextBlock Text="{Binding LiveBridge.ClientStatus, StringFormat='LECE Client Bridge: {0}'}" Foreground="{DynamicResource AccentFg}" />
+              <TextBlock Text="{Binding LiveBridge.ServerStatus, StringFormat='Core Gateway Bridge: {0}'}" Foreground="{DynamicResource SuccessFg}" />
+            </StackPanel>
+          </StackPanel>
+        </ScrollViewer>
+      </Grid>
     </Grid>
   </DockPanel>
 </Window>

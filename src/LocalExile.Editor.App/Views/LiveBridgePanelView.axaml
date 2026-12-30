@@ -1,84 +1,127 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              x:Class="LocalExile.Editor.App.Views.LiveBridgePanelView">
-  <Grid RowDefinitions="Auto,10,*" ColumnDefinitions="*,10,*">
+  <Grid RowDefinitions="Auto,10,*">
     <!-- Endpoint Configuration & Connection Bar -->
-    <Border Grid.Row="0" Grid.ColumnSpan="3" Background="#1B1F26" BorderBrush="#2D333D" BorderThickness="1" CornerRadius="4" Padding="10">
+    <Border Grid.Row="0"
+            Background="{DynamicResource SurfaceRaised}"
+            BorderBrush="{DynamicResource BorderSubtle}"
+            BorderThickness="1"
+            CornerRadius="4"
+            Padding="10">
       <StackPanel Spacing="8">
         <WrapPanel Orientation="Horizontal">
-          <TextBox Width="230" Margin="0,0,8,4" PlaceholderText="LECE Overlay URL (http://127.0.0.1:port)" Text="{Binding ClientUrlText}" />
-          <TextBox Width="180" Margin="0,0,8,4" PlaceholderText="LECE Bearer Token" Text="{Binding ClientTokenText}" />
-          <TextBox Width="230" Margin="0,0,8,4" PlaceholderText="Core RPC URL (http://127.0.0.1:port)" Text="{Binding ServerUrlText}" />
-          <TextBox Width="180" Margin="0,0,8,4" PlaceholderText="Core Bearer Token" Text="{Binding ServerTokenText}" />
-          <Button Content="Connect" Margin="0,0,8,4" Command="{Binding ConnectCommand}" />
-          <Button Content="Disconnect" Margin="0,0,8,4" Command="{Binding DisconnectCommand}" />
-          <Button Content="Restart Client" Margin="0,0,8,4" IsVisible="{Binding CanRestartClient}" Command="{Binding RestartClientCommand}" ToolTip.Tip="Safely restart the isolated sandboxed PoE client and reconnect LECE" />
-          <Button Content="Restart Server" Margin="0,0,0,4" IsVisible="{Binding CanRestartServer}" Command="{Binding RestartServerCommand}" ToolTip.Tip="Safely restart the isolated LocalExile Gateway server and wait for it to come back up" />
+          <TextBox Width="230" Margin="0,0,8,4" PlaceholderText="LECE Overlay URL (http://127.0.0.1:port)…" Text="{Binding ClientUrlText}" />
+          <TextBox Width="180" Margin="0,0,8,4" PlaceholderText="LECE Bearer Token…" Text="{Binding ClientTokenText}" />
+          <TextBox Width="230" Margin="0,0,8,4" PlaceholderText="Core RPC URL (http://127.0.0.1:port)…" Text="{Binding ServerUrlText}" />
+          <TextBox Width="180" Margin="0,0,8,4" PlaceholderText="Core Bearer Token…" Text="{Binding ServerTokenText}" />
+          <Button Classes="PrimaryButton" Content="Connect" Margin="0,0,6,4" Command="{Binding ConnectCommand}" />
+          <Button Classes="SubtleButton" Content="Disconnect" Margin="0,0,0,4" Command="{Binding DisconnectCommand}" />
         </WrapPanel>
         <StackPanel Orientation="Horizontal" Spacing="16">
-          <TextBlock Text="{Binding ClientStatus, StringFormat='LECE (E-LECE-01): {0}'}" Foreground="#8AB4F8" FontSize="12" FontWeight="SemiBold" />
-          <TextBlock Text="{Binding ServerStatus, StringFormat='Core RPC (E-CORE-01): {0}'}" Foreground="#81C995" FontSize="12" FontWeight="SemiBold" />
-          <TextBlock Text="{Binding StatusMessage}" Foreground="#C9D1D9" FontSize="12" />
+          <TextBlock Text="{Binding ClientStatus, StringFormat='LECE (E-LECE-01): {0}'}" Foreground="{DynamicResource AccentFg}" FontSize="12" FontWeight="SemiBold" />
+          <TextBlock Text="{Binding ServerStatus, StringFormat='Core RPC (E-CORE-01): {0}'}" Foreground="{DynamicResource SuccessFg}" FontSize="12" FontWeight="SemiBold" />
+          <TextBlock Text="{Binding StatusMessage}" Foreground="{DynamicResource TextSecondary}" FontSize="12" />
         </StackPanel>
         <WrapPanel Orientation="Horizontal">
-          <TextBlock Text="{Binding ClientCapabilitiesText, StringFormat='LECE Capabilities: {0}'}" Foreground="#8B949E" FontSize="11" Margin="0,0,18,0" />
-          <TextBlock Text="{Binding ServerCapabilitiesText, StringFormat='Core Capabilities: {0}'}" Foreground="#8B949E" FontSize="11" />
+          <TextBlock Text="{Binding ClientCapabilitiesText, StringFormat='LECE Capabilities: {0}'}" Foreground="{DynamicResource TextMuted}" FontSize="11" Margin="0,0,18,0" />
+          <TextBlock Text="{Binding ServerCapabilitiesText, StringFormat='Core Capabilities: {0}'}" Foreground="{DynamicResource TextMuted}" FontSize="11" />
         </WrapPanel>
       </StackPanel>
     </Border>
 
-    <!-- Left: Live SSE Event Log -->
-    <Border Grid.Row="2" Grid.Column="0" Background="#1B1F26" BorderBrush="#2D333D" BorderThickness="1" CornerRadius="4" Padding="8">
-      <DockPanel>
-        <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Spacing="6" Margin="0,0,0,8">
-          <TextBlock Text="Live SSE Log" FontWeight="SemiBold" Foreground="#8AB4F8" VerticalAlignment="Center" />
-          <TextBox Width="130" PlaceholderText="shader,reload" Text="{Binding SseTopicsFilter}" />
-          <Button Content="Tail LECE SSE" Command="{Binding TailClientSseCommand}" />
-          <Button Content="Tail Core Packets" Command="{Binding TailServerPacketsCommand}" />
-          <Button Content="Clear" Command="{Binding ClearEventLogCommand}" />
-        </StackPanel>
-        <ListBox ItemsSource="{Binding SseEventLog}" Background="#0D1117">
-          <ListBox.ItemTemplate>
-            <DataTemplate>
-              <TextBlock Text="{Binding}" FontFamily="Consolas, Monospace" FontSize="11" Foreground="#E6EDF3" TextWrapping="Wrap" />
-            </DataTemplate>
-          </ListBox.ItemTemplate>
-        </ListBox>
-      </DockPanel>
-    </Border>
+    <!-- Resizable Split: Live SSE Event Log | Overlay & Hot-Reload Controls -->
+    <Grid Grid.Row="2">
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="*" MinWidth="260" />
+        <ColumnDefinition Width="6" />
+        <ColumnDefinition Width="*" MinWidth="280" />
+      </Grid.ColumnDefinitions>
 
-    <!-- Right: Memory-File Overlay Push & Hot-Reload Controls -->
-    <Grid Grid.Row="2" Grid.Column="2" RowDefinitions="Auto,10,*">
-      <Border Grid.Row="0" Background="#1B1F26" BorderBrush="#2D333D" BorderThickness="1" CornerRadius="4" Padding="10">
-        <StackPanel Spacing="6">
-          <TextBlock Text="Memory-File Overlay &amp; Hot-Reload" FontWeight="SemiBold" Foreground="#F2CC60" />
-          <TextBox PlaceholderText="Virtual Path (e.g. Art/Materials/foo.mat)" Text="{Binding OverlayVirtualPath}" />
-          <TextBox Height="84" AcceptsReturn="True" FontFamily="Consolas, Monospace" PlaceholderText="Overlay file content..." Text="{Binding OverlayContentText}" Background="#0D1117" />
-          <StackPanel Orientation="Horizontal" Spacing="8">
-            <Button Content="Push Memory File" Command="{Binding PushMemoryFileCommand}" />
-            <Button Content="Clear Memory File" Command="{Binding DeleteMemoryFileCommand}" />
+      <!-- Left: Live SSE Event Log -->
+      <Border Grid.Column="0"
+              Background="{DynamicResource SurfaceRaised}"
+              BorderBrush="{DynamicResource BorderSubtle}"
+              BorderThickness="1"
+              CornerRadius="4"
+              Padding="8">
+        <DockPanel>
+          <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Spacing="6" Margin="0,0,0,8" VerticalAlignment="Center">
+            <TextBlock Text="Live SSE Log"
+                       FontWeight="SemiBold"
+                       Foreground="{DynamicResource TextPrimary}"
+                       VerticalAlignment="Center" />
+            <TextBox Width="130" PlaceholderText="shader,reload…" Text="{Binding SseTopicsFilter}" />
+            <Button Classes="SubtleButton" Content="Tail LECE SSE" Command="{Binding TailClientSseCommand}" />
+            <Button Classes="SubtleButton" Content="Tail Core Packets" Command="{Binding TailServerPacketsCommand}" />
+            <Button Classes="SubtleButton" Content="Clear" Command="{Binding ClearEventLogCommand}" />
           </StackPanel>
-          <TextBox PlaceholderText="Hot-reload paths (comma-separated)" Text="{Binding HotReloadPathsText}" Margin="0,6,0,0" />
-          <StackPanel Orientation="Horizontal" Spacing="8">
-            <Button Content="Hot-Reload (scope: paths)" Command="{Binding HotReloadPathsCommand}" />
-            <Button Content="Hot-Reload (scope: all)" Command="{Binding HotReloadAllCommand}" />
-          </StackPanel>
-          <TextBlock Text="Core Server Live Reload (E-CORE-01)" FontWeight="SemiBold" Foreground="#81C995" Margin="0,8,0,0" />
-          <StackPanel Orientation="Horizontal" Spacing="8">
-            <Button Content="Reload World DB" Command="{Binding ReloadCoreWorldCommand}" />
-            <Button Content="Reload Mods" Command="{Binding ReloadCoreModsCommand}" />
-            <Button Content="Reload Modules" Command="{Binding ReloadCoreModulesCommand}" />
-          </StackPanel>
-        </StackPanel>
+          <ListBox ItemsSource="{Binding SseEventLog}" Background="{DynamicResource SurfaceCanvas}" CornerRadius="3">
+            <ListBox.ItemTemplate>
+              <DataTemplate>
+                <TextBlock Text="{Binding}"
+                           FontFamily="{StaticResource MonoFont}"
+                           FontSize="11"
+                           Foreground="{DynamicResource TextPrimary}"
+                           TextWrapping="Wrap" />
+              </DataTemplate>
+            </ListBox.ItemTemplate>
+          </ListBox>
+        </DockPanel>
       </Border>
 
-      <TextBox Grid.Row="2"
-               IsReadOnly="True"
-               AcceptsReturn="True"
-               FontFamily="Consolas, Monospace"
-               Text="{Binding LiveDetailsText}"
-               Background="#0D1117"
-               Foreground="#E6EDF3" />
+      <GridSplitter Grid.Column="1" Classes="PaneSplitter" AutomationProperties.Name="Resize live bridge panels" />
+
+      <!-- Right: Memory-File Overlay Push & Hot-Reload Controls -->
+      <Grid Grid.Column="2" RowDefinitions="Auto,10,*">
+        <Border Grid.Row="0"
+                Background="{DynamicResource SurfaceRaised}"
+                BorderBrush="{DynamicResource BorderSubtle}"
+                BorderThickness="1"
+                CornerRadius="4"
+                Padding="10">
+          <StackPanel Spacing="6">
+            <TextBlock Text="Memory-File Overlay &amp; Hot-Reload" FontWeight="SemiBold" Foreground="{DynamicResource WarningFg}" />
+            <TextBox PlaceholderText="Virtual Path (e.g. Art/Materials/foo.mat)…" Text="{Binding OverlayVirtualPath}" />
+            <TextBox Height="84"
+                     AcceptsReturn="True"
+                     FontFamily="{StaticResource MonoFont}"
+                     PlaceholderText="Overlay file content…"
+                     Text="{Binding OverlayContentText}"
+                     Background="{DynamicResource SurfaceCanvas}"
+                     Foreground="{DynamicResource TextPrimary}" />
+            <StackPanel Orientation="Horizontal" Spacing="6">
+              <Button Classes="PrimaryButton" Content="Push Memory File" Command="{Binding PushMemoryFileCommand}" />
+              <Button Classes="DangerButton" Content="Clear Memory File" Command="{Binding DeleteMemoryFileCommand}" />
+            </StackPanel>
+
+            <Border Classes="SectionDivider" />
+
+            <TextBox PlaceholderText="Hot-reload paths (comma-separated)…" Text="{Binding HotReloadPathsText}" />
+            <StackPanel Orientation="Horizontal" Spacing="6">
+              <Button Classes="SubtleButton" Content="Hot-Reload (scope: paths)" Command="{Binding HotReloadPathsCommand}" />
+              <Button Classes="SubtleButton" Content="Hot-Reload (scope: all)" Command="{Binding HotReloadAllCommand}" />
+            </StackPanel>
+
+            <Border Classes="SectionDivider" />
+
+            <TextBlock Text="Core Server Live Reload (E-CORE-01)" FontWeight="SemiBold" Foreground="{DynamicResource SuccessFg}" />
+            <StackPanel Orientation="Horizontal" Spacing="6">
+              <Button Classes="SubtleButton" Content="Reload World DB" Command="{Binding ReloadCoreWorldCommand}" />
+              <Button Classes="SubtleButton" Content="Reload Mods" Command="{Binding ReloadCoreModsCommand}" />
+              <Button Classes="SubtleButton" Content="Reload Modules" Command="{Binding ReloadCoreModulesCommand}" />
+            </StackPanel>
+          </StackPanel>
+        </Border>
+
+        <TextBox Grid.Row="2"
+                 IsReadOnly="True"
+                 AcceptsReturn="True"
+                 FontFamily="{StaticResource MonoFont}"
+                 Text="{Binding LiveDetailsText}"
+                 Background="{DynamicResource SurfaceCanvas}"
+                 Foreground="{DynamicResource TextPrimary}" />
+      </Grid>
     </Grid>
   </Grid>
 </UserControl>

@@ -91,6 +91,8 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
     private string _documentMetadataText = string.Empty;
     private string _documentValidationSummary = string.Empty;
     private string _documentText = string.Empty;
+    private string _loadedDocumentText = string.Empty;
+    private bool _isNavRailCollapsed;
     private Bitmap? _documentBitmap;
     private bool _isDocumentImageVisible;
     private bool _isDocumentTextVisible = true;
@@ -166,6 +168,21 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
             {
                 StatusMessage = LiveBridge.StatusMessage;
             }
+            else if (args.PropertyName is nameof(LiveBridgeViewModel.IsConnected)
+                or nameof(LiveBridgeViewModel.IsClientConnected)
+                or nameof(LiveBridgeViewModel.IsServerConnected)
+                or nameof(LiveBridgeViewModel.ClientStatus)
+                or nameof(LiveBridgeViewModel.ServerStatus)
+                or nameof(LiveBridgeViewModel.ClientUrlText)
+                or nameof(LiveBridgeViewModel.ServerUrlText))
+            {
+                OnPropertyChanged(nameof(IsLiveConnected));
+                OnPropertyChanged(nameof(IsLiveConfigured));
+                OnPropertyChanged(nameof(LiveConnectionLabel));
+                OnPropertyChanged(nameof(LiveConnectionTooltip));
+                OnPropertyChanged(nameof(PrimarySaveLabel));
+                GraphEditor?.NotifyLiveModeChanged();
+            }
         };
 
         RestartServerCommand = new AsyncRelayCommand(
@@ -181,6 +198,9 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
             ? new ServerPassiveSyncService(serverDbPath, _assets.Workspace.WorkspaceRoot)
             : null;
 
+        UndoCommand = new RelayCommand(ExecuteUndo);
+        RedoCommand = new RelayCommand(ExecuteRedo);
+
         DataTableEditor = new DataTableEditorViewModel(_assets, RefreshTransactionState, () => SaveAndHotReloadActiveViewAsync());
         GraphEditor = new GraphViewModel(
             _assets,
@@ -190,7 +210,9 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
             isLiveMode: () => LiveBridge.HasConfiguredEndpoints || LiveBridge.IsConnected,
             serverPassiveSync: serverPassiveSync,
             restartServerCommand: RestartServerCommand,
-            canRestartServer: () => CanRestartServer);
+            canRestartServer: () => CanRestartServer,
+            undoCommand: UndoCommand,
+            redoCommand: RedoCommand);
         GraphEditor.PropertyChanged += (_, args) =>
         {
             if (args.PropertyName == nameof(GraphViewModel.ActiveExtensionFilter))
@@ -284,10 +306,30 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
         InspectSelectedShaderEnvCommand = new RelayCommand(InspectSelectedShaderEnv);
         PatchSelectedEnvCommand = new RelayCommand(PatchSelectedEnv);
         RefreshDiffCommand = new RelayCommand(RefreshTransactionState);
-        UndoCommand = new RelayCommand(ExecuteUndo);
-        RedoCommand = new RelayCommand(ExecuteRedo);
         CommitStagedCommand = new RelayCommand(ExecuteCommitStaged);
+        SaveActiveViewCommand = new RelayCommand(SaveActiveView);
+        CloseActiveTabCommand = new RelayCommand(() =>
+        {
+            if (ActiveTab is { CanClose: true } tab)
+            {
+                CloseTab(tab);
+            }
+        });
+        ToggleNavRailCommand = new RelayCommand(() => IsNavRailCollapsed = !IsNavRailCollapsed);
         SaveAndHotReloadActiveViewCommand = new AsyncRelayCommand(() => SaveAndHotReloadActiveViewAsync(), onError: ex => StatusMessage = $"Save & Hot Reload error: {ex.Message}");
+        PrimarySaveCommand = new AsyncRelayCommand(
+            async () =>
+            {
+                if (LiveBridge.IsConnected || LiveBridge.HasConfiguredEndpoints)
+                {
+                    await SaveAndHotReloadActiveViewAsync();
+                }
+                else
+                {
+                    SaveActiveView();
+                }
+            },
+            onError: ex => StatusMessage = $"Save error: {ex.Message}");
         RestartClientCommand = new AsyncRelayCommand(
             async () =>
             {
@@ -350,6 +392,36 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
     public int UndoCount => _assets.TransactionLog.UndoCount;
     public int RedoCount => _assets.TransactionLog.RedoCount;
     public int StagedCount => _assets.TransactionLog.StagedCount;
+    public bool HasStagedChanges => StagedCount > 0;
+    public bool HasUndoOrRedo => UndoCount > 0 || RedoCount > 0;
+    public bool CanUndo => UndoCount > 0;
+    public bool CanRedo => RedoCount > 0;
+
+    public bool IsNavRailCollapsed
+    {
+        get => _isNavRailCollapsed;
+        set
+        {
+            if (SetField(ref _isNavRailCollapsed, value))
+            {
+                OnPropertyChanged(nameof(IsNavRailExpanded));
+                OnPropertyChanged(nameof(NavRailToggleTooltip));
+            }
+        }
+    }
+
+    public bool IsNavRailExpanded => !IsNavRailCollapsed;
+    public string NavRailToggleTooltip => IsNavRailCollapsed ? "Show workspace sidebar" : "Hide workspace sidebar";
+
+    public bool IsLiveConnected => LiveBridge.IsConnected;
+    public bool IsLiveConfigured => LiveBridge.HasConfiguredEndpoints;
+    public string LiveConnectionLabel => LiveBridge.IsConnected
+        ? "Live Connected"
+        : LiveBridge.HasConfiguredEndpoints
+            ? "Live Ready"
+            : "Offline";
+    public string LiveConnectionTooltip => $"LECE: {LiveBridge.ClientStatus}\nCore RPC: {LiveBridge.ServerStatus}";
+    public string PrimarySaveLabel => LiveBridge.IsConnected || LiveBridge.HasConfiguredEndpoints ? "Save & Reload" : "Save";
 
     public DataTableEditorViewModel DataTableEditor { get; }
     public GraphViewModel GraphEditor { get; }
@@ -625,7 +697,13 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
     public string DocumentText
     {
         get => _documentText;
-        set => SetField(ref _documentText, value);
+        set
+        {
+            if (SetField(ref _documentText, value) && CanStageDocumentTextEdit && !string.IsNullOrWhiteSpace(DocumentVirtualPath))
+            {
+                SyncOpenTabDirtyStates();
+            }
+        }
     }
 
     public Bitmap? DocumentBitmap
@@ -932,6 +1010,10 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
     public ICommand UndoCommand { get; }
     public ICommand RedoCommand { get; }
     public ICommand CommitStagedCommand { get; }
+    public ICommand SaveActiveViewCommand { get; }
+    public ICommand PrimarySaveCommand { get; }
+    public ICommand CloseActiveTabCommand { get; }
+    public ICommand ToggleNavRailCommand { get; }
     public ICommand SaveAndHotReloadActiveViewCommand { get; }
     public ICommand DiscardStagedCommand { get; }
     public ICommand RefreshExternalToolsCommand { get; }
@@ -1498,7 +1580,30 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
         OnPropertyChanged(nameof(UndoCount));
         OnPropertyChanged(nameof(RedoCount));
         OnPropertyChanged(nameof(StagedCount));
+        OnPropertyChanged(nameof(HasStagedChanges));
+        OnPropertyChanged(nameof(HasUndoOrRedo));
+        OnPropertyChanged(nameof(CanUndo));
+        OnPropertyChanged(nameof(CanRedo));
+        SyncOpenTabDirtyStates();
         NotifyCanResetActiveChanged();
+    }
+
+    private void SyncOpenTabDirtyStates()
+    {
+        var stagedPaths = new HashSet<string>(_assets.TransactionLog.GetStagedPaths(), StringComparer.OrdinalIgnoreCase);
+        bool activeDocDirty = CanStageDocumentTextEdit
+            && !string.IsNullOrWhiteSpace(DocumentVirtualPath)
+            && !string.Equals(_documentText, _loadedDocumentText, StringComparison.Ordinal);
+
+        foreach (WorkspaceTabItem tab in OpenTabs)
+        {
+            bool isStaged = !string.IsNullOrWhiteSpace(tab.VirtualPath) && stagedPaths.Contains(tab.VirtualPath);
+            bool isDocEdit = tab.Kind == WorkspaceTabKind.AssetDocument
+                && activeDocDirty
+                && !string.IsNullOrWhiteSpace(tab.VirtualPath)
+                && string.Equals(tab.VirtualPath, DocumentVirtualPath, StringComparison.OrdinalIgnoreCase);
+            tab.IsDirty = isStaged || isDocEdit;
+        }
     }
 
     private string? GetActiveResettableVirtualPath() => ActiveSection switch
@@ -2248,7 +2353,9 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
                                        (AllowWrites ? "  •  editable" : "  •  read-only");
                 IsDocumentTextReadOnly = !AllowWrites;
                 CanStageDocumentTextEdit = AllowWrites;
+                _loadedDocumentText = read.Text;
                 DocumentText = read.Text;
+                SyncOpenTabDirtyStates();
             }
             else if (read.Parsed is not null)
             {
@@ -2339,6 +2446,11 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
             AssetOperationResult<AssetReadResult> res = _assets.PatchAsset(
                 DocumentVirtualPath,
                 new AssetPatchRequest(Text: DocumentText));
+            if (res.Ok)
+            {
+                _loadedDocumentText = DocumentText;
+            }
+
             RefreshTransactionState();
             StatusMessage = res.Ok
                 ? $"Saved/staged edit to '{DocumentVirtualPath}' ({res.TransactionId})."

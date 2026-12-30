@@ -82,6 +82,7 @@ public sealed class GraphCanvasControl : Control
     private GraphViewModel? _vm;
     private bool _isPanning;
     private bool _panStartedWithLeftButton;
+    private bool _panStartedWithRightButton;
     private bool _panMoved;
     private Point _panStartPointer;
     private Point _lastPanPoint;
@@ -739,6 +740,7 @@ public sealed class GraphCanvasControl : Control
         {
             _isPanning = true;
             _panStartedWithLeftButton = false;
+            _panStartedWithRightButton = props.IsRightButtonPressed;
             _panMoved = false;
             _panStartPointer = pt;
             _lastPanPoint = pt;
@@ -834,11 +836,22 @@ public sealed class GraphCanvasControl : Control
         if (_isPanning)
         {
             bool shouldClearSelection = _panStartedWithLeftButton && !_panMoved;
+            bool shouldOpenContextMenu = _panStartedWithRightButton && !_panMoved;
+            Point releasePt = e.GetPosition(this);
             _isPanning = false;
             _panStartedWithLeftButton = false;
+            _panStartedWithRightButton = false;
             _panMoved = false;
             e.Pointer.Capture(null);
-            if (shouldClearSelection && _vm is not null)
+            if (shouldOpenContextMenu && _vm is not null)
+            {
+                GraphNodeViewModel? hit = HitTestNode(releasePt);
+                double worldX = (releasePt.X - _vm.PanX) / Math.Max(0.01, _vm.Zoom);
+                double worldY = (releasePt.Y - _vm.PanY) / Math.Max(0.01, _vm.Zoom);
+                _vm.PrepareContextMenu(hit, worldX, worldY);
+                ContextMenu?.Open(this);
+            }
+            else if (shouldClearSelection && _vm is not null)
             {
                 _vm.ClearSelection();
                 InvalidateVisual();
@@ -853,6 +866,7 @@ public sealed class GraphCanvasControl : Control
         base.OnPointerCaptureLost(e);
         _isPanning = false;
         _panStartedWithLeftButton = false;
+        _panStartedWithRightButton = false;
         _panMoved = false;
         if (_draggingNode is not null)
         {
