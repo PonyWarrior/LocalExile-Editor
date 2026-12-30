@@ -1,7 +1,9 @@
 using LocalExile.Client.AssetPipeline.Codecs;
+using LocalExile.Client.AssetPipeline.Dat64;
 using LocalExile.Client.AssetPipeline.Graphs;
 using LocalExile.Editor.Core.Diagnostics;
 using LocalExile.Editor.Core.Transactions;
+using LocalExile.Editor.Core.Workspace;
 
 namespace LocalExile.Editor.Core.Services;
 
@@ -114,7 +116,7 @@ public sealed class PsgService
         string canonical = _session.Workspace.NormalizeVirtualPath(virtualPath);
         byte[] bytes = _session.Workspace.ReadBytes(canonical, out _);
         PassiveSkillGraphDocument doc = PassiveSkillGraphCodec.Instance.Parse(bytes, canonical);
-        IReadOnlyList<EditorDiagnostic> diags = ValidateWithEdgeIntegrity(doc, canonical);
+        IReadOnlyList<EditorDiagnostic> diags = ValidateDocument(_session.Workspace, doc, canonical);
         int nodeCount = doc.Groups.Sum(static g => g.Nodes.Count);
         int edgeCount = doc.Groups.Sum(static g => g.Nodes.Sum(static n => n.Connections.Count));
 
@@ -134,11 +136,21 @@ public sealed class PsgService
         int groupIndex,
         uint orbit = 0,
         uint orbitIndex = 0,
-        bool dryRun = false)
+        bool dryRun = false,
+        IReadOnlySet<uint>? pendingValidPassiveSkillIds = null)
     {
         string canonical = _session.Workspace.NormalizeVirtualPath(virtualPath);
         byte[] beforeBytes = _session.Workspace.ReadBytes(canonical, out _);
         PassiveSkillGraphDocument doc = PassiveSkillGraphCodec.Instance.Parse(beforeBytes, canonical);
+
+        if (nodeId == 0 || nodeId > ushort.MaxValue)
+        {
+            return AssetOperationResult<PsgInspectResult>.Failure(
+                EditorErrorCodes.ValidationFailed,
+                $"Invalid node ID {nodeId}: must be in 1..{ushort.MaxValue}.",
+                [new EditorDiagnostic("PSG_INVALID_NODE_ID", "error", canonical, $"node:{nodeId}", $"Node ID {nodeId} must be in 1..{ushort.MaxValue}.")],
+                dryRun: dryRun);
+        }
 
         if (doc.Groups.Any(g => g.Nodes.Any(n => n.Id == nodeId)))
         {
@@ -159,7 +171,7 @@ public sealed class PsgService
         var diff = new SemanticDiff(
             $"Added node {nodeId} to group {idx} in {canonical}.",
             [new SemanticDiffEntry("added", $"groups[{idx}].node:{nodeId}", null, $"orbit={orbit}, idx={orbitIndex}")]);
-        return Save(canonical, updated, "psg_add_node", diff, dryRun);
+        return Save(canonical, updated, "psg_add_node", diff, dryRun, pendingValidPassiveSkillIds);
     }
 
     public AssetOperationResult<PsgInspectResult> ConnectNodes(
@@ -217,11 +229,12 @@ public sealed class PsgService
         PassiveSkillGraphDocument document,
         string description = "psg_save",
         SemanticDiff? diff = null,
-        bool dryRun = false)
+        bool dryRun = false,
+        IReadOnlySet<uint>? pendingValidPassiveSkillIds = null)
     {
         ArgumentNullException.ThrowIfNull(document);
         string canonical = _session.Workspace.NormalizeVirtualPath(virtualPath);
-        IReadOnlyList<EditorDiagnostic> diags = ValidateWithEdgeIntegrity(document, canonical);
+        IReadOnlyList<EditorDiagnostic> diags = ValidateDocument(_session.Workspace, document, canonical, pendingValidPassiveSkillIds);
         byte[] newBytes = diags.Any(static d => d.Severity == "error")
             ? []
             : PassiveSkillGraphCodec.Instance.Write(document);
@@ -243,7 +256,11 @@ public sealed class PsgService
         return _session.CommitSingleFile(canonical, newBytes, description, effectiveDiff, diags, view, dryRun);
     }
 
-    private static IReadOnlyList<EditorDiagnostic> ValidateWithEdgeIntegrity(PassiveSkillGraphDocument doc, string canonical)
+    public static IReadOnlyList<EditorDiagnostic> ValidateDocument(
+        EditorWorkspace workspace,
+        PassiveSkillGraphDocument doc,
+        string canonical,
+        IReadOnlySet<uint>? pendingValidPassiveSkillIds = null)
     {
         var diags = PassiveSkillGraphCodec.Instance
             .Validate(doc, canonical)
@@ -252,10 +269,31 @@ public sealed class PsgService
 
         var existing = new HashSet<uint>();
         var duplicates = new HashSet<uint>();
-        foreach (PassiveSkillGraphGroup g in doc.Groups)
+        for (int gIdx = 0; gIdx < doc.Groups.Count; gIdx++)
         {
+            PassiveSkillGraphGroup g = doc.Groups[gIdx];
+            if (!float.IsFinite(g.X) || !float.IsFinite(g.Y))
+            {
+                diags.Add(new EditorDiagnostic(
+                    "PSG_NON_FINITE_COORD",
+                    "error",
+                    canonical,
+                    $"groups[{gIdx}]",
+                    $"Group {gIdx} has non-finite coordinates ({g.X}, {g.Y})."));
+            }
+
             foreach (PassiveSkillGraphNode n in g.Nodes)
             {
+                if (n.Id == 0 || n.Id > ushort.MaxValue)
+                {
+                    diags.Add(new EditorDiagnostic(
+                        "PSG_INVALID_NODE_ID",
+                        "error",
+                        canonical,
+                        $"node:{n.Id}",
+                        $"Node ID {n.Id} is out of valid range (1..{ushort.MaxValue})."));
+                }
+
                 if (!existing.Add(n.Id))
                 {
                     duplicates.Add(n.Id);
@@ -303,7 +341,83 @@ public sealed class PsgService
             }
         }
 
+        // Cross-asset referential integrity: when Data/PassiveSkills.datc64 is readable in workspace/bundles,
+        // every node ID in the .psg must exist as a PassiveSkillGraphId in Data/PassiveSkills.datc64.
+        HashSet<uint>? knownPassiveSkillIds = TryLoadKnownPassiveSkillGraphIds(workspace);
+        if (knownPassiveSkillIds is not null)
+        {
+            var unknownIds = new List<uint>();
+            foreach (uint id in existing)
+            {
+                if (id == 0 || id > ushort.MaxValue)
+                {
+                    continue; // Already reported as PSG_INVALID_NODE_ID.
+                }
+
+                if (!knownPassiveSkillIds.Contains(id)
+                    && (pendingValidPassiveSkillIds is null || !pendingValidPassiveSkillIds.Contains(id)))
+                {
+                    unknownIds.Add(id);
+                }
+            }
+
+            if (unknownIds.Count > 0)
+            {
+                unknownIds.Sort();
+                string idList = string.Join(", ", unknownIds.Take(10));
+                if (unknownIds.Count > 10)
+                {
+                    idList += $" (+{unknownIds.Count - 10} more)";
+                }
+
+                diags.Add(new EditorDiagnostic(
+                    "PSG_UNKNOWN_PASSIVE_SKILL",
+                    "error",
+                    canonical,
+                    $"node:{unknownIds[0]}",
+                    $"PSG references {unknownIds.Count} passive skill ID(s) missing from {DataTableService.PassiveSkillsDatPath}: [{idList}]. Add matching rows in PassiveSkills.datc64 before committing."));
+            }
+        }
+
         return diags;
+    }
+
+    private static HashSet<uint>? TryLoadKnownPassiveSkillGraphIds(EditorWorkspace workspace)
+    {
+        if (!workspace.TryReadBytes(DataTableService.PassiveSkillsDatPath, out byte[] datBytes, out _))
+        {
+            return null;
+        }
+
+        try
+        {
+            Dat64Table table = Dat64Table.Parse(datBytes, utf32Strings: false);
+            if (!Dat64SchemaRegistry.LoadDefault329().Tables.TryGetValue("PassiveSkills", out Dat64TableSchema? schema)
+                || schema is null
+                || (table.RowCount > 0 && schema.RowStride != table.RowStride)
+                || !schema.TryResolveColumn("PassiveSkillGraphId", out Dat64ColumnSchema? gidCol)
+                || gidCol is null)
+            {
+                return null;
+            }
+
+            var ids = new HashSet<uint>(table.RowCount);
+            for (int r = 0; r < table.RowCount; r++)
+            {
+                uint gid = table.ReadUInt16(r, gidCol.Offset);
+                if (gid > 0)
+                {
+                    ids.Add(gid);
+                }
+            }
+
+            return ids;
+        }
+        catch
+        {
+            // If PassiveSkills.datc64 itself is corrupt, let DAT validation / preflight report that file.
+            return null;
+        }
     }
 
     public AssetOperationResult<PsgInspectResult> Edit(string virtualPath, PsgEditRequest req, bool dryRun = false)
@@ -375,6 +489,15 @@ public sealed class PsgService
             case "remove_node":
             {
                 uint id = RequireNodeId(req.NodeId, "nodeId");
+                if (doc.Roots.Contains(id))
+                {
+                    return AssetOperationResult<PsgInspectResult>.Failure(
+                        EditorErrorCodes.ValidationFailed,
+                        "Cannot delete a passive tree root node.",
+                        [new EditorDiagnostic("PSG_DELETE_ROOT", "error", canonical, $"node:{id}", "Cannot delete a passive tree root node.")],
+                        dryRun: dryRun);
+                }
+
                 bool removed = false;
                 for (int i = 0; i < groups.Count; i++)
                 {
@@ -467,7 +590,7 @@ public sealed class PsgService
         }
 
         PassiveSkillGraphDocument updated = doc with { Groups = groups, Roots = roots };
-        IReadOnlyList<EditorDiagnostic> diags = ValidateWithEdgeIntegrity(updated, canonical);
+        IReadOnlyList<EditorDiagnostic> diags = ValidateDocument(_session.Workspace, updated, canonical);
 
         var diff = new SemanticDiff($"psg {action} on {canonical} ({changes.Count} change(s)).", changes);
         byte[] newBytes = diags.Any(static d => d.Severity == "error")

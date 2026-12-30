@@ -516,10 +516,10 @@ public sealed class RevisionHistoryService
             Directory.CreateDirectory(dir);
         }
 
-        string tmpPath = $"{destinationPath}.le-tmp.{Guid.NewGuid():N}";
+        string tmpPath = $"{destinationPath}.tmp.{Guid.NewGuid():N}";
         try
         {
-            File.WriteAllBytes(tmpPath, bytes);
+            EditorWorkspace.WriteAndFlushFile(tmpPath, bytes);
             File.Move(tmpPath, destinationPath, overwrite: true);
         }
         finally

@@ -96,9 +96,76 @@ public sealed class ServerPassiveSyncService
     }
 
     /// <summary>
+    /// Runs <c>PRAGMA quick_check;</c> on <paramref name="dbPath"/> to verify SQLite database integrity.
+    /// </summary>
+    public static bool QuickCheckDatabase(string dbPath, out string message)
+    {
+        if (string.IsNullOrWhiteSpace(dbPath) || !File.Exists(dbPath))
+        {
+            message = $"SQLite database file not found at '{dbPath}'.";
+            return false;
+        }
+
+        try
+        {
+            var csb = new SqliteConnectionStringBuilder
+            {
+                DataSource = dbPath,
+                Mode = SqliteOpenMode.ReadOnly,
+                Pooling = false,
+                DefaultTimeout = 5,
+            };
+            using var connection = new SqliteConnection(csb.ToString());
+            connection.Open();
+            return RunQuickCheck(connection, out message);
+        }
+        catch (Exception ex)
+        {
+            message = $"SQLite quick_check failed: {ex.Message}";
+            return false;
+        }
+    }
+
+    public bool CheckIntegrity(out string message)
+    {
+        if (!IsConfigured || ServerDbPath is null)
+        {
+            message = "Server DB is not configured.";
+            return true;
+        }
+
+        return QuickCheckDatabase(ServerDbPath, out message);
+    }
+
+    private static bool RunQuickCheck(SqliteConnection connection, out string message)
+    {
+        using SqliteCommand cmd = connection.CreateCommand();
+        cmd.CommandText = "PRAGMA quick_check;";
+        var issues = new List<string>();
+        using SqliteDataReader reader = cmd.ExecuteReader();
+        while (reader.Read())
+        {
+            string val = reader.IsDBNull(0) ? string.Empty : reader.GetString(0);
+            if (!string.Equals(val, "ok", StringComparison.OrdinalIgnoreCase))
+            {
+                issues.Add(val);
+            }
+        }
+
+        if (issues.Count > 0)
+        {
+            message = string.Join("; ", issues.Take(5));
+            return false;
+        }
+
+        message = "ok";
+        return true;
+    }
+
+    /// <summary>
     /// Snapshots original stock row(s) for <see cref="PassiveSkillEffectInfo.PassiveSkillGraphId"/> once
     /// and updates <c>PassiveSkills</c> (<c>Name</c>, <c>Stats</c>, <c>Stat1Value..Stat5Value</c>)
-    /// inside an atomic <c>BEGIN IMMEDIATE ... COMMIT</c> transaction.
+    /// inside an explicit <see cref="SqliteTransaction"/> with rollback on error and <c>PRAGMA quick_check</c>.
     /// </summary>
     public ServerPassiveSyncResult SyncPassiveSkillEffect(PassiveSkillEffectInfo effect, bool allowInsert = false)
     {
@@ -127,15 +194,22 @@ public sealed class ServerPassiveSyncService
             try
             {
                 using var connection = OpenConnection(ServerDbPath);
-                using var beginCmd = connection.CreateCommand();
-                beginCmd.CommandText = "BEGIN IMMEDIATE;";
-                beginCmd.ExecuteNonQuery();
+                if (!RunQuickCheck(connection, out string preCheckMsg))
+                {
+                    return new ServerPassiveSyncResult(
+                        Attempted: true,
+                        Synced: false,
+                        RowsUpdated: 0,
+                        Message: $"Server DB failed pre-write PRAGMA quick_check: {preCheckMsg}");
+                }
+
+                using SqliteTransaction tx = connection.BeginTransaction();
 
                 try
                 {
-                    if (!TableExists(connection, "PassiveSkills"))
+                    if (!TableExists(connection, tx, "PassiveSkills"))
                     {
-                        ExecuteSimple(connection, "ROLLBACK;");
+                        tx.Rollback();
                         return new ServerPassiveSyncResult(
                             Attempted: true,
                             Synced: false,
@@ -143,8 +217,8 @@ public sealed class ServerPassiveSyncService
                             Message: "Table 'PassiveSkills' does not exist in server DB.");
                     }
 
-                    List<PassiveRowBackup> existingRows = ReadRowsByGraphId(connection, (int)effect.PassiveSkillGraphId);
-                    bool hasStatsTable = TableExists(connection, "Stats");
+                    List<PassiveRowBackup> existingRows = ReadRowsByGraphId(connection, tx, (int)effect.PassiveSkillGraphId);
+                    bool hasStatsTable = TableExists(connection, tx, "Stats");
                     var statIndices = new List<int>(Math.Min(effect.Stats.Count, MaxStatSlots));
                     var statValues = new int[MaxStatSlots];
 
@@ -152,7 +226,7 @@ public sealed class ServerPassiveSyncService
                     {
                         PassiveStatValue stat = effect.Stats[i];
                         int resolvedIndex = hasStatsTable
-                            ? ResolveStatRowIndex(connection, stat.StatId, stat.StatRowIndex)
+                            ? ResolveStatRowIndex(connection, tx, stat.StatId, stat.StatRowIndex)
                             : stat.StatRowIndex;
                         statIndices.Add(resolvedIndex);
                         statValues[i] = stat.Value;
@@ -164,7 +238,7 @@ public sealed class ServerPassiveSyncService
                     {
                         if (!allowInsert)
                         {
-                            ExecuteSimple(connection, "ROLLBACK;");
+                            tx.Rollback();
                             return new ServerPassiveSyncResult(
                                 Attempted: true,
                                 Synced: false,
@@ -172,10 +246,10 @@ public sealed class ServerPassiveSyncService
                                 Message: $"No PassiveSkills row found in server DB for PassiveSkillGraphId {effect.PassiveSkillGraphId}.");
                         }
 
-                        int insertedRowIndex = InsertClonedPassiveRow(connection, effect, statsJson, statValues);
+                        int insertedRowIndex = InsertClonedPassiveRow(connection, tx, effect, statsJson, statValues);
                         if (insertedRowIndex < 0)
                         {
-                            ExecuteSimple(connection, "ROLLBACK;");
+                            tx.Rollback();
                             return new ServerPassiveSyncResult(
                                 Attempted: true,
                                 Synced: false,
@@ -183,8 +257,17 @@ public sealed class ServerPassiveSyncService
                                 Message: $"No PassiveSkills row found in server DB for PassiveSkillGraphId {effect.PassiveSkillGraphId} and no template row available to clone.");
                         }
 
+                        tx.Commit();
                         RecordInsertedRowLocked(ServerDbPath, insertedRowIndex);
-                        ExecuteSimple(connection, "COMMIT;");
+                        if (!RunQuickCheck(connection, out string postInsertMsg))
+                        {
+                            return new ServerPassiveSyncResult(
+                                Attempted: true,
+                                Synced: false,
+                                RowsUpdated: 1,
+                                Message: $"Server DB post-commit PRAGMA quick_check failed: {postInsertMsg}");
+                        }
+
                         return new ServerPassiveSyncResult(
                             Attempted: true,
                             Synced: true,
@@ -192,11 +275,10 @@ public sealed class ServerPassiveSyncService
                             Message: $"Inserted custom PassiveSkills row #{insertedRowIndex} in server DB (GraphId #{effect.PassiveSkillGraphId}).");
                     }
 
-                    SnapshotStockRowsOnceLocked(ServerDbPath, existingRows);
-
                     int updated;
                     using (SqliteCommand updateCmd = connection.CreateCommand())
                     {
+                        updateCmd.Transaction = tx;
                         updateCmd.CommandText = """
                             UPDATE "PassiveSkills"
                             SET "Name" = $name,
@@ -219,7 +301,18 @@ public sealed class ServerPassiveSyncService
                         updated = updateCmd.ExecuteNonQuery();
                     }
 
-                    ExecuteSimple(connection, "COMMIT;");
+                    SnapshotStockRowsOnceLocked(ServerDbPath, existingRows);
+                    tx.Commit();
+
+                    if (!RunQuickCheck(connection, out string postUpdateMsg))
+                    {
+                        return new ServerPassiveSyncResult(
+                            Attempted: true,
+                            Synced: false,
+                            RowsUpdated: updated,
+                            Message: $"Server DB post-commit PRAGMA quick_check failed: {postUpdateMsg}");
+                    }
+
                     return new ServerPassiveSyncResult(
                         Attempted: true,
                         Synced: true,
@@ -228,7 +321,7 @@ public sealed class ServerPassiveSyncService
                 }
                 catch
                 {
-                    try { ExecuteSimple(connection, "ROLLBACK;"); } catch { /* ignore rollback error */ }
+                    try { tx.Rollback(); } catch { /* ignore rollback error */ }
                     throw;
                 }
             }
@@ -245,7 +338,7 @@ public sealed class ServerPassiveSyncService
 
     /// <summary>
     /// Restores every backed-up stock <c>PassiveSkills</c> row for the configured server DB
-    /// inside an atomic <c>BEGIN IMMEDIATE ... COMMIT</c> transaction and clears restored backup entries.
+    /// inside an explicit <see cref="SqliteTransaction"/> with rollback on error and clears restored backup entries.
     /// </summary>
     public ServerPassiveResetResult RestoreStockRows()
     {
@@ -284,9 +377,16 @@ public sealed class ServerPassiveSyncService
             try
             {
                 using var connection = OpenConnection(ServerDbPath);
-                using var beginCmd = connection.CreateCommand();
-                beginCmd.CommandText = "BEGIN IMMEDIATE;";
-                beginCmd.ExecuteNonQuery();
+                if (!RunQuickCheck(connection, out string preCheckMsg))
+                {
+                    return new ServerPassiveResetResult(
+                        Attempted: true,
+                        Restored: false,
+                        RowsRestored: 0,
+                        Message: $"Server DB failed pre-restore PRAGMA quick_check: {preCheckMsg}");
+                }
+
+                using SqliteTransaction tx = connection.BeginTransaction();
 
                 try
                 {
@@ -296,6 +396,7 @@ public sealed class ServerPassiveSyncService
                         foreach (PassiveRowBackup row in backedUpRows.Values.OrderBy(static r => r.RowIndex))
                         {
                             using SqliteCommand restoreCmd = connection.CreateCommand();
+                            restoreCmd.Transaction = tx;
                             restoreCmd.CommandText = """
                                 UPDATE "PassiveSkills"
                                 SET "Name" = $name,
@@ -324,17 +425,27 @@ public sealed class ServerPassiveSyncService
                         foreach (int insertedRow in insertedRows.OrderByDescending(static r => r))
                         {
                             using SqliteCommand deleteCmd = connection.CreateCommand();
+                            deleteCmd.Transaction = tx;
                             deleteCmd.CommandText = "DELETE FROM \"PassiveSkills\" WHERE \"_row\" = $rowIndex;";
                             deleteCmd.Parameters.AddWithValue("$rowIndex", insertedRow);
                             restored += deleteCmd.ExecuteNonQuery();
                         }
                     }
 
-                    ExecuteSimple(connection, "COMMIT;");
+                    tx.Commit();
 
                     store.Databases.Remove(ServerDbPath);
                     store.InsertedRows.Remove(ServerDbPath);
                     SaveBackupStoreLocked(store);
+
+                    if (!RunQuickCheck(connection, out string postRestoreMsg))
+                    {
+                        return new ServerPassiveResetResult(
+                            Attempted: true,
+                            Restored: false,
+                            RowsRestored: restored,
+                            Message: $"Server DB post-restore PRAGMA quick_check failed: {postRestoreMsg}");
+                    }
 
                     return new ServerPassiveResetResult(
                         Attempted: true,
@@ -344,7 +455,7 @@ public sealed class ServerPassiveSyncService
                 }
                 catch
                 {
-                    try { ExecuteSimple(connection, "ROLLBACK;"); } catch { /* ignore rollback error */ }
+                    try { tx.Rollback(); } catch { /* ignore rollback error */ }
                     throw;
                 }
             }
@@ -373,22 +484,16 @@ public sealed class ServerPassiveSyncService
         return conn;
     }
 
-    private static void ExecuteSimple(SqliteConnection connection, string sql)
+    private static bool TableExists(SqliteConnection connection, SqliteTransaction tx, string tableName)
     {
         using SqliteCommand cmd = connection.CreateCommand();
-        cmd.CommandText = sql;
-        cmd.ExecuteNonQuery();
-    }
-
-    private static bool TableExists(SqliteConnection connection, string tableName)
-    {
-        using SqliteCommand cmd = connection.CreateCommand();
+        cmd.Transaction = tx;
         cmd.CommandText = "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = $name LIMIT 1;";
         cmd.Parameters.AddWithValue("$name", tableName);
         return cmd.ExecuteScalar() is not null;
     }
 
-    private static int ResolveStatRowIndex(SqliteConnection connection, string statId, int fallbackRowIndex)
+    private static int ResolveStatRowIndex(SqliteConnection connection, SqliteTransaction tx, string statId, int fallbackRowIndex)
     {
         if (string.IsNullOrWhiteSpace(statId))
         {
@@ -397,6 +502,7 @@ public sealed class ServerPassiveSyncService
 
         using (SqliteCommand exactCmd = connection.CreateCommand())
         {
+            exactCmd.Transaction = tx;
             exactCmd.CommandText = "SELECT \"_row\" FROM \"Stats\" WHERE \"Id\" = $id LIMIT 1;";
             exactCmd.Parameters.AddWithValue("$id", statId.Trim());
             object? val = exactCmd.ExecuteScalar();
@@ -408,6 +514,7 @@ public sealed class ServerPassiveSyncService
 
         using (SqliteCommand ciCmd = connection.CreateCommand())
         {
+            ciCmd.Transaction = tx;
             ciCmd.CommandText = "SELECT \"_row\" FROM \"Stats\" WHERE \"Id\" = $id COLLATE NOCASE LIMIT 1;";
             ciCmd.Parameters.AddWithValue("$id", statId.Trim());
             object? val = ciCmd.ExecuteScalar();
@@ -420,10 +527,11 @@ public sealed class ServerPassiveSyncService
         return fallbackRowIndex;
     }
 
-    private static List<PassiveRowBackup> ReadRowsByGraphId(SqliteConnection connection, int graphId)
+    private static List<PassiveRowBackup> ReadRowsByGraphId(SqliteConnection connection, SqliteTransaction tx, int graphId)
     {
         var rows = new List<PassiveRowBackup>();
         using SqliteCommand cmd = connection.CreateCommand();
+        cmd.Transaction = tx;
         cmd.CommandText = """
             SELECT "_row", "PassiveSkillGraphId", "Name", "Stats",
                    "Stat1Value", "Stat2Value", "Stat3Value", "Stat4Value", "Stat5Value"
@@ -455,6 +563,7 @@ public sealed class ServerPassiveSyncService
 
     private static int InsertClonedPassiveRow(
         SqliteConnection connection,
+        SqliteTransaction tx,
         PassiveSkillEffectInfo effect,
         string statsJson,
         int[] statValues)
@@ -462,6 +571,7 @@ public sealed class ServerPassiveSyncService
         var columns = new List<string>();
         using (SqliteCommand colCmd = connection.CreateCommand())
         {
+            colCmd.Transaction = tx;
             colCmd.CommandText = "PRAGMA table_info(\"PassiveSkills\");";
             using SqliteDataReader reader = colCmd.ExecuteReader();
             while (reader.Read())
@@ -478,6 +588,7 @@ public sealed class ServerPassiveSyncService
         int templateRow = -1;
         using (SqliteCommand tmplCmd = connection.CreateCommand())
         {
+            tmplCmd.Transaction = tx;
             tmplCmd.CommandText = "SELECT \"_row\" FROM \"PassiveSkills\" WHERE \"PassiveSkillGraphId\" > 0 ORDER BY \"_row\" LIMIT 1;";
             object? val = tmplCmd.ExecuteScalar();
             if (val is not null and not DBNull)
@@ -494,6 +605,7 @@ public sealed class ServerPassiveSyncService
         int nextRowIndex;
         using (SqliteCommand maxCmd = connection.CreateCommand())
         {
+            maxCmd.Transaction = tx;
             maxCmd.CommandText = "SELECT COALESCE(MAX(\"_row\"), -1) + 1 FROM \"PassiveSkills\";";
             nextRowIndex = Convert.ToInt32(maxCmd.ExecuteScalar(), CultureInfo.InvariantCulture);
         }
@@ -522,6 +634,7 @@ public sealed class ServerPassiveSyncService
         }
 
         using SqliteCommand insertCmd = connection.CreateCommand();
+        insertCmd.Transaction = tx;
         insertCmd.CommandText =
             $"INSERT INTO \"PassiveSkills\" ({string.Join(", ", colList)}) " +
             $"SELECT {string.Join(", ", selectList)} FROM \"PassiveSkills\" WHERE \"_row\" = $templateRow;";
@@ -630,10 +743,10 @@ public sealed class ServerPassiveSyncService
         }
 
         byte[] payload = JsonSerializer.SerializeToUtf8Bytes(store, BackupJsonOptions);
-        string tmpPath = $"{_backupFilePath}.le-tmp.{Guid.NewGuid():N}";
+        string tmpPath = $"{_backupFilePath}.tmp.{Guid.NewGuid():N}";
         try
         {
-            File.WriteAllBytes(tmpPath, payload);
+            EditorWorkspace.WriteAndFlushFile(tmpPath, payload);
             File.Move(tmpPath, _backupFilePath, overwrite: true);
         }
         finally

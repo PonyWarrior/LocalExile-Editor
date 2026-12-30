@@ -143,6 +143,13 @@ public sealed class EditorWorkspace : IDisposable
                 throw new EditorException(EditorErrorCodes.PathOutsideWorkspace, $"Internal metadata path segment '{seg}' is forbidden: '{virtualPath}'.");
             }
 
+            if (InputSanitizer.IsReservedWindowsDeviceName(seg))
+            {
+                throw new EditorException(
+                    EditorErrorCodes.PathOutsideWorkspace,
+                    $"Reserved Windows device name '{seg}' is forbidden in path: '{virtualPath}'.");
+            }
+
             if (OperatingSystem.IsWindows() && (seg.EndsWith('.') || seg.EndsWith(' ')))
             {
                 throw new EditorException(EditorErrorCodes.PathOutsideWorkspace, $"Trailing dot or space in path segment '{seg}' is forbidden on Windows: '{virtualPath}'.");
@@ -332,11 +339,11 @@ public sealed class EditorWorkspace : IDisposable
             Directory.CreateDirectory(dir);
         }
 
-        string tmpPath = $"{full}.le-tmp.{Guid.NewGuid():N}";
+        string tmpPath = $"{full}.tmp.{Guid.NewGuid():N}";
         string bakPath = $"{full}.bak";
         try
         {
-            File.WriteAllBytes(tmpPath, bytes);
+            WriteAndFlushFile(tmpPath, bytes);
             if (File.Exists(full))
             {
                 EnsureSafeBackupPath(bakPath);
@@ -352,6 +359,13 @@ public sealed class EditorWorkspace : IDisposable
                 try { File.Delete(tmpPath); } catch { /* best-effort cleanup */ }
             }
         }
+    }
+
+    internal static void WriteAndFlushFile(string path, ReadOnlySpan<byte> bytes)
+    {
+        using var fs = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None, bufferSize: 65536);
+        fs.Write(bytes);
+        fs.Flush(flushToDisk: true);
     }
 
     public void DeleteAtomic(string virtualPath)
@@ -611,7 +625,8 @@ public sealed class EditorWorkspace : IDisposable
                 || seg.Equals(".le-editor", StringComparison.OrdinalIgnoreCase)
                 || seg.Equals(HistoryDirectoryName, StringComparison.OrdinalIgnoreCase)
                 || seg.EndsWith(".bak", StringComparison.OrdinalIgnoreCase)
-                || seg.Contains(".le-tmp.", StringComparison.OrdinalIgnoreCase))
+                || seg.Contains(".le-tmp.", StringComparison.OrdinalIgnoreCase)
+                || seg.Contains(".tmp.", StringComparison.OrdinalIgnoreCase))
             {
                 return true;
             }

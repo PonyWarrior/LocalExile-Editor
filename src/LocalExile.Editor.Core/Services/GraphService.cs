@@ -678,6 +678,16 @@ public sealed class GraphService
 
     private AssetOperationResult<PsgInspectResult> AddPsgNode(string canonical, GraphEditRequest req, bool dryRun)
     {
+        if (req.X.HasValue && !double.IsFinite(req.X.Value))
+        {
+            throw new EditorException(EditorErrorCodes.InvalidArgument, "Parameter 'x' must be a finite number.");
+        }
+
+        if (req.Y.HasValue && !double.IsFinite(req.Y.Value))
+        {
+            throw new EditorException(EditorErrorCodes.InvalidArgument, "Parameter 'y' must be a finite number.");
+        }
+
         byte[] bytes = _session.Workspace.ReadBytes(canonical, out _);
         PassiveSkillGraphDocument doc = PassiveSkillGraphCodec.Instance.Parse(bytes, canonical);
         var existingPsgIds = doc.Groups.SelectMany(static g => g.Nodes).Select(static n => n.Id).ToHashSet();
@@ -739,6 +749,7 @@ public sealed class GraphService
 
         uint orbit = req.Orbit ?? 0u;
         uint orbitIndex = req.OrbitIndex ?? 0u;
+        HashSet<uint>? pendingValidIds = dryRun && _data is not null ? [nodeId] : null;
 
         if (!req.GroupIndex.HasValue
             && req.X.HasValue && req.Y.HasValue
@@ -759,7 +770,7 @@ public sealed class GraphService
                     new SemanticDiffEntry("added", $"groups[{newGroupIdx}]", null, $"({gx:0.##}, {gy:0.##})"),
                     new SemanticDiffEntry("added", $"groups[{newGroupIdx}].node:{nodeId}", null, $"orbit={orbit}, idx={orbitIndex}"),
                 ]);
-            return _psg.Save(canonical, updated, "psg_add_node_at_pos", diff, dryRun);
+            return _psg.Save(canonical, updated, "psg_add_node_at_pos", diff, dryRun, pendingValidIds);
         }
 
         return _psg.AddNode(
@@ -768,7 +779,8 @@ public sealed class GraphService
             groupIndex: req.GroupIndex ?? 0,
             orbit: orbit,
             orbitIndex: orbitIndex,
-            dryRun: dryRun);
+            dryRun: dryRun,
+            pendingValidPassiveSkillIds: pendingValidIds);
     }
 
     private AssetOperationResult<GraphDocumentResult> EditTerrainGraph(string canonical, GraphEditRequest req, string action, bool dryRun)
@@ -849,10 +861,20 @@ public sealed class GraphService
 
             case "add_node":
             {
+                if (req.X.HasValue && !double.IsFinite(req.X.Value))
+                {
+                    throw new EditorException(EditorErrorCodes.InvalidArgument, "Parameter 'x' must be a finite number.");
+                }
+
+                if (req.Y.HasValue && !double.IsFinite(req.Y.Value))
+                {
+                    throw new EditorException(EditorErrorCodes.InvalidArgument, "Parameter 'y' must be a finite number.");
+                }
+
                 string type = string.IsNullOrWhiteSpace(req.NodeType) ? "ConstantFloat" : req.NodeType.Trim();
                 int nextIdx = nodes.Count == 0 ? 0 : nodes.Max(static n => n.Index) + 1;
-                double x = req.X.HasValue && double.IsFinite(req.X.Value) ? Math.Round(req.X.Value, 2) : (nodes.Count % 4) * 220.0 + 40.0;
-                double y = req.Y.HasValue && double.IsFinite(req.Y.Value) ? Math.Round(req.Y.Value, 2) : (nodes.Count / 4) * 120.0 + 40.0;
+                double x = req.X.HasValue ? Math.Round(req.X.Value, 2) : (nodes.Count % 4) * 220.0 + 40.0;
+                double y = req.Y.HasValue ? Math.Round(req.Y.Value, 2) : (nodes.Count / 4) * 120.0 + 40.0;
                 nodes.Add(new FxGraphNode(type, nextIdx, req.Stage ?? "pixel", [x, y]));
                 break;
             }

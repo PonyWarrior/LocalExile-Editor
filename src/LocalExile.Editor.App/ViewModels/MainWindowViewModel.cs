@@ -68,7 +68,9 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
 
     private readonly IAssetService _assets;
     private readonly bool _ownsAssetService;
+    private readonly string? _serverDbPath;
     private readonly RelayCommand _resetActiveToDefaultCommand;
+    private readonly RelayCommand _revertBrokenFilesCommand;
     private LiveMcpOptions _liveOptions;
 
     private WorkspaceTabItem? _activeTab;
@@ -132,6 +134,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
     private string _serverConnectionStatus = "Not Checked";
     private string _liveStatusDetails = "Click Refresh Live Status to query LECE OverlayControlServer and GameServer.Gateway RPC.";
     private string _statusMessage = "Ready";
+    private string _preflightBannerText = string.Empty;
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
@@ -147,6 +150,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
     {
         _assets = assets ?? throw new ArgumentNullException(nameof(assets));
         _ownsAssetService = ownsAssetService;
+        _serverDbPath = string.IsNullOrWhiteSpace(serverDbPath) ? null : serverDbPath.Trim();
         _liveOptions = liveOptions ?? new LiveMcpOptions(SearchDirectory: assets.Workspace.WorkspaceRoot);
 
         LiveEndpointConfig? clientEp = SafeResolve(() => LiveEndpointDiscovery.ResolveClientEndpoint(_liveOptions));
@@ -197,6 +201,13 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
         RestartServerCommand = new AsyncRelayCommand(
             async () =>
             {
+                PreflightReport preflight = RunWorkspacePreflight();
+                if (!preflight.Ok)
+                {
+                    StatusMessage = $"Server restart blocked by preflight: {PreflightBannerText}";
+                    return;
+                }
+
                 await LiveBridge.RestartServerAsync();
                 StatusMessage = LiveBridge.StatusMessage;
             },
@@ -246,6 +257,10 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
 
         _resetActiveToDefaultCommand = new RelayCommand(ResetActiveToDefault, () => CanResetActiveToDefault);
         ResetActiveToDefaultCommand = _resetActiveToDefaultCommand;
+
+        ValidateWorkspaceCommand = new RelayCommand(() => _ = RunWorkspacePreflight());
+        _revertBrokenFilesCommand = new RelayCommand(RevertBrokenFiles, () => AllowWrites && HasPreflightErrors);
+        RevertBrokenFilesCommand = _revertBrokenFilesCommand;
 
         OpenPassiveTreesCommand = new RelayCommand(OpenPassiveTrees);
         OpenSelectedInGraphEditorCommand = new RelayCommand(OpenSelectedInGraphEditor);
@@ -342,6 +357,13 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
         RestartClientCommand = new AsyncRelayCommand(
             async () =>
             {
+                PreflightReport preflight = RunWorkspacePreflight();
+                if (!preflight.Ok)
+                {
+                    StatusMessage = $"Client restart blocked by preflight: {PreflightBannerText}";
+                    return;
+                }
+
                 await LiveBridge.RestartClientAsync();
                 StatusMessage = LiveBridge.StatusMessage;
             },
@@ -455,6 +477,80 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
     }
 
     public ICommand ResetActiveToDefaultCommand { get; }
+    public ICommand ValidateWorkspaceCommand { get; }
+    public ICommand RevertBrokenFilesCommand { get; }
+
+    public ObservableCollection<PreflightIssue> PreflightIssues { get; } = [];
+    public bool HasPreflightErrors => PreflightIssues.Any(static i => string.Equals(i.Severity, "error", StringComparison.OrdinalIgnoreCase));
+
+    public string PreflightBannerText
+    {
+        get => _preflightBannerText;
+        private set => SetField(ref _preflightBannerText, value);
+    }
+
+    public PreflightReport RunWorkspacePreflight()
+    {
+        PreflightReport report = _assets.Preflight.ValidateWorkspace(_serverDbPath);
+        PreflightIssues.Clear();
+        foreach (PreflightIssue issue in report.Issues)
+        {
+            PreflightIssues.Add(issue);
+        }
+
+        IReadOnlyList<PreflightIssue> errors = report.Errors;
+        if (errors.Count > 0)
+        {
+            string brokenList = string.Join(", ", report.BrokenVirtualPaths.Take(3));
+            if (report.BrokenVirtualPaths.Count > 3)
+            {
+                brokenList += $" (+{report.BrokenVirtualPaths.Count - 3} more)";
+            }
+
+            PreflightBannerText =
+                $"Preflight failed ({errors.Count} error(s) in {brokenList}): {errors[0].Message}";
+            StatusMessage = PreflightBannerText;
+        }
+        else
+        {
+            PreflightBannerText = string.Empty;
+            StatusMessage = $"Preflight OK: {report.FilesScanned} workspace override(s) validated cleanly.";
+        }
+
+        OnPropertyChanged(nameof(HasPreflightErrors));
+        _revertBrokenFilesCommand.RaiseCanExecuteChanged();
+        return report;
+    }
+
+    public void RevertBrokenFiles()
+    {
+        if (!AllowWrites)
+        {
+            StatusMessage = $"Write blocked ({EditorErrorCodes.ReadOnlyMode}): launch with --allow-writes to revert broken files.";
+            return;
+        }
+
+        IReadOnlyList<string> brokenPaths = PreflightIssues
+            .Where(static i => string.Equals(i.Severity, "error", StringComparison.OrdinalIgnoreCase))
+            .Select(static i => i.VirtualPath)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        if (brokenPaths.Count == 0)
+        {
+            StatusMessage = "No broken workspace overrides to revert.";
+            return;
+        }
+
+        IReadOnlyList<string> reverted = _assets.Preflight.RevertBrokenOverrides(brokenPaths, _assets.Revisions);
+        RefreshAssets();
+        RefreshGraphAssets();
+        RefreshTransactionState();
+        PreflightReport after = RunWorkspacePreflight();
+        StatusMessage = reverted.Count > 0
+            ? $"Reverted {reverted.Count} broken file(s) ({string.Join(", ", reverted)}) with History snapshots. {(after.Ok ? "Workspace is now clean." : $"{after.Errors.Count} issue(s) remain.")}"
+            : "No workspace override files could be reverted.";
+    }
 
     public ObservableCollection<WorkspaceTabItem> OpenTabs { get; } = [];
 

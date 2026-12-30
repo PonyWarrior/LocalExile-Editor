@@ -258,6 +258,18 @@ public sealed class WorkspaceTransactionLog
             var changes = new List<FileChangeRecord>(stagedList.Count);
             var diffEntries = new List<SemanticDiffEntry>();
 
+            foreach (StagedFileEdit edit in stagedList)
+            {
+                IReadOnlyList<EditorDiagnostic> rtErrors = CodecRoundTripGate.Verify(edit.VirtualPath, edit.NewBytes);
+                if (rtErrors.Count > 0)
+                {
+                    throw new EditorException(
+                        EditorErrorCodes.ValidationFailed,
+                        $"Round-trip serialization gate failed for staged file '{edit.VirtualPath}': {rtErrors[0].Message}",
+                        rtErrors);
+                }
+            }
+
             try
             {
                 foreach (StagedFileEdit edit in stagedList)

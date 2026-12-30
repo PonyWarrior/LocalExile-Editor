@@ -311,6 +311,20 @@ public sealed class DocumentSession : IDisposable
                 diff: diff);
         }
 
+        IReadOnlyList<EditorDiagnostic> roundTripErrors = CodecRoundTripGate.Verify(canonical, newBytes);
+        if (roundTripErrors.Count > 0)
+        {
+            var merged = new List<EditorDiagnostic>(diagnostics.Count + roundTripErrors.Count);
+            merged.AddRange(diagnostics);
+            merged.AddRange(roundTripErrors);
+            return AssetOperationResult<T>.Failure(
+                EditorErrorCodes.ValidationFailed,
+                $"Round-trip serialization gate failed for '{canonical}': {roundTripErrors[0].Message}",
+                merged,
+                dryRun: dryRun,
+                diff: diff);
+        }
+
         if (dryRun)
         {
             return AssetOperationResult<T>.Success(

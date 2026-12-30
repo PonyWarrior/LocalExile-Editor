@@ -1,8 +1,10 @@
+using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
 using LocalExile.Client.AssetPipeline.Dat64;
 using LocalExile.Editor.Core.Diagnostics;
 using LocalExile.Editor.Core.Transactions;
+using LocalExile.Editor.Core.Workspace;
 using Microsoft.Data.Sqlite;
 
 namespace LocalExile.Editor.Core.Services;
@@ -19,6 +21,14 @@ public sealed record DatInspectResult(
     int VariableSectionBytes,
     IReadOnlyList<DatColumnInfo> Columns,
     IReadOnlyList<Dictionary<string, object?>> Rows);
+
+public sealed record DatCellEditResult(
+    string VirtualPath,
+    int RowIndex,
+    string ColumnName,
+    string ColumnType,
+    string? BeforeValue,
+    string? AfterValue);
 
 public sealed record SqliteColumnInfo(string Name, string Type, bool NotNull, bool PrimaryKey);
 
@@ -213,11 +223,11 @@ public sealed partial class DataTableService
                 dryRun: dryRun);
         }
 
-        if (request.Name is null || request.Name.Contains('\0'))
+        if (request.Name is null || InputSanitizer.ContainsUnexpectedControlChars(request.Name))
         {
             return AssetOperationResult<PassiveSkillEffectInfo>.Failure(
                 EditorErrorCodes.InvalidArgument,
-                "Passive skill Name must not be null or contain NUL characters.",
+                "Passive skill Name must not be null or contain NUL/control characters.",
                 dryRun: dryRun);
         }
 
@@ -816,6 +826,437 @@ public sealed partial class DataTableService
             table.VariableSection.Length,
             columns,
             rows);
+    }
+
+    /// <summary>
+    /// Validates a single <c>.datc64</c> / <c>.datcl64</c> cell edit against the column's schema type,
+    /// numeric bounds, finite-float constraint, boolean syntax, and optional foreign-key row bounds.
+    /// </summary>
+    public static bool TryValidateDatCellValue(
+        Dat64ColumnSchema col,
+        string? rawValue,
+        int? targetTableRowCount,
+        out object? parsedValue,
+        out string? errorMessage)
+    {
+        ArgumentNullException.ThrowIfNull(col);
+        parsedValue = null;
+        errorMessage = null;
+
+        if (col.IsArray || col.IsInterval)
+        {
+            errorMessage = $"Column '{col.Name}' ({col.Type}[]) is an array/interval column and cannot be edited as a single scalar cell.";
+            return false;
+        }
+
+        string trimmed = (rawValue ?? string.Empty).Trim();
+
+        switch (col.Type)
+        {
+            case Dat64ColumnType.Bool:
+            {
+                if (trimmed.Equals("true", StringComparison.OrdinalIgnoreCase) || trimmed == "1")
+                {
+                    parsedValue = true;
+                    return true;
+                }
+
+                if (trimmed.Equals("false", StringComparison.OrdinalIgnoreCase) || trimmed == "0")
+                {
+                    parsedValue = false;
+                    return true;
+                }
+
+                errorMessage = $"Invalid boolean value '{rawValue}' for column '{col.Name}'. Expected true, false, 1, or 0.";
+                return false;
+            }
+
+            case Dat64ColumnType.I8:
+            {
+                if (!sbyte.TryParse(trimmed, NumberStyles.Integer, CultureInfo.InvariantCulture, out sbyte v))
+                {
+                    errorMessage = $"Invalid sbyte (int8) value '{rawValue}' for column '{col.Name}'. Expected an integer in [{sbyte.MinValue}..{sbyte.MaxValue}].";
+                    return false;
+                }
+
+                parsedValue = v;
+                return true;
+            }
+
+            case Dat64ColumnType.U8:
+            {
+                if (!byte.TryParse(trimmed, NumberStyles.Integer, CultureInfo.InvariantCulture, out byte v))
+                {
+                    errorMessage = $"Invalid byte (uint8) value '{rawValue}' for column '{col.Name}'. Expected an integer in [{byte.MinValue}..{byte.MaxValue}].";
+                    return false;
+                }
+
+                parsedValue = v;
+                return true;
+            }
+
+            case Dat64ColumnType.I16:
+            {
+                if (!short.TryParse(trimmed, NumberStyles.Integer, CultureInfo.InvariantCulture, out short v))
+                {
+                    errorMessage = $"Invalid int16 value '{rawValue}' for column '{col.Name}'. Expected an integer in [{short.MinValue}..{short.MaxValue}].";
+                    return false;
+                }
+
+                parsedValue = v;
+                return true;
+            }
+
+            case Dat64ColumnType.U16:
+            {
+                if (!ushort.TryParse(trimmed, NumberStyles.Integer, CultureInfo.InvariantCulture, out ushort v))
+                {
+                    errorMessage = $"Invalid uint16 value '{rawValue}' for column '{col.Name}'. Expected an integer in [{ushort.MinValue}..{ushort.MaxValue}].";
+                    return false;
+                }
+
+                parsedValue = v;
+                return true;
+            }
+
+            case Dat64ColumnType.I32:
+            {
+                if (!int.TryParse(trimmed, NumberStyles.Integer, CultureInfo.InvariantCulture, out int v))
+                {
+                    errorMessage = $"Invalid int32 value '{rawValue}' for column '{col.Name}'. Expected an integer in [{int.MinValue}..{int.MaxValue}].";
+                    return false;
+                }
+
+                parsedValue = v;
+                return true;
+            }
+
+            case Dat64ColumnType.U32:
+            {
+                if (!uint.TryParse(trimmed, NumberStyles.Integer, CultureInfo.InvariantCulture, out uint v))
+                {
+                    errorMessage = $"Invalid uint32 value '{rawValue}' for column '{col.Name}'. Expected an integer in [{uint.MinValue}..{uint.MaxValue}].";
+                    return false;
+                }
+
+                parsedValue = v;
+                return true;
+            }
+
+            case Dat64ColumnType.I64:
+            {
+                if (!long.TryParse(trimmed, NumberStyles.Integer, CultureInfo.InvariantCulture, out long v))
+                {
+                    errorMessage = $"Invalid int64 value '{rawValue}' for column '{col.Name}'. Expected an integer in [{long.MinValue}..{long.MaxValue}].";
+                    return false;
+                }
+
+                parsedValue = v;
+                return true;
+            }
+
+            case Dat64ColumnType.U64:
+            {
+                if (!ulong.TryParse(trimmed, NumberStyles.Integer, CultureInfo.InvariantCulture, out ulong v))
+                {
+                    errorMessage = $"Invalid uint64 value '{rawValue}' for column '{col.Name}'. Expected an integer in [{ulong.MinValue}..{ulong.MaxValue}].";
+                    return false;
+                }
+
+                parsedValue = v;
+                return true;
+            }
+
+            case Dat64ColumnType.F32:
+            {
+                if (!float.TryParse(trimmed, NumberStyles.Float, CultureInfo.InvariantCulture, out float v) || !float.IsFinite(v))
+                {
+                    errorMessage = $"Invalid float32 value '{rawValue}' for column '{col.Name}'. Expected a finite number (NaN/Infinity is not allowed).";
+                    return false;
+                }
+
+                parsedValue = v;
+                return true;
+            }
+
+            case Dat64ColumnType.F64:
+            {
+                if (!double.TryParse(trimmed, NumberStyles.Float, CultureInfo.InvariantCulture, out double v) || !double.IsFinite(v))
+                {
+                    errorMessage = $"Invalid float64 value '{rawValue}' for column '{col.Name}'. Expected a finite number (NaN/Infinity is not allowed).";
+                    return false;
+                }
+
+                parsedValue = v;
+                return true;
+            }
+
+            case Dat64ColumnType.String:
+            {
+                string text = rawValue ?? string.Empty;
+                if (InputSanitizer.ContainsUnexpectedControlChars(text))
+                {
+                    errorMessage = $"String value for column '{col.Name}' contains NUL or unexpected control characters.";
+                    return false;
+                }
+
+                parsedValue = text;
+                return true;
+            }
+
+            case Dat64ColumnType.Row:
+            case Dat64ColumnType.ForeignRow:
+            {
+                if (trimmed.Length == 0
+                    || trimmed.Equals("null", StringComparison.OrdinalIgnoreCase)
+                    || trimmed == "-1"
+                    || trimmed == Dat64Table.NullForeignRow.ToString(CultureInfo.InvariantCulture))
+                {
+                    parsedValue = (ulong?)null;
+                    return true;
+                }
+
+                if (!ulong.TryParse(trimmed, NumberStyles.Integer, CultureInfo.InvariantCulture, out ulong rowIdx))
+                {
+                    errorMessage = $"Invalid foreign-key row index '{rawValue}' for column '{col.Name}'. Expected a non-negative integer or null/-1.";
+                    return false;
+                }
+
+                if (targetTableRowCount.HasValue && rowIdx >= (ulong)targetTableRowCount.Value)
+                {
+                    errorMessage = $"Foreign-key row index {rowIdx} for column '{col.Name}' is out of bounds (target table '{col.ReferenceTable ?? "self"}' has {targetTableRowCount.Value} row(s)).";
+                    return false;
+                }
+
+                parsedValue = (ulong?)rowIdx;
+                return true;
+            }
+
+            case Dat64ColumnType.EnumRow:
+            {
+                if (trimmed.Length == 0
+                    || trimmed.Equals("null", StringComparison.OrdinalIgnoreCase)
+                    || trimmed == "-1"
+                    || trimmed == Dat64Table.NullEnumRow.ToString(CultureInfo.InvariantCulture))
+                {
+                    parsedValue = (uint?)null;
+                    return true;
+                }
+
+                if (!uint.TryParse(trimmed, NumberStyles.Integer, CultureInfo.InvariantCulture, out uint enumVal))
+                {
+                    errorMessage = $"Invalid enum row value '{rawValue}' for column '{col.Name}'. Expected a uint32 or null/-1.";
+                    return false;
+                }
+
+                parsedValue = (uint?)enumVal;
+                return true;
+            }
+
+            default:
+                errorMessage = $"Unsupported column type '{col.Type}' for column '{col.Name}'.";
+                return false;
+        }
+    }
+
+    /// <summary>
+    /// Strictly validates and edits a single scalar cell in a <c>.datc64</c> / <c>.datcl64</c> table,
+    /// verifies round-trip integrity, and commits via <see cref="DocumentSession.CommitSingleFile{T}"/>.
+    /// </summary>
+    public AssetOperationResult<DatCellEditResult> EditDatCell(
+        string virtualPath,
+        int rowIndex,
+        string columnName,
+        string? rawValue,
+        string? tableName = null,
+        bool dryRun = false)
+    {
+        string canonical = _session.Workspace.NormalizeVirtualPath(virtualPath);
+        if (string.IsNullOrWhiteSpace(columnName))
+        {
+            return AssetOperationResult<DatCellEditResult>.Failure(
+                EditorErrorCodes.InvalidArgument,
+                "Column name must not be empty.",
+                dryRun: dryRun);
+        }
+
+        if (!_session.Workspace.TryReadBytes(canonical, out byte[] bytes, out _))
+        {
+            return AssetOperationResult<DatCellEditResult>.Failure(
+                EditorErrorCodes.NotFound,
+                $"DAT64 asset not found: '{canonical}'.",
+                dryRun: dryRun);
+        }
+
+        bool isUtf32 = canonical.EndsWith(".datcl64", StringComparison.OrdinalIgnoreCase);
+        Dat64Table table;
+        try
+        {
+            table = Dat64Table.Parse(bytes, utf32Strings: isUtf32);
+        }
+        catch (Exception ex)
+        {
+            return AssetOperationResult<DatCellEditResult>.Failure(
+                EditorErrorCodes.ValidationFailed,
+                $"Cannot parse '{canonical}': {ex.Message}",
+                [new EditorDiagnostic("DAT_PARSE", "error", canonical, "root", ex.Message)],
+                dryRun: dryRun);
+        }
+
+        if (rowIndex < 0 || rowIndex >= table.RowCount)
+        {
+            return AssetOperationResult<DatCellEditResult>.Failure(
+                EditorErrorCodes.InvalidArgument,
+                $"Row index {rowIndex} is out of bounds for '{canonical}' (RowCount={table.RowCount}).",
+                dryRun: dryRun);
+        }
+
+        string resolvedName = !string.IsNullOrWhiteSpace(tableName)
+            ? tableName.Trim()
+            : Path.GetFileNameWithoutExtension(canonical);
+
+        if (!Dat64SchemaRegistry.LoadDefault329().Tables.TryGetValue(resolvedName, out Dat64TableSchema? schema)
+            || schema is null
+            || (table.RowCount > 0 && schema.RowStride != table.RowStride))
+        {
+            return AssetOperationResult<DatCellEditResult>.Failure(
+                EditorErrorCodes.ValidationFailed,
+                $"No matching 3.29 schema found for '{canonical}' (table '{resolvedName}', stride={table.RowStride}).",
+                dryRun: dryRun);
+        }
+
+        if (!schema.TryResolveColumn(columnName.Trim(), out Dat64ColumnSchema? col) || col is null)
+        {
+            return AssetOperationResult<DatCellEditResult>.Failure(
+                EditorErrorCodes.NotFound,
+                $"Column '{columnName}' not found in '{resolvedName}'.",
+                dryRun: dryRun);
+        }
+
+        int? targetTableRowCount = ResolveForeignTargetRowCount(canonical, table, col);
+        if (!TryValidateDatCellValue(col, rawValue, targetTableRowCount, out object? parsedValue, out string? validationError))
+        {
+            return AssetOperationResult<DatCellEditResult>.Failure(
+                EditorErrorCodes.ValidationFailed,
+                validationError ?? $"Invalid value '{rawValue}' for column '{col.Name}'.",
+                [new EditorDiagnostic("DAT_CELL_TYPE", "error", canonical, $"row[{rowIndex}].{col.Name}", validationError ?? "Invalid cell value.")],
+                dryRun: dryRun);
+        }
+
+        object? beforeObj = ReadCellSafe(table, rowIndex, col);
+        string? beforeText = beforeObj is null ? null : Convert.ToString(beforeObj, CultureInfo.InvariantCulture);
+
+        var patcher = new Dat64TablePatcher(table);
+        byte[] row = patcher.CloneRow(rowIndex);
+
+        switch (col.Type)
+        {
+            case Dat64ColumnType.Bool:
+                Dat64TablePatcher.WriteBool(row, col.Offset, (bool)parsedValue!);
+                break;
+            case Dat64ColumnType.I8:
+                Dat64TablePatcher.WriteSByte(row, col.Offset, (sbyte)parsedValue!);
+                break;
+            case Dat64ColumnType.U8:
+                Dat64TablePatcher.WriteByte(row, col.Offset, (byte)parsedValue!);
+                break;
+            case Dat64ColumnType.I16:
+                Dat64TablePatcher.WriteInt16(row, col.Offset, (short)parsedValue!);
+                break;
+            case Dat64ColumnType.U16:
+                Dat64TablePatcher.WriteUInt16(row, col.Offset, (ushort)parsedValue!);
+                break;
+            case Dat64ColumnType.I32:
+                Dat64TablePatcher.WriteInt32(row, col.Offset, (int)parsedValue!);
+                break;
+            case Dat64ColumnType.U32:
+                Dat64TablePatcher.WriteUInt32(row, col.Offset, (uint)parsedValue!);
+                break;
+            case Dat64ColumnType.I64:
+                Dat64TablePatcher.WriteInt64(row, col.Offset, (long)parsedValue!);
+                break;
+            case Dat64ColumnType.U64:
+                Dat64TablePatcher.WriteUInt64(row, col.Offset, (ulong)parsedValue!);
+                break;
+            case Dat64ColumnType.F32:
+                Dat64TablePatcher.WriteSingle(row, col.Offset, (float)parsedValue!);
+                break;
+            case Dat64ColumnType.F64:
+                Dat64TablePatcher.WriteDouble(row, col.Offset, (double)parsedValue!);
+                break;
+            case Dat64ColumnType.String:
+                patcher.SetStringFresh(row, col.Offset, (string)parsedValue!);
+                break;
+            case Dat64ColumnType.Row:
+                Dat64TablePatcher.WriteRow(row, col.Offset, (ulong?)parsedValue);
+                break;
+            case Dat64ColumnType.ForeignRow:
+                Dat64TablePatcher.WriteForeignRow(row, col.Offset, (ulong?)parsedValue);
+                break;
+            case Dat64ColumnType.EnumRow:
+                Dat64TablePatcher.WriteEnumRow(row, col.Offset, (uint?)parsedValue);
+                break;
+        }
+
+        patcher.UpdateRow(rowIndex, row);
+        Dat64Table verified = patcher.BuildAndVerify();
+        byte[] newBytes = verified.Serialize();
+
+        object? afterObj = ReadCellSafe(verified, rowIndex, col);
+        string? afterText = afterObj is null ? null : Convert.ToString(afterObj, CultureInfo.InvariantCulture);
+
+        var diff = new SemanticDiff(
+            $"Updated {resolvedName}[{rowIndex}].{col.Name} in {canonical}.",
+            [new SemanticDiffEntry("modified", $"row[{rowIndex}].{col.Name}", beforeText, afterText)]);
+
+        var result = new DatCellEditResult(
+            canonical,
+            rowIndex,
+            col.Name,
+            col.Type.ToString(),
+            beforeText,
+            afterText);
+
+        return _session.CommitSingleFile(
+            canonical,
+            newBytes,
+            $"dat_edit:{resolvedName}[{rowIndex}].{col.Name}",
+            diff,
+            [],
+            result,
+            dryRun);
+    }
+
+    private int? ResolveForeignTargetRowCount(string canonical, Dat64Table selfTable, Dat64ColumnSchema col)
+    {
+        if (col.Type == Dat64ColumnType.Row)
+        {
+            return selfTable.RowCount;
+        }
+
+        if (col.Type != Dat64ColumnType.ForeignRow || string.IsNullOrWhiteSpace(col.ReferenceTable))
+        {
+            return null;
+        }
+
+        string ext = Path.GetExtension(canonical);
+        string dir = canonical.Contains('/') ? canonical[..canonical.LastIndexOf('/')] : "data";
+        string candidatePath = $"{dir}/{col.ReferenceTable.ToLowerInvariant()}{ext}";
+
+        if (!_session.Workspace.TryReadBytes(candidatePath, out byte[] refBytes, out _))
+        {
+            return null;
+        }
+
+        try
+        {
+            Dat64Table refTable = Dat64Table.Parse(refBytes, utf32Strings: ext.Equals(".datcl64", StringComparison.OrdinalIgnoreCase));
+            return refTable.RowCount;
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     public SqliteSchemaResult GetSqliteSchema(string virtualPath)
