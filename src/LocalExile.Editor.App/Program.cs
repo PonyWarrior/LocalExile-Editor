@@ -7,6 +7,8 @@ public static class Program
     public static string? StartupWorkspace { get; private set; }
     public static string? StartupBundles { get; private set; }
     public static bool StartupAllowWrites { get; private set; }
+    public static bool StartupNoActivate { get; private set; }
+    public static string? StartupCaptureTabsDir { get; private set; }
 
     [STAThread]
     public static void Main(string[] args)
@@ -26,6 +28,13 @@ public static class Program
                     break;
                 case "--read-only":
                     StartupAllowWrites = false;
+                    break;
+                case "--no-activate":
+                    StartupNoActivate = true;
+                    break;
+                case "--capture-tabs" when i + 1 < args.Length:
+                    StartupCaptureTabsDir = args[++i];
+                    StartupNoActivate = true;
                     break;
             }
         }
