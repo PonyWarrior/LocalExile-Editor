@@ -239,6 +239,7 @@ public sealed class GraphViewModel : ViewModelBase
     private readonly RelayCommand _resetPassiveSkillsCommand;
 
     private WorkspaceFileEntry? _selectedGraphAsset;
+    private bool _suppressSelectedAssetLoad;
     private RevisionEntry? _selectedRevision;
     private string _loadedFormat = string.Empty;
     private GraphNodeViewModel? _selectedNode;
@@ -343,7 +344,10 @@ public sealed class GraphViewModel : ViewModelBase
 
     public bool HasRevisions => Revisions.Count > 0;
     public bool CanRestoreRevision => _assets.Workspace.AllowWrites && SelectedGraphAsset is not null && SelectedRevision is not null;
-    public bool CanResetToDefault => SelectedGraphAsset is not null && _assets.Revisions.CanResetToStock(SelectedGraphAsset.VirtualPath);
+    public bool CanResetToDefault =>
+        SelectedGraphAsset is not null
+        && (_assets.Revisions.CanResetToStock(SelectedGraphAsset.VirtualPath)
+            || (IsPsgLoaded && CanResetPassiveSkillsToDefault));
     public bool CanResetPassiveSkillsToDefault =>
         _assets.Revisions.CanResetToStock(DataTableService.PassiveSkillsDatPath)
         || (_serverPassiveSync is { HasBackups: true });
@@ -500,7 +504,7 @@ public sealed class GraphViewModel : ViewModelBase
         get => _selectedGraphAsset;
         set
         {
-            if (SetField(ref _selectedGraphAsset, value))
+            if (SetField(ref _selectedGraphAsset, value) && !_suppressSelectedAssetLoad)
             {
                 LoadSelectedGraph();
             }
@@ -522,6 +526,8 @@ public sealed class GraphViewModel : ViewModelBase
                 OnPropertyChanged(nameof(ShowPassiveEffectSection));
                 OnPropertyChanged(nameof(HasPassiveEffect));
                 OnPropertyChanged(nameof(ShowPassiveEffectUnavailable));
+                OnPropertyChanged(nameof(CanResetToDefault));
+                _resetToDefaultCommand.RaiseCanExecuteChanged();
                 RefreshAvailablePropertyKeys();
                 RefreshAvailablePropertyValues();
             }
@@ -825,17 +831,19 @@ public sealed class GraphViewModel : ViewModelBase
         }
     }
 
-    public void ReloadCurrentGraphPreservingView()
+    public void ReloadCurrentGraphPreservingView(string? preferredSelectedNodeId = null)
     {
         if (SelectedGraphAsset is null)
         {
             return;
         }
 
-        string? prevSelectedId = SelectedNode?.Id;
+        string? prevSelectedId = !string.IsNullOrEmpty(preferredSelectedNodeId)
+            ? preferredSelectedNodeId
+            : SelectedNode?.Id;
         try
         {
-            if (IsPsgLoaded)
+            if (IsPsgLoaded || string.Equals(Path.GetExtension(SelectedGraphAsset.VirtualPath), ".psg", StringComparison.OrdinalIgnoreCase))
             {
                 _assets.Graph.InvalidatePassiveSkillMetadataCache();
             }
@@ -1264,13 +1272,14 @@ public sealed class GraphViewModel : ViewModelBase
             return;
         }
 
+        string? previousNodeId = SelectedNode?.Id;
         try
         {
             string path = SelectedGraphAsset.VirtualPath;
             string targetId = SelectedRevision.Id;
             RestoreRevisionResult res = _assets.Revisions.RestoreRevision(path, targetId);
             UpdateSelectedAssetSource("workspace");
-            ReloadCurrentGraphPreservingView();
+            ReloadCurrentGraphPreservingView(previousNodeId);
             _onTransactionChanged();
 
             if (IsPsgLoaded)
@@ -1305,27 +1314,96 @@ public sealed class GraphViewModel : ViewModelBase
             return;
         }
 
+        string? previousNodeId = SelectedNode?.Id;
         try
         {
             string path = SelectedGraphAsset.VirtualPath;
+            bool isPsg = IsPsgLoaded;
+
             ResetToStockResult res = _assets.Revisions.ResetToStockDefault(path);
-            if (!res.ResetPerformed)
+            ResetToStockResult? passiveRes = null;
+            ServerPassiveResetResult? serverReset = null;
+
+            if (isPsg)
+            {
+                if (_assets.Revisions.CanResetToStock(DataTableService.PassiveSkillsDatPath))
+                {
+                    passiveRes = _assets.Revisions.ResetToStockDefault(DataTableService.PassiveSkillsDatPath);
+                }
+
+                if (_serverPassiveSync is { IsConfigured: true, HasBackups: true })
+                {
+                    serverReset = _serverPassiveSync.RestoreStockRows();
+                }
+            }
+
+            bool psgReset = res.ResetPerformed;
+            bool passiveReset = passiveRes is { ResetPerformed: true };
+            bool serverRestored = serverReset is { Restored: true, RowsRestored: > 0 };
+
+            if (!psgReset && !passiveReset && !serverRestored)
             {
                 RefreshRevisions();
-                StatusMessage = res.Message;
+                NotifyPassiveSkillsResetState();
+                StatusMessage = serverReset is { Restored: false }
+                    ? $"{res.Message} {serverReset.Message}"
+                    : res.Message;
                 return;
             }
 
-            UpdateSelectedAssetSource("stock");
-            ReloadCurrentGraphPreservingView();
-            _onTransactionChanged();
+            if (psgReset)
+            {
+                UpdateSelectedAssetSource("stock");
+            }
 
-            if (IsPsgLoaded)
+            if (isPsg && (passiveReset || serverRestored))
+            {
+                _assets.Graph.InvalidatePassiveSkillMetadataCache();
+            }
+
+            ReloadCurrentGraphPreservingView(previousNodeId);
+            _onTransactionChanged();
+            NotifyPassiveSkillsResetState();
+
+            if (isPsg)
             {
                 bool live = _isLiveMode?.Invoke() ?? false;
-                StatusMessage = live
-                    ? $"{res.Message} Live Mode: restart client (click Restart Client) to reload stock .psg in-game."
-                    : $"{res.Message} Restart client if PoE is running to reload stock .psg.";
+                var resetParts = new List<string>(3);
+                if (psgReset)
+                {
+                    resetParts.Add($"'{path}'");
+                }
+
+                if (passiveReset)
+                {
+                    resetParts.Add("PassiveSkills.datc64");
+                }
+
+                if (serverRestored && serverReset is not null)
+                {
+                    resetParts.Add($"server game.db ({serverReset.RowsRestored} row(s))");
+                }
+
+                string summary = psgReset && !passiveReset && !serverRestored
+                    ? res.Message
+                    : $"Reset {string.Join(" + ", resetParts)} to stock default.";
+
+                string warning = serverReset is { Restored: false } ? $" Warning: {serverReset.Message}" : string.Empty;
+                string restartNote = serverRestored
+                    ? "Restart Server + Client to apply in-game."
+                    : live
+                        ? "Live Mode: restart client (click Restart Client) to reload stock assets in-game."
+                        : "Restart client if PoE is running to reload stock assets.";
+
+                string finalMessage = $"{summary}{warning} {restartNote}";
+                if (passiveReset || serverRestored)
+                {
+                    SetPassiveEffectStatus(finalMessage);
+                }
+                else
+                {
+                    StatusMessage = finalMessage;
+                }
             }
             else
             {
@@ -1347,13 +1425,22 @@ public sealed class GraphViewModel : ViewModelBase
 
         WorkspaceFileEntry updated = SelectedGraphAsset with { Source = newSource };
         int idx = GraphAssets.IndexOf(SelectedGraphAsset);
-        _selectedGraphAsset = updated;
-        if (idx >= 0)
+        _suppressSelectedAssetLoad = true;
+        try
         {
-            GraphAssets[idx] = updated;
-        }
+            _selectedGraphAsset = updated;
+            if (idx >= 0)
+            {
+                GraphAssets[idx] = updated;
+            }
 
-        OnPropertyChanged(nameof(SelectedGraphAsset));
+            _selectedGraphAsset = updated;
+            OnPropertyChanged(nameof(SelectedGraphAsset));
+        }
+        finally
+        {
+            _suppressSelectedAssetLoad = false;
+        }
     }
 
     public void JumpToPassiveSkills()
@@ -1522,6 +1609,7 @@ public sealed class GraphViewModel : ViewModelBase
             return;
         }
 
+        string? previousNodeId = SelectedNode?.Id;
         try
         {
             ResetToStockResult res = _assets.Revisions.ResetToStockDefault(DataTableService.PassiveSkillsDatPath);
@@ -1539,7 +1627,7 @@ public sealed class GraphViewModel : ViewModelBase
             }
 
             _assets.Graph.InvalidatePassiveSkillMetadataCache();
-            ReloadCurrentGraphPreservingView();
+            ReloadCurrentGraphPreservingView(previousNodeId);
             _onTransactionChanged();
             NotifyPassiveSkillsResetState();
 
@@ -1721,6 +1809,8 @@ public sealed class GraphViewModel : ViewModelBase
     {
         OnPropertyChanged(nameof(CanResetPassiveSkillsToDefault));
         _resetPassiveSkillsCommand.RaiseCanExecuteChanged();
+        OnPropertyChanged(nameof(CanResetToDefault));
+        _resetToDefaultCommand.RaiseCanExecuteChanged();
     }
 
     public bool SelectNode(string nodeId)

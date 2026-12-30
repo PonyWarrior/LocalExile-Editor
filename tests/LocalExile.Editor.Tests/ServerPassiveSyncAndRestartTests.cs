@@ -270,6 +270,186 @@ public sealed class ServerPassiveSyncAndRestartTests : IDisposable
         Assert.Equal(0, restoredRow.Stat3Value);
     }
 
+    [Fact]
+    public void GraphViewModel_ToolbarResetToDefault_OnPsg_PreservesSelectedNode_AndResetsPsgPassiveSkillsAndServerDb()
+    {
+        const string psgPath = "metadata/passiveskillgraph.psg";
+        byte[] statsBytes = BuildStatsDatBytes(["spell_damage_+%", "base_maximum_mana", "cast_speed_+%"]);
+        byte[] passivesBytes = BuildPassiveSkillsDatBytes(
+        [
+            new PassiveSeedRow(100, "spell_damage721", "Spell Damage and Mana", IsNotable: true, Stats: [(0, 16), (1, 20)]),
+            new PassiveSeedRow(200, "life_small1", "Life", IsNotable: false, Stats: [(1, 12)]),
+        ]);
+        byte[] psgBytes = BuildPsgBytes([100u, 200u]);
+
+        string dbPath = Path.Combine(_tempDir, "toolbar-reset-client.db");
+        CreateTestServerDb(
+            dbPath,
+            stats: [(0, "spell_damage_+%"), (1, "base_maximum_mana"), (2, "cast_speed_+%")],
+            passives:
+            [
+                (0, 100, "spell_damage721", "Spell Damage and Mana", "[0,1]", 16, 20, 0, 0, 0),
+                (1, 200, "life_small1", "Life", "[1]", 12, 0, 0, 0, 0),
+            ]);
+
+        using var archive = new InMemoryArchive
+        {
+            [psgPath] = psgBytes,
+            [DataTableService.StatsDatPath] = statsBytes,
+            [DataTableService.PassiveSkillsDatPath] = passivesBytes,
+        };
+        using var ws = new EditorWorkspace(_workspaceDir, archive, allowWrites: true);
+        using var assets = new AssetService(ws);
+        var serverSync = new ServerPassiveSyncService(dbPath, _workspaceDir);
+        var vm = new GraphViewModel(assets, static () => { }, serverPassiveSync: serverSync);
+
+        // Simulate Avalonia ListBox TwoWay SelectedItem behavior when GraphAssets[idx] is replaced.
+        vm.GraphAssets.CollectionChanged += (_, args) =>
+        {
+            if (args.Action == System.Collections.Specialized.NotifyCollectionChangedAction.Replace)
+            {
+                vm.SelectedGraphAsset = null;
+            }
+        };
+
+        vm.LoadGraphByPath(psgPath);
+        Assert.True(vm.SelectNode("100"));
+        Assert.False(vm.CanResetToDefault);
+        Assert.False(vm.CanResetPassiveSkillsToDefault);
+
+        // 1. Modify BOTH .psg layout (add node 300) AND PassiveSkills.datc64 + server client.db
+        vm.NewNodeIdInput = "300";
+        vm.AddNode();
+        vm.SaveToWorkspace();
+        Assert.True(vm.SelectNode("100"));
+        Assert.Equal(3, vm.Nodes.Count);
+        Assert.True(ws.WorkspaceFileExists(psgPath));
+
+        vm.EditablePassiveName = "Overpowered Spell Surge";
+        vm.PassiveStatEntries[0].ValueText = "99";
+        vm.SavePassiveEffectCommand.Execute(null);
+
+        Assert.True(ws.WorkspaceFileExists(DataTableService.PassiveSkillsDatPath));
+        Assert.True(vm.CanResetToDefault);
+        Assert.True(vm.CanResetPassiveSkillsToDefault);
+        Assert.Equal("Overpowered Spell Surge", ReadPassiveRow(dbPath, 100).Name);
+
+        // 2. Right-panel Reset PassiveSkills.datc64 resets only PassiveSkills + server DB, keeps .psg layout and SelectedNode
+        vm.ResetPassiveSkillsToDefaultCommand.Execute(null);
+        Assert.NotNull(vm.SelectedNode);
+        Assert.Equal("100", vm.SelectedNode!.Id);
+        Assert.Equal("Spell Damage and Mana", vm.EditablePassiveName);
+        Assert.Equal("16", vm.PassiveStatEntries[0].ValueText);
+        Assert.Equal("Spell Damage and Mana", ReadPassiveRow(dbPath, 100).Name);
+        Assert.False(ws.WorkspaceFileExists(DataTableService.PassiveSkillsDatPath));
+        Assert.True(ws.WorkspaceFileExists(psgPath));
+        Assert.Equal(3, vm.Nodes.Count);
+        Assert.False(vm.CanResetPassiveSkillsToDefault);
+        Assert.True(vm.CanResetToDefault); // .psg still has a workspace override
+
+        // 3. Re-edit PassiveSkills.datc64 + server DB so BOTH are modified again, then run toolbar ResetToDefault()
+        vm.EditablePassiveName = "Dual Edit Surge";
+        vm.PassiveStatEntries[0].ValueText = "77";
+        vm.SavePassiveEffectCommand.Execute(null);
+        Assert.True(vm.CanResetToDefault);
+        Assert.True(vm.CanResetPassiveSkillsToDefault);
+
+        vm.ResetToDefaultCommand.Execute(null);
+
+        // Both .psg and PassiveSkills.datc64 + server DB are back to stock
+        Assert.False(ws.WorkspaceFileExists(psgPath));
+        Assert.False(ws.WorkspaceFileExists(DataTableService.PassiveSkillsDatPath));
+        Assert.Equal(2, vm.Nodes.Count);
+        Assert.DoesNotContain(vm.Nodes, n => n.Id == "300");
+        PassiveDbRow restoredAfterToolbarReset = ReadPassiveRow(dbPath, 100);
+        Assert.Equal("Spell Damage and Mana", restoredAfterToolbarReset.Name);
+        Assert.Equal(16, restoredAfterToolbarReset.Stat1Value);
+
+        // SelectedNode is preserved and Passive Effect inspector is refreshed
+        Assert.NotNull(vm.SelectedNode);
+        Assert.Equal("100", vm.SelectedNode!.Id);
+        Assert.True(vm.SelectedNode.IsSelected);
+        Assert.Equal("Spell Damage and Mana", vm.SelectedNode.Label);
+        Assert.Equal("Spell Damage and Mana", vm.EditablePassiveName);
+        Assert.Equal("16", vm.PassiveStatEntries[0].ValueText);
+        Assert.False(vm.CanResetToDefault);
+        Assert.False(vm.ResetToDefaultCommand.CanExecute(null));
+        Assert.False(vm.CanResetPassiveSkillsToDefault);
+        Assert.False(vm.ResetPassiveSkillsToDefaultCommand.CanExecute(null));
+
+        // 4. Restore revision from History also preserves SelectedNode
+        Assert.NotEmpty(vm.Revisions);
+        vm.SelectedRevision = vm.Revisions[0];
+        vm.RestoreRevisionCommand.Execute(null);
+        Assert.NotNull(vm.SelectedNode);
+        Assert.Equal("100", vm.SelectedNode!.Id);
+        Assert.Equal(3, vm.Nodes.Count);
+    }
+
+    [Fact]
+    public void GraphViewModel_ToolbarCanResetToDefault_IsTrueWhenOnlyPassiveSkillsModified_AndResetsItPreservingSelection()
+    {
+        const string psgPath = "metadata/passiveskillgraph.psg";
+        byte[] statsBytes = BuildStatsDatBytes(["spell_damage_+%", "base_maximum_mana"]);
+        byte[] passivesBytes = BuildPassiveSkillsDatBytes(
+        [
+            new PassiveSeedRow(100, "spell_damage721", "Spell Damage and Mana", IsNotable: true, Stats: [(0, 16), (1, 20)]),
+        ]);
+        byte[] psgBytes = BuildPsgBytes([100u]);
+
+        string dbPath = Path.Combine(_tempDir, "passive-only-client.db");
+        CreateTestServerDb(
+            dbPath,
+            stats: [(0, "spell_damage_+%"), (1, "base_maximum_mana")],
+            passives: [(0, 100, "spell_damage721", "Spell Damage and Mana", "[0,1]", 16, 20, 0, 0, 0)]);
+
+        using var archive = new InMemoryArchive
+        {
+            [psgPath] = psgBytes,
+            [DataTableService.StatsDatPath] = statsBytes,
+            [DataTableService.PassiveSkillsDatPath] = passivesBytes,
+        };
+        using var ws = new EditorWorkspace(_workspaceDir, archive, allowWrites: true);
+        using var assets = new AssetService(ws);
+        using var mainVm = new MainWindowViewModel(assets, serverDbPath: dbPath);
+
+        mainVm.ActiveSection = EditorWorkspaceSection.GraphsLayouts;
+        GraphViewModel vm = mainVm.GraphEditor;
+        vm.LoadGraphByPath(psgPath);
+        Assert.True(vm.SelectNode("100"));
+
+        Assert.False(ws.WorkspaceFileExists(psgPath));
+        Assert.False(vm.CanResetToDefault);
+        Assert.False(mainVm.CanResetActiveToDefault);
+
+        // Edit ONLY PassiveSkills.datc64 (do NOT touch .psg)
+        vm.EditablePassiveName = "Passive Only Edit";
+        vm.PassiveStatEntries[0].ValueText = "33";
+        vm.SavePassiveEffectCommand.Execute(null);
+
+        Assert.False(ws.WorkspaceFileExists(psgPath));
+        Assert.True(ws.WorkspaceFileExists(DataTableService.PassiveSkillsDatPath));
+        Assert.True(vm.CanResetPassiveSkillsToDefault);
+        Assert.True(vm.CanResetToDefault);
+        Assert.True(vm.ResetToDefaultCommand.CanExecute(null));
+        Assert.True(mainVm.CanResetActiveToDefault);
+        Assert.True(mainVm.ResetActiveToDefaultCommand.CanExecute(null));
+
+        // Execute toolbar Reset to Default (via MainWindowViewModel)
+        mainVm.ResetActiveToDefaultCommand.Execute(null);
+
+        Assert.False(ws.WorkspaceFileExists(DataTableService.PassiveSkillsDatPath));
+        Assert.Equal("Spell Damage and Mana", ReadPassiveRow(dbPath, 100).Name);
+        Assert.Equal(16, ReadPassiveRow(dbPath, 100).Stat1Value);
+        Assert.NotNull(vm.SelectedNode);
+        Assert.Equal("100", vm.SelectedNode!.Id);
+        Assert.Equal("Spell Damage and Mana", vm.EditablePassiveName);
+        Assert.Equal("16", vm.PassiveStatEntries[0].ValueText);
+        Assert.False(vm.CanResetPassiveSkillsToDefault);
+        Assert.False(vm.CanResetToDefault);
+        Assert.False(mainVm.CanResetActiveToDefault);
+    }
+
     // -------------------------------------------------------------------------
     // CLI Parsing & Isolated Server Restart Tests
     // -------------------------------------------------------------------------
