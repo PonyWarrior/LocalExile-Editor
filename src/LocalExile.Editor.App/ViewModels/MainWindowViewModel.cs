@@ -302,6 +302,8 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
     public ObservableCollection<TransactionSummary> TransactionHistory { get; } = [];
     public ObservableCollection<ExternalToolStatus> ExternalTools { get; } = [];
 
+    public bool HasNoTransactions => TransactionHistory.Count == 0;
+
     public string SearchQuery
     {
         get => _searchQuery;
@@ -693,6 +695,15 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
             }
         }
 
+        if (AssetEntries.Count > 0 && (SelectedAsset is null || !AssetEntries.Any(a => string.Equals(a.VirtualPath, SelectedAsset.VirtualPath, StringComparison.OrdinalIgnoreCase))))
+        {
+            SelectedAsset = AssetEntries[0];
+        }
+        else if (AssetEntries.Count == 0)
+        {
+            SelectedAsset = null;
+        }
+
         StatusMessage = $"Loaded {AssetEntries.Count} asset(s).";
     }
 
@@ -803,12 +814,14 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
     public void RefreshGraphAssets()
     {
         GraphAssets.Clear();
-        foreach (WorkspaceFileEntry entry in _assets.Workspace.ListFiles(limit: 500))
+        foreach (WorkspaceFileEntry entry in _assets.Workspace.ListFilesByExtensions(GraphExtensions, limit: 200))
         {
-            if (GraphExtensions.Contains(entry.Extension))
-            {
-                GraphAssets.Add(entry);
-            }
+            GraphAssets.Add(entry);
+        }
+
+        if (GraphAssets.Count > 0 && SelectedGraphAsset is null)
+        {
+            SelectedGraphAsset = GraphAssets[0];
         }
     }
 
@@ -926,12 +939,14 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
     public void RefreshObjectAssets()
     {
         ObjectAssets.Clear();
-        foreach (WorkspaceFileEntry entry in _assets.Workspace.ListFiles(limit: 500))
+        foreach (WorkspaceFileEntry entry in _assets.Workspace.ListFilesByExtensions(ObjectExtensions, limit: 200))
         {
-            if (ObjectExtensions.Contains(entry.Extension))
-            {
-                ObjectAssets.Add(entry);
-            }
+            ObjectAssets.Add(entry);
+        }
+
+        if (ObjectAssets.Count > 0 && SelectedObjectAsset is null)
+        {
+            SelectedObjectAsset = ObjectAssets[0];
         }
     }
 
@@ -990,12 +1005,19 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
     public void RefreshShaderEnvAssets()
     {
         ShaderEnvAssets.Clear();
-        foreach (WorkspaceFileEntry entry in _assets.Workspace.ListFiles(limit: 500))
+        foreach (WorkspaceFileEntry entry in _assets.Workspace.ListFilesByExtensions(ShaderEnvExtensions, limit: 200))
         {
-            if (ShaderEnvExtensions.Contains(entry.Extension))
-            {
-                ShaderEnvAssets.Add(entry);
-            }
+            ShaderEnvAssets.Add(entry);
+        }
+
+        if (ShaderEnvAssets.Count > 0 && (SelectedShaderEnvAsset is null || !ShaderEnvAssets.Any(a => string.Equals(a.VirtualPath, SelectedShaderEnvAsset.VirtualPath, StringComparison.OrdinalIgnoreCase))))
+        {
+            SelectedShaderEnvAsset = ShaderEnvAssets[0];
+        }
+        else if (ShaderEnvAssets.Count == 0)
+        {
+            SelectedShaderEnvAsset = null;
+            ShaderEnvInspectionText = "No .mat, .fxgraph, .ffx, or .env assets found in workspace or bundles.";
         }
     }
 
@@ -1088,9 +1110,10 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
 
         WorkspaceDiffResult diff = _assets.TransactionLog.GetWorkspaceDiff();
         UnifiedDiffText = string.IsNullOrWhiteSpace(diff.UnifiedDiff)
-            ? $"No pending or session diffs. (Staged: {diff.StagedCount}, Undo: {diff.UndoCount}, Redo: {diff.RedoCount})"
+            ? $"Make an edit in any tab to see staged changes and diffs here.\n(Staged: {diff.StagedCount}, Undo: {diff.UndoCount}, Redo: {diff.RedoCount})"
             : diff.UnifiedDiff;
 
+        OnPropertyChanged(nameof(HasNoTransactions));
         OnPropertyChanged(nameof(UndoCount));
         OnPropertyChanged(nameof(RedoCount));
         OnPropertyChanged(nameof(StagedCount));

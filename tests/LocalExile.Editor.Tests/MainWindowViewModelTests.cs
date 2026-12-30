@@ -1,3 +1,4 @@
+using System.Xml.Linq;
 using LocalExile.Client.AssetPipeline.Codecs;
 using LocalExile.Editor.App.ViewModels;
 using LocalExile.Editor.Core.Services;
@@ -154,6 +155,104 @@ public sealed class MainWindowViewModelTests : IDisposable
         Assert.StartsWith("Connected", vm.ServerConnectionStatus);
         Assert.Contains("0.12.0", vm.LiveStatusDetails);
         Assert.Contains("4242", vm.LiveStatusDetails);
+    }
+
+    [Fact]
+    public void AllWorkspaceSections_HaveExactlyOneSelectedFlag()
+    {
+        using var vm = MainWindowViewModel.CreateDefault(_workspaceDir);
+
+        foreach (EditorWorkspaceSection section in Enum.GetValues<EditorWorkspaceSection>())
+        {
+            vm.ActiveSection = section;
+
+            (EditorWorkspaceSection Section, bool Selected)[] flags =
+            [
+                (EditorWorkspaceSection.AssetsVfs, vm.IsAssetsVfsSelected),
+                (EditorWorkspaceSection.DataSqlite, vm.IsDataSqliteSelected),
+                (EditorWorkspaceSection.GraphsLayouts, vm.IsGraphsLayoutsSelected),
+                (EditorWorkspaceSection.ObjectsGeal, vm.IsObjectsGealSelected),
+                (EditorWorkspaceSection.ShaderEnv, vm.IsShaderEnvSelected),
+                (EditorWorkspaceSection.UndoDiff, vm.IsUndoDiffSelected),
+                (EditorWorkspaceSection.LiveInspector, vm.IsLiveInspectorSelected),
+                (EditorWorkspaceSection.McpStatus, vm.IsMcpStatusSelected),
+            ];
+
+            Assert.Single(flags, f => f.Selected);
+            Assert.True(flags.Single(f => f.Section == section).Selected);
+        }
+    }
+
+    [Fact]
+    public void MainWindowAxaml_ChildViewsDoNotCombineIsVisibleAndDataContext()
+    {
+        string? repoRoot = FindRepoRoot();
+        Assert.NotNull(repoRoot);
+
+        string axamlPath = Path.Combine(repoRoot!, "src", "LocalExile.Editor.App", "Views", "MainWindow.axaml");
+        XDocument doc = XDocument.Load(axamlPath);
+        XNamespace viewsNs = "clr-namespace:LocalExile.Editor.App.Views";
+
+        string[] expectedViews =
+        [
+            "DataTableEditorView",
+            "GraphEditorView",
+            "StructuredAssetInspectorView",
+            "LiveBridgePanelView",
+        ];
+
+        foreach (string viewName in expectedViews)
+        {
+            XElement? element = doc.Descendants(viewsNs + viewName).SingleOrDefault();
+            Assert.NotNull(element);
+            Assert.NotNull(element!.Attribute("DataContext"));
+            Assert.Null(element.Attribute("IsVisible"));
+            Assert.NotNull(element.Parent?.Attribute("IsVisible"));
+        }
+    }
+
+    [Fact]
+    public void InitialLoad_AutoSelectsFirstAssetsAndShowsEmptyHints()
+    {
+        using var vm = MainWindowViewModel.CreateDefault(_workspaceDir);
+
+        Assert.NotNull(vm.SelectedAsset);
+        Assert.NotNull(vm.GraphEditor.SelectedGraphAsset);
+        Assert.NotNull(vm.StructuredInspector.SelectedAsset);
+        Assert.NotNull(vm.SelectedShaderEnvAsset);
+        Assert.NotNull(vm.SelectedObjectAsset);
+        Assert.True(vm.HasNoTransactions);
+        Assert.Contains("Make an edit in any tab", vm.UnifiedDiffText);
+
+        string emptyDir = Path.Combine(Path.GetTempPath(), "le-editor-empty-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(emptyDir);
+        try
+        {
+            using var emptyVm = MainWindowViewModel.CreateDefault(emptyDir);
+            Assert.True(emptyVm.DataTableEditor.HasNoDatabases);
+            Assert.Contains(".db", emptyVm.DataTableEditor.SqlResultText);
+            Assert.Contains(".datc64", emptyVm.DataTableEditor.SqlResultText);
+        }
+        finally
+        {
+            try { Directory.Delete(emptyDir, recursive: true); } catch { /* ignore */ }
+        }
+    }
+
+    private static string? FindRepoRoot()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null)
+        {
+            if (File.Exists(Path.Combine(dir.FullName, "src", "LocalExile.Editor.App", "Views", "MainWindow.axaml")))
+            {
+                return dir.FullName;
+            }
+
+            dir = dir.Parent;
+        }
+
+        return null;
     }
 
     private static void SeedWorkspace(string dir)

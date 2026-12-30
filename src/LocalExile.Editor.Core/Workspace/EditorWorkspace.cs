@@ -402,6 +402,79 @@ public sealed class EditorWorkspace : IDisposable
         return results;
     }
 
+    public IReadOnlyList<WorkspaceFileEntry> ListFilesByExtensions(
+        IReadOnlySet<string> extensions,
+        int limit = 200,
+        bool includeStock = true)
+    {
+        if (extensions.Count == 0)
+        {
+            return [];
+        }
+
+        int max = Math.Clamp(limit, 1, 5000);
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var results = new List<WorkspaceFileEntry>();
+
+        if (Directory.Exists(WorkspaceRoot))
+        {
+            var enumOptions = new EnumerationOptions
+            {
+                RecurseSubdirectories = true,
+                AttributesToSkip = FileAttributes.ReparsePoint,
+                IgnoreInaccessible = true,
+            };
+
+            foreach (string file in Directory.EnumerateFiles(WorkspaceRoot, "*", enumOptions))
+            {
+                string rel = Path.GetRelativePath(WorkspaceRoot, file).Replace('\\', '/');
+                if (IsInternalMetadataPath(rel))
+                {
+                    continue;
+                }
+
+                string ext = Path.GetExtension(rel);
+                if (!extensions.Contains(ext))
+                {
+                    continue;
+                }
+
+                if (seen.Add(rel))
+                {
+                    var fi = new FileInfo(file);
+                    results.Add(new WorkspaceFileEntry(rel, "workspace", fi.Length, ext));
+                    if (results.Count >= max)
+                    {
+                        return results;
+                    }
+                }
+            }
+        }
+
+        if (includeStock && _stockArchive is not null)
+        {
+            foreach (string stockPath in _stockArchive.ListPaths(null))
+            {
+                string ext = Path.GetExtension(stockPath);
+                if (!extensions.Contains(ext))
+                {
+                    continue;
+                }
+
+                if (seen.Add(stockPath))
+                {
+                    results.Add(new WorkspaceFileEntry(stockPath, "stock", -1, ext));
+                    if (results.Count >= max)
+                    {
+                        return results;
+                    }
+                }
+            }
+        }
+
+        return results;
+    }
+
     public IReadOnlyList<WorkspaceSearchHit> Search(
         string query,
         string? prefix = null,

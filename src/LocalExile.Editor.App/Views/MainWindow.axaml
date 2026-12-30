@@ -8,6 +8,22 @@
         MinWidth="1024"
         MinHeight="640"
         Background="#14161A">
+  <Window.Styles>
+    <Style Selector="Button.nav-item">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="Foreground" Value="#C9D1D9" />
+      <Setter Property="BorderBrush" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="3,0,0,0" />
+      <Setter Property="CornerRadius" Value="4" />
+      <Setter Property="Padding" Value="10,7" />
+    </Style>
+    <Style Selector="Button.nav-item.active">
+      <Setter Property="Background" Value="#243044" />
+      <Setter Property="Foreground" Value="#F0F6FC" />
+      <Setter Property="BorderBrush" Value="#58A6FF" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+    </Style>
+  </Window.Styles>
   <DockPanel>
     <!-- Top Workspace Transaction Toolbar (Undo / Redo / Commit / Discard) -->
     <Border DockPanel.Dock="Top" Background="#1A1E24" BorderBrush="#2D333D" BorderThickness="0,0,0,1" Padding="10,6">
@@ -80,48 +96,64 @@
         <TextBlock Text="WORKSPACE VIEWS" FontWeight="SemiBold" FontSize="11" Foreground="#8B949E" Margin="4,4,4,6" />
 
         <Button Content="Workspace Explorer (VFS)"
+                Classes="nav-item"
+                Classes.active="{Binding IsAssetsVfsSelected}"
                 HorizontalAlignment="Stretch"
                 HorizontalContentAlignment="Left"
                 Command="{Binding SelectSectionCommand}"
                 CommandParameter="AssetsVfs" />
 
         <Button Content="Data / SQLite Tables"
+                Classes="nav-item"
+                Classes.active="{Binding IsDataSqliteSelected}"
                 HorizontalAlignment="Stretch"
                 HorizontalContentAlignment="Left"
                 Command="{Binding SelectSectionCommand}"
                 CommandParameter="DataSqlite" />
 
         <Button Content="Interactive Graph Editor"
+                Classes="nav-item"
+                Classes.active="{Binding IsGraphsLayoutsSelected}"
                 HorizontalAlignment="Stretch"
                 HorizontalContentAlignment="Left"
                 Command="{Binding SelectSectionCommand}"
                 CommandParameter="GraphsLayouts" />
 
         <Button Content="Structured Asset Inspector"
+                Classes="nav-item"
+                Classes.active="{Binding IsObjectsGealSelected}"
                 HorizontalAlignment="Stretch"
                 HorizontalContentAlignment="Left"
                 Command="{Binding SelectSectionCommand}"
                 CommandParameter="ObjectsGeal" />
 
         <Button Content="Shaders, Materials &amp; Env"
+                Classes="nav-item"
+                Classes.active="{Binding IsShaderEnvSelected}"
                 HorizontalAlignment="Stretch"
                 HorizontalContentAlignment="Left"
                 Command="{Binding SelectSectionCommand}"
                 CommandParameter="ShaderEnv" />
 
         <Button Content="Undo / Redo &amp; Diff"
+                Classes="nav-item"
+                Classes.active="{Binding IsUndoDiffSelected}"
                 HorizontalAlignment="Stretch"
                 HorizontalContentAlignment="Left"
                 Command="{Binding SelectSectionCommand}"
                 CommandParameter="UndoDiff" />
 
         <Button Content="Live Bridge Panel"
+                Classes="nav-item"
+                Classes.active="{Binding IsLiveInspectorSelected}"
                 HorizontalAlignment="Stretch"
                 HorizontalContentAlignment="Left"
                 Command="{Binding SelectSectionCommand}"
                 CommandParameter="LiveInspector" />
 
         <Button Content="MCP &amp; External Tools"
+                Classes="nav-item"
+                Classes.active="{Binding IsMcpStatusSelected}"
                 HorizontalAlignment="Stretch"
                 HorizontalContentAlignment="Left"
                 Command="{Binding SelectSectionCommand}"
@@ -166,19 +198,19 @@
       </Grid>
 
       <!-- 2. Data / SQLite Table Editor View -->
-      <views:DataTableEditorView Grid.Row="1"
-                                 IsVisible="{Binding IsDataSqliteSelected}"
-                                 DataContext="{Binding DataTableEditor}" />
+      <Border Grid.Row="1" IsVisible="{Binding IsDataSqliteSelected}">
+        <views:DataTableEditorView DataContext="{Binding DataTableEditor}" />
+      </Border>
 
       <!-- 3. Interactive Canvas Graph Editor View (.mat, .fxgraph, .psg, .dgr, .tgr) -->
-      <views:GraphEditorView Grid.Row="1"
-                             IsVisible="{Binding IsGraphsLayoutsSelected}"
-                             DataContext="{Binding GraphEditor}" />
+      <Border Grid.Row="1" IsVisible="{Binding IsGraphsLayoutsSelected}">
+        <views:GraphEditorView DataContext="{Binding GraphEditor}" />
+      </Border>
 
       <!-- 4. Structured Asset Inspector View (.ui, .env, .ot/.ao/.it, .geal, .mat, .fxgraph, .ffx) -->
-      <views:StructuredAssetInspectorView Grid.Row="1"
-                                          IsVisible="{Binding IsObjectsGealSelected}"
-                                          DataContext="{Binding StructuredInspector}" />
+      <Border Grid.Row="1" IsVisible="{Binding IsObjectsGealSelected}">
+        <views:StructuredAssetInspectorView DataContext="{Binding StructuredInspector}" />
+      </Border>
 
       <!-- 5. Shaders, Materials & Env Quick Patch View -->
       <Grid Grid.Row="1" IsVisible="{Binding IsShaderEnvSelected}" ColumnDefinitions="300,12,*" RowDefinitions="Auto,8,*">
@@ -210,55 +242,69 @@
           <Button Content="Refresh Diff" Command="{Binding RefreshDiffCommand}" />
         </StackPanel>
 
-        <ListBox Grid.Row="2" Grid.Column="0" ItemsSource="{Binding TransactionHistory}" Background="#1B1F26">
-          <ListBox.ItemTemplate>
-            <DataTemplate>
-              <StackPanel Spacing="2">
-                <TextBlock Text="{Binding Id}" FontWeight="SemiBold" Foreground="#8AB4F8" />
-                <TextBlock Text="{Binding Description}" Foreground="#E6EDF3" FontSize="12" />
-                <TextBlock Text="{Binding DiffSummary}" Foreground="#8B949E" FontSize="11" />
-              </StackPanel>
-            </DataTemplate>
-          </ListBox.ItemTemplate>
-        </ListBox>
+        <Grid Grid.Row="2" Grid.Column="0" Background="#1B1F26">
+          <ListBox ItemsSource="{Binding TransactionHistory}" Background="Transparent">
+            <ListBox.ItemTemplate>
+              <DataTemplate>
+                <StackPanel Spacing="2">
+                  <TextBlock Text="{Binding Id}" FontWeight="SemiBold" Foreground="#8AB4F8" />
+                  <TextBlock Text="{Binding Description}" Foreground="#E6EDF3" FontSize="12" />
+                  <TextBlock Text="{Binding DiffSummary}" Foreground="#8B949E" FontSize="11" />
+                </StackPanel>
+              </DataTemplate>
+            </ListBox.ItemTemplate>
+          </ListBox>
+          <TextBlock Text="No transactions yet.&#10;Make an edit in any tab to see staged changes and diffs here."
+                     IsVisible="{Binding HasNoTransactions}"
+                     Foreground="#8B949E"
+                     FontSize="12"
+                     TextWrapping="Wrap"
+                     HorizontalAlignment="Center"
+                     VerticalAlignment="Center"
+                     TextAlignment="Center"
+                     Margin="16"
+                     IsHitTestVisible="False" />
+        </Grid>
 
         <TextBox Grid.Row="2" Grid.Column="2" IsReadOnly="True" AcceptsReturn="True" FontFamily="Consolas, Monospace" Text="{Binding UnifiedDiffText}" Background="#0D1117" />
       </Grid>
 
       <!-- 7. Live Bridge Panel View -->
-      <views:LiveBridgePanelView Grid.Row="1"
-                                 IsVisible="{Binding IsLiveInspectorSelected}"
-                                 DataContext="{Binding LiveBridge}" />
+      <Border Grid.Row="1" IsVisible="{Binding IsLiveInspectorSelected}">
+        <views:LiveBridgePanelView DataContext="{Binding LiveBridge}" />
+      </Border>
 
       <!-- 8. MCP Agent & External Tools Status -->
-      <StackPanel Grid.Row="1" IsVisible="{Binding IsMcpStatusSelected}" Spacing="10">
-        <TextBlock Text="{Binding OfflineToolCount, StringFormat='Offline MCP Server (le-editor-mcp) — {0} tools'}" FontWeight="SemiBold" Foreground="#E6EDF3" />
-        <TextBox IsReadOnly="True" FontFamily="Consolas, Monospace" Text="{Binding OfflineMcpCommand}" />
+      <ScrollViewer Grid.Row="1" IsVisible="{Binding IsMcpStatusSelected}" VerticalScrollBarVisibility="Auto">
+        <StackPanel Spacing="10">
+          <TextBlock Text="{Binding OfflineToolCount, StringFormat='Offline MCP Server (le-editor-mcp) — {0} tools'}" FontWeight="SemiBold" Foreground="#E6EDF3" />
+          <TextBox IsReadOnly="True" FontFamily="Consolas, Monospace" Text="{Binding OfflineMcpCommand}" />
 
-        <TextBlock Text="{Binding LiveToolCount, StringFormat='Live MCP Server (le-live-mcp) — {0} tools'}" FontWeight="SemiBold" Foreground="#E6EDF3" Margin="0,6,0,0" />
-        <TextBox IsReadOnly="True" FontFamily="Consolas, Monospace" Text="{Binding LiveMcpCommand}" />
+          <TextBlock Text="{Binding LiveToolCount, StringFormat='Live MCP Server (le-live-mcp) — {0} tools'}" FontWeight="SemiBold" Foreground="#E6EDF3" Margin="0,6,0,0" />
+          <TextBox IsReadOnly="True" FontFamily="Consolas, Monospace" Text="{Binding LiveMcpCommand}" />
 
-        <StackPanel Orientation="Horizontal" Spacing="10" Margin="0,8,0,0">
-          <TextBlock Text="Zero-GPL External CLI Tools (PATH Detection)" FontWeight="SemiBold" Foreground="#E6EDF3" VerticalAlignment="Center" />
-          <Button Content="Re-scan PATH" Command="{Binding RefreshExternalToolsCommand}" />
+          <StackPanel Orientation="Horizontal" Spacing="10" Margin="0,8,0,0">
+            <TextBlock Text="Zero-GPL External CLI Tools (PATH Detection)" FontWeight="SemiBold" Foreground="#E6EDF3" VerticalAlignment="Center" />
+            <Button Content="Re-scan PATH" Command="{Binding RefreshExternalToolsCommand}" />
+          </StackPanel>
+
+          <ListBox ItemsSource="{Binding ExternalTools}" Height="200" Background="#1B1F26">
+            <ListBox.ItemTemplate>
+              <DataTemplate>
+                <StackPanel Orientation="Horizontal" Spacing="10">
+                  <TextBlock Text="{Binding Id}" FontWeight="SemiBold" Width="120" Foreground="#8AB4F8" />
+                  <TextBlock Text="{Binding Available, StringFormat='Available: {0}'}" Width="115" Foreground="#81C995" />
+                  <TextBlock Text="{Binding LicenseCategory}" Width="240" Foreground="#D2A8FF" />
+                  <TextBlock Text="{Binding ResolvedPath}" Foreground="#8B949E" />
+                </StackPanel>
+              </DataTemplate>
+            </ListBox.ItemTemplate>
+          </ListBox>
+
+          <TextBlock Text="{Binding LiveBridge.ClientStatus, StringFormat='LECE Client Bridge: {0}'}" Foreground="#8AB4F8" Margin="0,4,0,0" />
+          <TextBlock Text="{Binding LiveBridge.ServerStatus, StringFormat='Core Gateway Bridge: {0}'}" Foreground="#81C995" />
         </StackPanel>
-
-        <ListBox ItemsSource="{Binding ExternalTools}" Height="200" Background="#1B1F26">
-          <ListBox.ItemTemplate>
-            <DataTemplate>
-              <StackPanel Orientation="Horizontal" Spacing="10">
-                <TextBlock Text="{Binding Id}" FontWeight="SemiBold" Width="120" Foreground="#8AB4F8" />
-                <TextBlock Text="{Binding Available, StringFormat='Available: {0}'}" Width="115" Foreground="#81C995" />
-                <TextBlock Text="{Binding LicenseCategory}" Width="240" Foreground="#D2A8FF" />
-                <TextBlock Text="{Binding ResolvedPath}" Foreground="#8B949E" />
-              </StackPanel>
-            </DataTemplate>
-          </ListBox.ItemTemplate>
-        </ListBox>
-
-        <TextBlock Text="{Binding LiveBridge.ClientStatus, StringFormat='LECE Client Bridge: {0}'}" Foreground="#8AB4F8" Margin="0,4,0,0" />
-        <TextBlock Text="{Binding LiveBridge.ServerStatus, StringFormat='Core Gateway Bridge: {0}'}" Foreground="#81C995" />
-      </StackPanel>
+      </ScrollViewer>
     </Grid>
   </DockPanel>
 </Window>

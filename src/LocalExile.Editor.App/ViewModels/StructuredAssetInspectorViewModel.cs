@@ -118,12 +118,20 @@ public sealed class StructuredAssetInspectorViewModel : ViewModelBase
     public void RefreshAssets()
     {
         Assets.Clear();
-        foreach (WorkspaceFileEntry entry in _assets.Workspace.ListFiles(limit: 500))
+        foreach (WorkspaceFileEntry entry in _assets.Workspace.ListFilesByExtensions(SupportedExtensions, limit: 200))
         {
-            if (SupportedExtensions.Contains(entry.Extension))
-            {
-                Assets.Add(entry);
-            }
+            Assets.Add(entry);
+        }
+
+        if (Assets.Count > 0 && (SelectedAsset is null || !Assets.Any(a => string.Equals(a.VirtualPath, SelectedAsset.VirtualPath, StringComparison.OrdinalIgnoreCase))))
+        {
+            SelectedAsset = Assets[0];
+        }
+        else if (Assets.Count == 0)
+        {
+            SelectedAsset = null;
+            StructuredJsonText = "No structured assets (.ui, .env, .ot, .ao, .it, .geal, .mat, .fxgraph, .ffx) found in workspace or bundles.";
+            StatusMessage = "No structured assets found.";
         }
     }
 

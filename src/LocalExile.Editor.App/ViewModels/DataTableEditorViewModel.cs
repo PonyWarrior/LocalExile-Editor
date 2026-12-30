@@ -57,6 +57,8 @@ public sealed class DataTableEditorViewModel : ViewModelBase
     public ObservableCollection<DataTableRowItem> FilteredRows { get; } = [];
     public ObservableCollection<DataTableRowField> SelectedRowFields { get; } = [];
 
+    public bool HasNoDatabases => Databases.Count == 0;
+
     public string? SelectedDatabase
     {
         get => _selectedDatabase;
@@ -186,9 +188,16 @@ public sealed class DataTableEditorViewModel : ViewModelBase
             }
         }
 
+        OnPropertyChanged(nameof(HasNoDatabases));
         if (Databases.Count > 0 && (SelectedDatabase is null || !Databases.Contains(SelectedDatabase)))
         {
             SelectedDatabase = Databases[0];
+        }
+        else if (Databases.Count == 0)
+        {
+            SelectedDatabase = null;
+            SqlResultText = "No SQLite database (.db) found in this workspace.\nAdd or copy a .db file (e.g. world.db) into the workspace, run editor-suite-hand.ps1 -Live to clone server DBs, or switch to Workspace Explorer to inspect .datc64 tables.";
+            StatusMessage = "No .db files in workspace — add a .db or use Workspace Explorer for .datc64.";
         }
     }
 

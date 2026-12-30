@@ -250,12 +250,19 @@ public sealed class GraphViewModel : ViewModelBase
     public void RefreshGraphAssets()
     {
         GraphAssets.Clear();
-        foreach (WorkspaceFileEntry entry in _assets.Workspace.ListFiles(limit: 500))
+        foreach (WorkspaceFileEntry entry in _assets.Workspace.ListFilesByExtensions(GraphService.SupportedExtensions, limit: 200))
         {
-            if (GraphService.IsGraphExtension(entry.Extension))
-            {
-                GraphAssets.Add(entry);
-            }
+            GraphAssets.Add(entry);
+        }
+
+        if (GraphAssets.Count > 0 && (SelectedGraphAsset is null || !GraphAssets.Any(a => string.Equals(a.VirtualPath, SelectedGraphAsset.VirtualPath, StringComparison.OrdinalIgnoreCase))))
+        {
+            SelectedGraphAsset = GraphAssets[0];
+        }
+        else if (GraphAssets.Count == 0)
+        {
+            SelectedGraphAsset = null;
+            StatusMessage = "No graph assets (.psg, .mat, .fxgraph, .dgr, .tgr) found in workspace or bundles.";
         }
     }
 
