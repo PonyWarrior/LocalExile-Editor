@@ -350,6 +350,17 @@ public sealed class GraphViewModel : ViewModelBase
         get => _selectedNode;
         set
         {
+            if (ReferenceEquals(_selectedNode, value))
+            {
+                if (_selectedNode is not null && !_selectedNode.IsSelected)
+                {
+                    _selectedNode.IsSelected = true;
+                    VisualChanged?.Invoke(this, EventArgs.Empty);
+                }
+
+                return;
+            }
+
             if (_selectedNode is not null)
             {
                 _selectedNode.IsSelected = false;
@@ -367,6 +378,16 @@ public sealed class GraphViewModel : ViewModelBase
                         EditPropertyKey = firstEditable.Key;
                         EditPropertyValue = firstEditable.Value;
                     }
+                    else
+                    {
+                        EditPropertyKey = string.Empty;
+                        EditPropertyValue = string.Empty;
+                    }
+                }
+                else
+                {
+                    EditPropertyKey = string.Empty;
+                    EditPropertyValue = string.Empty;
                 }
 
                 OnPropertyChanged(nameof(SelectedNodeSummary));
@@ -374,6 +395,11 @@ public sealed class GraphViewModel : ViewModelBase
                 VisualChanged?.Invoke(this, EventArgs.Empty);
             }
         }
+    }
+
+    public void ClearSelection()
+    {
+        SelectedNode = null;
     }
 
     public string SelectedNodeSummary => SelectedNode is null
@@ -442,14 +468,26 @@ public sealed class GraphViewModel : ViewModelBase
 
         if (IsFilterAll || IsFilterPsg)
         {
-            // Always include ALL .psg files first so large art/**/*.mat / .fxgraph sets never truncate trees.
+            // Always include ALL .psg files first so large art/**/*.mat / .fxgraph sets never truncate trees,
+            // and pin the main Passive Tree and Atlas Passive Tree at the top ahead of alternate graphs.
+            var psgEntries = new List<WorkspaceFileEntry>();
             foreach (WorkspaceFileEntry entry in _assets.Workspace.ListFilesByExtensions(PsgOnlyExtensions, limit: 5000, pathContains: search))
             {
                 if (seen.Add(entry.VirtualPath))
                 {
-                    entries.Add(entry);
+                    psgEntries.Add(entry);
                 }
             }
+
+            psgEntries.Sort(static (a, b) =>
+            {
+                int rankCmp = GetPsgPriorityRank(a.VirtualPath).CompareTo(GetPsgPriorityRank(b.VirtualPath));
+                return rankCmp != 0
+                    ? rankCmp
+                    : string.Compare(a.VirtualPath, b.VirtualPath, StringComparison.OrdinalIgnoreCase);
+            });
+
+            entries.AddRange(psgEntries);
         }
 
         if (IsFilterAll)
@@ -497,6 +535,23 @@ public sealed class GraphViewModel : ViewModelBase
                 ? $"No graph assets matching '{ActiveExtensionFilter}' found in workspace or bundles."
                 : $"No graph assets matching '{search}' ({ActiveExtensionFilter}).";
         }
+    }
+
+    private static int GetPsgPriorityRank(string virtualPath)
+    {
+        string norm = (virtualPath ?? string.Empty).Trim().Replace('\\', '/');
+        if (string.Equals(norm, "metadata/passiveskillgraph.psg", StringComparison.OrdinalIgnoreCase))
+        {
+            return 0;
+        }
+
+        if (string.Equals(norm, "metadata/atlasskillgraphs/atlasskillgraph.psg", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(norm, "metadata/atlasskillgraph.psg", StringComparison.OrdinalIgnoreCase))
+        {
+            return 1;
+        }
+
+        return 2;
     }
 
     public void OpenPassiveTreesDefault()
@@ -1193,6 +1248,7 @@ public sealed class GraphViewModel : ViewModelBase
 
     private void ApplyDocument(GraphDocumentResult doc)
     {
+        SelectedNode = null;
         LoadedFormat = doc.Format;
         Nodes.Clear();
         Edges.Clear();

@@ -81,6 +81,9 @@ public sealed class GraphCanvasControl : Control
 
     private GraphViewModel? _vm;
     private bool _isPanning;
+    private bool _panStartedWithLeftButton;
+    private bool _panMoved;
+    private Point _panStartPointer;
     private Point _lastPanPoint;
     private GraphNodeViewModel? _draggingNode;
     private Point _dragStartPointer;
@@ -728,12 +731,16 @@ public sealed class GraphCanvasControl : Control
             return;
         }
 
+        Focus();
         Point pt = e.GetPosition(this);
         PointerPointProperties props = e.GetCurrentPoint(this).Properties;
 
         if (props.IsMiddleButtonPressed || props.IsRightButtonPressed)
         {
             _isPanning = true;
+            _panStartedWithLeftButton = false;
+            _panMoved = false;
+            _panStartPointer = pt;
             _lastPanPoint = pt;
             e.Pointer.Capture(this);
             e.Handled = true;
@@ -758,6 +765,9 @@ public sealed class GraphCanvasControl : Control
             }
 
             _isPanning = true;
+            _panStartedWithLeftButton = true;
+            _panMoved = false;
+            _panStartPointer = pt;
             _lastPanPoint = pt;
             e.Pointer.Capture(this);
             e.Handled = true;
@@ -791,6 +801,11 @@ public sealed class GraphCanvasControl : Control
 
         if (_isPanning)
         {
+            if (!_panMoved && (Math.Abs(current.X - _panStartPointer.X) > 3.0 || Math.Abs(current.Y - _panStartPointer.Y) > 3.0))
+            {
+                _panMoved = true;
+            }
+
             _vm.PanBy(current.X - _lastPanPoint.X, current.Y - _lastPanPoint.Y);
             _lastPanPoint = current;
             e.Handled = true;
@@ -818,8 +833,17 @@ public sealed class GraphCanvasControl : Control
 
         if (_isPanning)
         {
+            bool shouldClearSelection = _panStartedWithLeftButton && !_panMoved;
             _isPanning = false;
+            _panStartedWithLeftButton = false;
+            _panMoved = false;
             e.Pointer.Capture(null);
+            if (shouldClearSelection && _vm is not null)
+            {
+                _vm.ClearSelection();
+                InvalidateVisual();
+            }
+
             e.Handled = true;
         }
     }
@@ -828,6 +852,8 @@ public sealed class GraphCanvasControl : Control
     {
         base.OnPointerCaptureLost(e);
         _isPanning = false;
+        _panStartedWithLeftButton = false;
+        _panMoved = false;
         if (_draggingNode is not null)
         {
             if (_nodeMoved && _vm is not null)
@@ -838,6 +864,36 @@ public sealed class GraphCanvasControl : Control
             _draggingNode = null;
             _nodeMoved = false;
             InvalidateVisual();
+        }
+    }
+
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        base.OnKeyDown(e);
+        if (e.Key != Key.Escape || _vm is null)
+        {
+            return;
+        }
+
+        if (_draggingNode is not null)
+        {
+            if (_nodeMoved)
+            {
+                _vm.DragNodeTo(_draggingNode, _dragStartNodeX, _dragStartNodeY);
+            }
+
+            _draggingNode = null;
+            _nodeMoved = false;
+            InvalidateVisual();
+            e.Handled = true;
+            return;
+        }
+
+        if (_vm.SelectedNode is not null)
+        {
+            _vm.ClearSelection();
+            InvalidateVisual();
+            e.Handled = true;
         }
     }
 

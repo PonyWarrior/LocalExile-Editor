@@ -260,7 +260,11 @@ public sealed class Phase4ViewModelsAndE2ETests : IDisposable
             }
 
             string metaDir = Path.Combine(isolatedDir, "metadata");
+            string altDir = Path.Combine(metaDir, "alternateskillgraphs");
+            string atlasDir = Path.Combine(metaDir, "atlasskillgraphs");
             Directory.CreateDirectory(metaDir);
+            Directory.CreateDirectory(altDir);
+            Directory.CreateDirectory(atlasDir);
             var psgDoc = new PassiveSkillGraphDocument(
                 Version: 3,
                 Kind: 0,
@@ -276,22 +280,28 @@ public sealed class Phase4ViewModelsAndE2ETests : IDisposable
                     ]),
                 ]);
             byte[] psgBytes = PassiveSkillGraphCodec.Instance.Write(psgDoc);
+            File.WriteAllBytes(Path.Combine(altDir, "customascendancypassiveskillgraph.psg"), psgBytes);
+            File.WriteAllBytes(Path.Combine(atlasDir, "atlasskillgraph.psg"), psgBytes);
             File.WriteAllBytes(Path.Combine(metaDir, "passiveskillgraph.psg"), psgBytes);
-            File.WriteAllBytes(Path.Combine(metaDir, "atlasskillgraph.psg"), psgBytes);
 
             using var vm = MainWindowViewModel.CreateDefault(isolatedDir, allowWrites: true);
             GraphViewModel graphVm = vm.GraphEditor;
 
-            // Under "All" filter, both .psg files MUST appear first and never be truncated by the 225 .mat files.
-            Assert.Contains(graphVm.GraphAssets, a => string.Equals(a.VirtualPath, "metadata/passiveskillgraph.psg", StringComparison.OrdinalIgnoreCase));
-            Assert.Contains(graphVm.GraphAssets, a => string.Equals(a.VirtualPath, "metadata/atlasskillgraph.psg", StringComparison.OrdinalIgnoreCase));
+            // Under "All" filter, .psg files MUST appear first (never truncated by 225 .mat files)
+            // with passiveskillgraph.psg pinned #1 and atlasskillgraph.psg pinned #2 ahead of alternate graphs.
+            Assert.Equal("metadata/passiveskillgraph.psg", graphVm.GraphAssets[0].VirtualPath);
+            Assert.Equal("metadata/atlasskillgraphs/atlasskillgraph.psg", graphVm.GraphAssets[1].VirtualPath);
+            Assert.Equal("metadata/alternateskillgraphs/customascendancypassiveskillgraph.psg", graphVm.GraphAssets[2].VirtualPath);
+            Assert.Equal("metadata/passiveskillgraph.psg", graphVm.SelectedGraphAsset!.VirtualPath);
 
             // Extension filter + path search filter work accurately.
             graphVm.ActiveExtensionFilter = ".psg";
-            Assert.Equal(2, graphVm.GraphAssets.Count);
+            Assert.Equal(3, graphVm.GraphAssets.Count);
+            Assert.Equal("metadata/passiveskillgraph.psg", graphVm.GraphAssets[0].VirtualPath);
+            Assert.Equal("metadata/atlasskillgraphs/atlasskillgraph.psg", graphVm.GraphAssets[1].VirtualPath);
             graphVm.AssetSearchQuery = "atlas";
             Assert.Single(graphVm.GraphAssets);
-            Assert.Equal("metadata/atlasskillgraph.psg", graphVm.GraphAssets[0].VirtualPath);
+            Assert.Equal("metadata/atlasskillgraphs/atlasskillgraph.psg", graphVm.GraphAssets[0].VirtualPath);
 
             // Dedicated nav command resets to .psg and auto-selects metadata/passiveskillgraph.psg when non-psg active.
             graphVm.AssetSearchQuery = string.Empty;
@@ -1459,7 +1469,12 @@ public sealed class Phase4ViewModelsAndE2ETests : IDisposable
 
         (bool psgCaveat, string psgMsg) = LiveBridgeViewModel.ClassifyClientAssetReloadCaveat("Metadata/PassiveSkillGraph.psg");
         Assert.True(psgCaveat);
+        Assert.Contains("client restart", psgMsg, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("tree", psgMsg, StringComparison.OrdinalIgnoreCase);
+
+        (bool ffxCaveat, string ffxMsg) = LiveBridgeViewModel.ClassifyClientAssetReloadCaveat("Shaders/Include/test.hlsl");
+        Assert.True(ffxCaveat);
+        Assert.Contains("client restart", ffxMsg, StringComparison.OrdinalIgnoreCase);
 
         // 3. Data / SQLite Tables (world.db) -> applies locally + POST /world-db/stage-sql with reload=true
         vm.ActiveSection = EditorWorkspaceSection.DataSqlite;
@@ -1481,6 +1496,91 @@ public sealed class Phase4ViewModelsAndE2ETests : IDisposable
         Assert.True(worldReload.Ok);
         Assert.True(worldReload.ReloadedLive);
         Assert.Contains(recordedRequests, r => r.Method == "POST" && r.Path == "/world/reload");
+    }
+
+    [Fact]
+    public void GraphViewModel_NodeSelection_ClickReclickSwitchAndDeselectSemantics()
+    {
+        using var vm = MainWindowViewModel.CreateDefault(_workspaceDir, allowWrites: true);
+        GraphViewModel graphVm = vm.GraphEditor;
+        graphVm.LoadGraphByPath("tree.psg");
+        Assert.True(graphVm.Nodes.Count >= 2);
+
+        GraphNodeViewModel nodeA = graphVm.Nodes[0];
+        GraphNodeViewModel nodeB = graphVm.Nodes[1];
+
+        // 1. Initial click selects nodeA cleanly.
+        graphVm.SelectedNode = nodeA;
+        Assert.Same(nodeA, graphVm.SelectedNode);
+        Assert.True(nodeA.IsSelected);
+        Assert.False(nodeB.IsSelected);
+        Assert.True(graphVm.CanJumpToPassiveSkills);
+        Assert.Contains(nodeA.Id, graphVm.SelectedNodeSummary, StringComparison.Ordinal);
+
+        // 2. Re-clicking the SAME node keeps it selected (both SelectedNode and IsSelected stay true).
+        graphVm.SelectedNode = nodeA;
+        Assert.Same(nodeA, graphVm.SelectedNode);
+        Assert.True(nodeA.IsSelected);
+        Assert.True(graphVm.CanJumpToPassiveSkills);
+
+        // 3. Clicking a 3rd time still keeps it selected without glitching.
+        graphVm.SelectedNode = nodeA;
+        Assert.Same(nodeA, graphVm.SelectedNode);
+        Assert.True(nodeA.IsSelected);
+
+        // 4. Switching selection to nodeB cleanly clears nodeA and selects nodeB.
+        graphVm.SelectedNode = nodeB;
+        Assert.Same(nodeB, graphVm.SelectedNode);
+        Assert.False(nodeA.IsSelected);
+        Assert.True(nodeB.IsSelected);
+        Assert.Contains(nodeB.Id, graphVm.SelectedNodeSummary, StringComparison.Ordinal);
+
+        // 5. Clicking empty canvas (ClearSelection) deselects cleanly (ring, edges, inspector).
+        graphVm.EditPropertyKey = "tag";
+        graphVm.EditPropertyValue = "test";
+        graphVm.ClearSelection();
+        Assert.Null(graphVm.SelectedNode);
+        Assert.False(nodeA.IsSelected);
+        Assert.False(nodeB.IsSelected);
+        Assert.False(graphVm.CanJumpToPassiveSkills);
+        Assert.Equal("No node selected", graphVm.SelectedNodeSummary);
+        Assert.Equal(string.Empty, graphVm.EditPropertyKey);
+        Assert.Equal(string.Empty, graphVm.EditPropertyValue);
+
+        // 6. Removing a selected node does not leave a stale SelectedNode reference.
+        graphVm.SelectedNode = nodeB;
+        graphVm.RemoveSelectedNode();
+        Assert.Null(graphVm.SelectedNode);
+    }
+
+    [Fact]
+    public async Task LiveBridgeViewModel_PushAndHotReloadAsset_SurfacesLeceRefusalHonestly()
+    {
+        var log = new System.Collections.Concurrent.ConcurrentQueue<(string Method, string Path, string Body)>();
+        using var mockLece = new MockLoopbackHttpServer(log, (method, path) =>
+        {
+            if (path == "/overlay/memory-file")
+            {
+                return """{"ok":true,"virtualPath":"art/materials/test.mat","bytes":2,"invalidated":false}""";
+            }
+
+            if (path == "/overlay/hot-reload")
+            {
+                return """{"ok":false,"scope":"paths","reloadedCount":0,"status":"NotSupportedOnPlatform","refusedPaths":[{"virtualPath":"art/materials/test.mat","status":"NotSupportedOnPlatform"}]}""";
+            }
+
+            return """{"ok":true}""";
+        });
+
+        using var liveVm = new LiveBridgeViewModel(
+            new LiveMcpOptions(ClientUrl: mockLece.BaseUrl, ClientToken: "test-token", AllowWrites: true),
+            allowWrites: true);
+
+        HotReloadOutcome outcome = await liveVm.PushAndHotReloadAssetAsync("art/materials/test.mat", "{}"u8.ToArray());
+        Assert.True(outcome.Ok);
+        Assert.False(outcome.ReloadedLive);
+        Assert.True(outcome.RequiresRestartOrZoneReload);
+        Assert.Contains("refused", outcome.Message, StringComparison.OrdinalIgnoreCase);
     }
 
     private sealed class MockLoopbackHttpServer : IDisposable

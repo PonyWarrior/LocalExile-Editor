@@ -668,7 +668,7 @@ public sealed class LiveBridgeViewModel : ViewModelBase, IDisposable
     /// </summary>
     public async Task<HotReloadOutcome> PushAndHotReloadAssetAsync(string virtualPath, byte[] bytes, CancellationToken ct = default)
     {
-        string vp = (virtualPath ?? string.Empty).Trim().Replace('\\', '/');
+        string vp = (virtualPath ?? string.Empty).Trim().Replace('\\', '/').TrimStart('/');
         if (string.IsNullOrEmpty(vp))
         {
             return new HotReloadOutcome(false, false, "E-LECE-01", "Virtual path is empty.");
@@ -711,10 +711,22 @@ public sealed class LiveBridgeViewModel : ViewModelBase, IDisposable
                 {
                     ["virtualPath"] = vp,
                     ["contentBase64"] = Convert.ToBase64String(bytes),
-                    ["invalidate"] = true,
+                    ["invalidate"] = false,
                     ["clear"] = false,
                 };
                 JsonNode? putResp = await bridge.PostClientJsonAsync("/overlay/memory-file", putBody, token).ConfigureAwait(false);
+                bool putOk = putResp?["ok"]?.GetValue<bool>() ?? true;
+                if (!putOk)
+                {
+                    string errCode = putResp?["error"]?.ToString() ?? "unknown_error";
+                    string failMsg = $"Saved '{vp}' to workspace, but LECE /overlay/memory-file rejected it ({errCode}).";
+                    if (IsCurrentGeneration(generation))
+                    {
+                        RunOnUiThread(() => StatusMessage = failMsg);
+                    }
+
+                    return new HotReloadOutcome(false, false, "E-LECE-01", failMsg);
+                }
 
                 var reloadBody = new JsonObject
                 {
@@ -728,14 +740,23 @@ public sealed class LiveBridgeViewModel : ViewModelBase, IDisposable
                     return new HotReloadOutcome(false, false, "E-LECE-01", "Hot-reload cancelled.");
                 }
 
+                bool reloadOk = reloadResp?["ok"]?.GetValue<bool>() ?? true;
+                bool hasRefused = reloadResp?["refusedPaths"] is JsonArray refusedArr && refusedArr.Count > 0;
+                string reloadStatus = reloadResp?["status"]?.ToString() ?? string.Empty;
+
                 string combinedJson = new JsonObject
                 {
                     ["overlayPut"] = putResp?.DeepClone(),
                     ["hotReload"] = reloadResp?.DeepClone(),
                 }.ToJsonString(PrettyJson);
 
-                string msg = requiresExtraStep
-                    ? $"Saved & pushed '{vp}' to LECE overlay ({caveat})."
+                bool effectiveExtraStep = requiresExtraStep || !reloadOk || hasRefused;
+                string effectiveCaveat = (!reloadOk || hasRefused) && !requiresExtraStep
+                    ? $"LECE deferred/refused live invalidation ({(string.IsNullOrWhiteSpace(reloadStatus) ? "refused" : reloadStatus)}) — client restart required"
+                    : caveat;
+
+                string msg = effectiveExtraStep
+                    ? $"Saved & pushed '{vp}' to LECE overlay ({effectiveCaveat})."
                     : $"Saved & hot-reloaded '{vp}' live via LECE.";
 
                 RunOnUiThread(() =>
@@ -749,11 +770,11 @@ public sealed class LiveBridgeViewModel : ViewModelBase, IDisposable
                     ClientStatus = $"Connected ({clientEp.BaseUri.Authority})";
                     IsConnected = true;
                     LiveDetailsText = combinedJson;
-                    AppendEventLogCore($"[SAVE+RELOAD] {vp}{(requiresExtraStep ? $" ({caveat})" : string.Empty)}");
+                    AppendEventLogCore($"[SAVE+RELOAD] {vp}{(effectiveExtraStep ? $" ({effectiveCaveat})" : string.Empty)}");
                     StatusMessage = msg;
                 });
 
-                return new HotReloadOutcome(true, !requiresExtraStep, "E-LECE-01", msg, requiresExtraStep);
+                return new HotReloadOutcome(true, !effectiveExtraStep, "E-LECE-01", msg, effectiveExtraStep);
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested)
             {
@@ -873,13 +894,18 @@ public sealed class LiveBridgeViewModel : ViewModelBase, IDisposable
     /// </summary>
     public static (bool RequiresExtraStep, string Caveat) ClassifyClientAssetReloadCaveat(string virtualPath)
     {
-        string norm = (virtualPath ?? string.Empty).Trim().Replace('\\', '/');
+        string norm = (virtualPath ?? string.Empty).Trim().Replace('\\', '/').TrimStart('/');
         string ext = Path.GetExtension(norm);
 
         if (string.Equals(ext, ".datc64", StringComparison.OrdinalIgnoreCase)
             || string.Equals(norm, "art/uiimages1.txt", StringComparison.OrdinalIgnoreCase))
         {
-            return (true, "startup-cached by PoE — client restart required");
+            return (true, "startup-cached by PoE — saved to overlay; client restart required");
+        }
+
+        if (string.Equals(ext, ".psg", StringComparison.OrdinalIgnoreCase))
+        {
+            return (true, "startup-cached by PoE — saved to overlay; client restart required for Passive/Atlas tree changes");
         }
 
         if (string.Equals(ext, ".dgr", StringComparison.OrdinalIgnoreCase)
@@ -888,9 +914,12 @@ public sealed class LiveBridgeViewModel : ViewModelBase, IDisposable
             return (true, "invalidated in LECE — takes effect on next zone/instance load");
         }
 
-        if (string.Equals(ext, ".psg", StringComparison.OrdinalIgnoreCase))
+        if (string.Equals(ext, ".ffx", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(ext, ".inc", StringComparison.OrdinalIgnoreCase)
+            || (string.Equals(ext, ".hlsl", StringComparison.OrdinalIgnoreCase)
+                && norm.StartsWith("shaders/include/", StringComparison.OrdinalIgnoreCase)))
         {
-            return (true, "invalidated in LECE — reopen Passive/Atlas tree or reload zone to refresh");
+            return (true, "saved to overlay — global shader include reload requires client restart");
         }
 
         return (false, string.Empty);
