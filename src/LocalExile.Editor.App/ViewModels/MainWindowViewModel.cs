@@ -29,6 +29,9 @@ public enum EditorWorkspaceSection
     GraphsLayouts,
     ObjectsGeal,
     ShaderEnv,
+    ItemsUniques,
+    ChangesSnapshots,
+    SandboxRecipes,
     UndoDiff,
     LiveInspector,
     McpStatus,
@@ -254,6 +257,47 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
                 NotifyCanResetActiveChanged();
             }
         };
+
+        ItemCardEditor = new ItemCardEditorViewModel(_assets, RefreshAfterM3WorkspaceMutation, serverPassiveSync);
+        ChangesSummary = new ChangesSummaryViewModel(
+            _assets,
+            RefreshAfterM3WorkspaceMutation,
+            OpenAssetFromPalette,
+            serverPassiveSync);
+        SandboxRecipes = new SandboxRecipesViewModel(
+            _assets,
+            RefreshAfterM3WorkspaceMutation,
+            graphId =>
+            {
+                OpenPassiveTrees();
+                GraphEditor.NodeSearchQuery = graphId.ToString();
+                GraphEditor.SearchNodesCommand.Execute(null);
+            },
+            serverPassiveSync);
+        CommandPalette = new CommandPaletteViewModel(
+            _assets,
+            OpenAssetFromPalette,
+            OpenPassiveFromPalette,
+            OpenEntityInCardEditorFromPalette,
+            OpenMonsterInDataTableFromPalette);
+        RegisterCommandPaletteActions();
+
+        OpenCommandPaletteCommand = new RelayCommand(() => CommandPalette.Open());
+        OpenChangesSummaryCommand = new RelayCommand(() =>
+        {
+            ActiveSection = EditorWorkspaceSection.ChangesSnapshots;
+            ChangesSummary.Refresh();
+        });
+        OpenSandboxRecipesCommand = new RelayCommand(() =>
+        {
+            ActiveSection = EditorWorkspaceSection.SandboxRecipes;
+            SandboxRecipes.EnsureInitialized();
+        });
+        OpenItemCardEditorCommand = new RelayCommand(() =>
+        {
+            ActiveSection = EditorWorkspaceSection.ItemsUniques;
+            ItemCardEditor.EnsureLoaded();
+        });
 
         _resetActiveToDefaultCommand = new RelayCommand(ResetActiveToDefault, () => CanResetActiveToDefault);
         ResetActiveToDefaultCommand = _resetActiveToDefaultCommand;
@@ -619,10 +663,26 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
                 OnPropertyChanged(nameof(IsInteractiveGraphNavSelected));
                 OnPropertyChanged(nameof(IsObjectsGealSelected));
                 OnPropertyChanged(nameof(IsShaderEnvSelected));
+                OnPropertyChanged(nameof(IsItemsUniquesSelected));
+                OnPropertyChanged(nameof(IsChangesSnapshotsSelected));
+                OnPropertyChanged(nameof(IsSandboxRecipesSelected));
                 OnPropertyChanged(nameof(IsUndoDiffSelected));
                 OnPropertyChanged(nameof(IsLiveInspectorSelected));
                 OnPropertyChanged(nameof(IsMcpStatusSelected));
                 NotifyCanResetActiveChanged();
+
+                if (value == EditorWorkspaceSection.ChangesSnapshots)
+                {
+                    ChangesSummary.Refresh();
+                }
+                else if (value == EditorWorkspaceSection.ItemsUniques)
+                {
+                    ItemCardEditor.EnsureLoaded();
+                }
+                else if (value == EditorWorkspaceSection.SandboxRecipes)
+                {
+                    SandboxRecipes.EnsureInitialized();
+                }
             }
         }
     }
@@ -639,6 +699,9 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
             : "Interactive Graph Editor (.psg, .mat, .fxgraph, .dgr, .tgr)",
         EditorWorkspaceSection.ObjectsGeal => "Objects & GEAL (.ao, .ot, .it, .geal)",
         EditorWorkspaceSection.ShaderEnv => "Shaders, Materials & Env (.mat, .fxgraph, .env)",
+        EditorWorkspaceSection.ItemsUniques => "Items, Uniques & Passives — Visual Card Editor",
+        EditorWorkspaceSection.ChangesSnapshots => "What Changed? & Named Snapshots",
+        EditorWorkspaceSection.SandboxRecipes => "One-Click Sandbox Recipes",
         EditorWorkspaceSection.UndoDiff => "Undo / Redo & Unified Diff",
         EditorWorkspaceSection.LiveInspector => "Live Client / Server Inspector",
         EditorWorkspaceSection.McpStatus => "MCP Agent & External Tools Status",
@@ -653,9 +716,17 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
     public bool IsInteractiveGraphNavSelected => IsGraphsLayoutsSelected && !GraphEditor.IsFilterPsg;
     public bool IsObjectsGealSelected => ActiveSection == EditorWorkspaceSection.ObjectsGeal;
     public bool IsShaderEnvSelected => ActiveSection == EditorWorkspaceSection.ShaderEnv;
+    public bool IsItemsUniquesSelected => ActiveSection == EditorWorkspaceSection.ItemsUniques;
+    public bool IsChangesSnapshotsSelected => ActiveSection == EditorWorkspaceSection.ChangesSnapshots;
+    public bool IsSandboxRecipesSelected => ActiveSection == EditorWorkspaceSection.SandboxRecipes;
     public bool IsUndoDiffSelected => ActiveSection == EditorWorkspaceSection.UndoDiff;
     public bool IsLiveInspectorSelected => ActiveSection == EditorWorkspaceSection.LiveInspector;
     public bool IsMcpStatusSelected => ActiveSection == EditorWorkspaceSection.McpStatus;
+
+    public ItemCardEditorViewModel ItemCardEditor { get; }
+    public ChangesSummaryViewModel ChangesSummary { get; }
+    public SandboxRecipesViewModel SandboxRecipes { get; }
+    public CommandPaletteViewModel CommandPalette { get; }
 
     public ObservableCollection<WorkspaceFileEntry> AssetEntries { get; } = [];
     public ObservableCollection<string> SqliteDatabases { get; } = [];
@@ -1123,6 +1194,10 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
     public ICommand DiscardStagedCommand { get; }
     public ICommand RefreshExternalToolsCommand { get; }
     public ICommand RefreshLiveStatusCommand { get; }
+    public ICommand OpenCommandPaletteCommand { get; }
+    public ICommand OpenChangesSummaryCommand { get; }
+    public ICommand OpenSandboxRecipesCommand { get; }
+    public ICommand OpenItemCardEditorCommand { get; }
 
     public WorkspaceTabItem OpenAssetTab(string virtualPath)
     {
@@ -1234,6 +1309,20 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
 
             case WorkspaceTabKind.McpStatus:
                 ActiveSection = EditorWorkspaceSection.McpStatus;
+                break;
+
+            case WorkspaceTabKind.ItemCardEditor:
+                ActiveSection = EditorWorkspaceSection.ItemsUniques;
+                break;
+
+            case WorkspaceTabKind.ChangesSnapshots:
+                ActiveSection = EditorWorkspaceSection.ChangesSnapshots;
+                ChangesSummary.Refresh();
+                break;
+
+            case WorkspaceTabKind.SandboxRecipes:
+                ActiveSection = EditorWorkspaceSection.SandboxRecipes;
+                SandboxRecipes.EnsureInitialized();
                 break;
 
             default:
@@ -1904,6 +1993,11 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
     {
         switch (ActiveSection)
         {
+            case EditorWorkspaceSection.ItemsUniques:
+                ItemCardEditor.SaveSelectedEntity();
+                StatusMessage = ItemCardEditor.StatusMessage;
+                break;
+
             case EditorWorkspaceSection.GraphsLayouts:
                 GraphEditor.SaveToWorkspace();
                 StatusMessage = GraphEditor.StatusMessage;
@@ -2392,6 +2486,140 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
         }
 
         StatusMessage = $"Jumped to PassiveSkills.datc64 for node #{node.Id} ({node.Label}).";
+    }
+
+    private void RefreshAfterM3WorkspaceMutation()
+    {
+        RefreshAssets();
+        RefreshGraphAssets();
+        RefreshTransactionState();
+        CommandPalette.InvalidateIndex();
+        if (ActiveSection == EditorWorkspaceSection.ChangesSnapshots)
+        {
+            ChangesSummary.Refresh();
+        }
+    }
+
+    private void RegisterCommandPaletteActions()
+    {
+        CommandPalette.RegisterAction(
+            "Validate Workspace",
+            "Run preflight validation on all workspace overrides",
+            () => _ = RunWorkspacePreflight(),
+            keywords: "preflight check lint");
+        CommandPalette.RegisterAction(
+            "Create Snapshot",
+            "Save a named snapshot of all current workspace overrides",
+            () =>
+            {
+                ActiveSection = EditorWorkspaceSection.ChangesSnapshots;
+                ChangesSummary.Refresh();
+                StatusMessage = "Ready to create a named workspace snapshot.";
+            },
+            keywords: "backup checkpoint save state");
+        CommandPalette.RegisterAction(
+            "Open What Changed? & Snapshots",
+            "Review plain-English diffs of modified files and manage snapshots",
+            () =>
+            {
+                ActiveSection = EditorWorkspaceSection.ChangesSnapshots;
+                ChangesSummary.Refresh();
+            },
+            keywords: "diff changes history revert");
+        CommandPalette.RegisterAction(
+            "Reset All to Stock",
+            "Auto-snapshot current workspace and reset all overrides back to stock",
+            () =>
+            {
+                ActiveSection = EditorWorkspaceSection.ChangesSnapshots;
+                ChangesSummary.Refresh();
+                ChangesSummary.RequestResetAllCommand.Execute(null);
+            },
+            keywords: "revert clear restore default");
+        CommandPalette.RegisterAction(
+            "Open Sandbox Recipes",
+            "One-click templates: Create Custom Keystone, Buff a Passive, Swap Loading Screen",
+            () =>
+            {
+                ActiveSection = EditorWorkspaceSection.SandboxRecipes;
+                SandboxRecipes.EnsureInitialized();
+            },
+            keywords: "keystone buff passive loading screen template");
+        CommandPalette.RegisterAction(
+            "Open Items & Uniques Card Editor",
+            "Visual card editor with Plain-English Stat Picker and Live PoE Tooltip Preview",
+            () =>
+            {
+                ActiveSection = EditorWorkspaceSection.ItemsUniques;
+                ItemCardEditor.EnsureLoaded();
+            },
+            keywords: "items uniques passives mods words tooltip");
+        CommandPalette.RegisterAction(
+            "Toggle In-Game Preview",
+            "Switch Passive Tree Graph Editor between schematic and PoE In-Game Preview",
+            () =>
+            {
+                OpenPassiveTrees();
+                GraphEditor.ToggleInGamePreviewCommand.Execute(null);
+            },
+            keywords: "psg tree preview graph");
+        CommandPalette.RegisterAction(
+            "Restart Client",
+            "Restart the isolated sandboxed PoE client and reconnect LECE",
+            () =>
+            {
+                if (RestartClientCommand.CanExecute(null))
+                {
+                    RestartClientCommand.Execute(null);
+                }
+                else
+                {
+                    StatusMessage = "Client restart is not configured for this session.";
+                }
+            },
+            keywords: "client poe launch reload");
+        CommandPalette.RegisterAction(
+            "Restart Server",
+            "Restart the isolated LocalExile Gateway server and wait for readiness",
+            () =>
+            {
+                if (RestartServerCommand.CanExecute(null))
+                {
+                    RestartServerCommand.Execute(null);
+                }
+                else
+                {
+                    StatusMessage = "Server restart is not configured for this session.";
+                }
+            },
+            keywords: "server gateway reload");
+    }
+
+    private void OpenAssetFromPalette(string virtualPath)
+    {
+        OpenAssetTab(virtualPath);
+        StatusMessage = $"Opened '{virtualPath}' from Command Palette.";
+    }
+
+    private void OpenPassiveFromPalette(uint graphId, string displayName)
+    {
+        ActiveSection = EditorWorkspaceSection.ItemsUniques;
+        ItemCardEditor.FocusCategoryAndQuery("PassiveSkills", string.IsNullOrWhiteSpace(displayName) ? graphId.ToString() : displayName);
+        StatusMessage = $"Opened Passive '{displayName}' (#{graphId}) in Visual Card Editor.";
+    }
+
+    private void OpenEntityInCardEditorFromPalette(string category, string query)
+    {
+        ActiveSection = EditorWorkspaceSection.ItemsUniques;
+        ItemCardEditor.FocusCategoryAndQuery(category, query);
+        StatusMessage = $"Opened '{query}' in {category} Card Editor.";
+    }
+
+    private void OpenMonsterInDataTableFromPalette(string tablePath, string filter)
+    {
+        ActiveSection = EditorWorkspaceSection.DataSqlite;
+        DataTableEditor.LoadDatTable(tablePath, filter: filter);
+        StatusMessage = $"Jumped to '{filter}' in {Path.GetFileName(tablePath)}.";
     }
 
     private static readonly HashSet<string> ImageDocumentExtensions = new(StringComparer.OrdinalIgnoreCase)

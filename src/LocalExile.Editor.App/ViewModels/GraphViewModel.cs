@@ -44,18 +44,21 @@ public sealed record QuickAddItem(
 public sealed class PassiveStatEntryViewModel : ViewModelBase
 {
     private string _valueText;
+    private readonly Action? _onValueChanged;
 
     public PassiveStatEntryViewModel(
         string statId,
         string? statText,
         int statRowIndex,
         int value,
-        Action<PassiveStatEntryViewModel> onRemove)
+        Action<PassiveStatEntryViewModel> onRemove,
+        Action? onValueChanged = null)
     {
         StatId = statId;
         StatText = statText;
         StatRowIndex = statRowIndex;
         _valueText = value.ToString(CultureInfo.InvariantCulture);
+        _onValueChanged = onValueChanged;
         RemoveCommand = new RelayCommand(() => onRemove(this));
     }
 
@@ -71,7 +74,13 @@ public sealed class PassiveStatEntryViewModel : ViewModelBase
     public string ValueText
     {
         get => _valueText;
-        set => SetField(ref _valueText, value);
+        set
+        {
+            if (SetField(ref _valueText, value))
+            {
+                _onValueChanged?.Invoke();
+            }
+        }
     }
 }
 
@@ -599,6 +608,8 @@ public sealed class GraphViewModel : ViewModelBase
     public ObservableCollection<RevisionEntry> Revisions { get; } = [];
     public ObservableCollection<PassiveStatEntryViewModel> PassiveStatEntries { get; } = [];
     public ObservableCollection<string> FilteredStatIds { get; } = [];
+    public ObservableCollection<StatSearchResult> FilteredStatSearchResults { get; } = [];
+    public PoeTooltipViewModel PassiveTooltip { get; } = new();
     public ObservableCollection<ConnectedNodeItem> SelectedNodeConnections { get; } = [];
     public ObservableCollection<string> FilteredConnectTargets { get; } = [];
     public ObservableCollection<QuickAddItem> QuickAddItems { get; } = [];
@@ -877,7 +888,13 @@ public sealed class GraphViewModel : ViewModelBase
     public string EditablePassiveName
     {
         get => _editablePassiveName;
-        set => SetField(ref _editablePassiveName, value);
+        set
+        {
+            if (SetField(ref _editablePassiveName, value))
+            {
+                RefreshPassiveTooltip();
+            }
+        }
     }
 
     public string PassiveEffectIdCaption
@@ -2179,11 +2196,13 @@ public sealed class GraphViewModel : ViewModelBase
             statEntry.Text,
             statEntry.RowIndex,
             value,
-            RemovePassiveStat));
+            RemovePassiveStat,
+            RefreshPassiveTooltip));
 
         NewStatIdInput = string.Empty;
         NewStatValueInput = string.Empty;
         NotifyPassiveStatListChanged();
+        RefreshPassiveTooltip();
         SetPassiveEffectStatus($"Added '{statEntry.Id} = {value}' (click Save Effect to persist).");
     }
 
@@ -2193,6 +2212,7 @@ public sealed class GraphViewModel : ViewModelBase
         if (PassiveStatEntries.Remove(entry))
         {
             NotifyPassiveStatListChanged();
+            RefreshPassiveTooltip();
             SetPassiveEffectStatus($"Removed '{entry.StatId}' (click Save Effect to persist).");
         }
     }
@@ -2347,6 +2367,7 @@ public sealed class GraphViewModel : ViewModelBase
 
         if (!IsPsgLoaded || SelectedNode is null)
         {
+            PassiveTooltip.Clear();
             NotifyPassiveEffectStateChanged();
             return;
         }
@@ -2354,6 +2375,7 @@ public sealed class GraphViewModel : ViewModelBase
         if (!uint.TryParse(SelectedNode.Id, NumberStyles.Integer, CultureInfo.InvariantCulture, out uint graphId))
         {
             PassiveEffectUnavailableReason = $"Node '{SelectedNode.Id}' does not have a numeric PassiveSkillGraphId.";
+            PassiveTooltip.Clear();
             NotifyPassiveEffectStateChanged();
             return;
         }
@@ -2366,6 +2388,7 @@ public sealed class GraphViewModel : ViewModelBase
                 PassiveEffectUnavailableReason = _assets.Workspace.TryReadBytes(DataTableService.PassiveSkillsDatPath, out _, out _)
                     ? $"No PassiveSkills.datc64 row matches PassiveSkillGraphId {graphId}."
                     : "PassiveSkills.datc64 not found in workspace or stock bundles.";
+                PassiveTooltip.Clear();
                 NotifyPassiveEffectStateChanged();
                 return;
             }
@@ -2399,10 +2422,39 @@ public sealed class GraphViewModel : ViewModelBase
                 stat.StatText,
                 stat.StatRowIndex,
                 stat.Value,
-                RemovePassiveStat));
+                RemovePassiveStat,
+                RefreshPassiveTooltip));
         }
 
         NotifyPassiveEffectStateChanged();
+        RefreshPassiveTooltip();
+    }
+
+    public void RefreshPassiveTooltip()
+    {
+        if (_loadedPassiveEffect is null)
+        {
+            PassiveTooltip.Clear();
+            return;
+        }
+
+        var pairs = new List<(string StatId, int Value)>(PassiveStatEntries.Count);
+        foreach (PassiveStatEntryViewModel entry in PassiveStatEntries)
+        {
+            int val = int.TryParse((entry.ValueText ?? string.Empty).Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsed)
+                ? parsed
+                : 0;
+            pairs.Add((entry.StatId, val));
+        }
+
+        IReadOnlyList<string> formatted = _assets.StatDescriptions.FormatStats(pairs);
+        string role = string.IsNullOrWhiteSpace(PassiveEffectRole) ? _loadedPassiveEffect.Role : PassiveEffectRole;
+        PassiveTooltip.Update(
+            EditablePassiveName,
+            $"{role} Passive",
+            role,
+            formatted,
+            footerNote: PassiveEffectIdCaption);
     }
 
     private void UpdateSelectedNodeLabelFromPassiveEffect(PassiveSkillEffectInfo info)
@@ -2453,9 +2505,13 @@ public sealed class GraphViewModel : ViewModelBase
     private void RefreshFilteredStatIds()
     {
         FilteredStatIds.Clear();
-        foreach (StatCatalogEntry entry in _assets.Data.SearchStats(StatSearchQuery, limit: 100))
+        FilteredStatSearchResults.Clear();
+        IReadOnlyList<StatCatalogEntry> catalog = _assets.Data.ListStatsCatalog();
+        IReadOnlyList<StatSearchResult> matches = _assets.StatDescriptions.SearchStats(StatSearchQuery, catalog, limit: 100);
+        foreach (StatSearchResult match in matches)
         {
-            FilteredStatIds.Add(entry.Id);
+            FilteredStatIds.Add(match.StatId);
+            FilteredStatSearchResults.Add(match);
         }
     }
 

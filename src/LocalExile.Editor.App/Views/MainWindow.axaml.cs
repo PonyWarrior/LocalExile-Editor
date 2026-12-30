@@ -23,6 +23,7 @@ public sealed partial class MainWindow : Window
         if (_subscribedVm is not null)
         {
             _subscribedVm.PropertyChanged -= OnVmPropertyChanged;
+            _subscribedVm.CommandPalette.PropertyChanged -= OnCommandPalettePropertyChanged;
             _subscribedVm = null;
         }
 
@@ -30,7 +31,37 @@ public sealed partial class MainWindow : Window
         {
             _subscribedVm = vm;
             _subscribedVm.PropertyChanged += OnVmPropertyChanged;
+            _subscribedVm.CommandPalette.PropertyChanged += OnCommandPalettePropertyChanged;
             ApplyNavRailColumnWidth(vm.IsNavRailCollapsed);
+        }
+    }
+
+    private void OnCommandPalettePropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName == nameof(CommandPaletteViewModel.IsOpen)
+            && _subscribedVm is { CommandPalette.IsOpen: true })
+        {
+            Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+            {
+                CommandPaletteSearchBox?.Focus();
+                CommandPaletteSearchBox?.SelectAll();
+            });
+        }
+    }
+
+    private void OnCommandPaletteBackdropPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (ReferenceEquals(e.Source, sender) && DataContext is MainWindowViewModel vm)
+        {
+            vm.CommandPalette.Close();
+        }
+    }
+
+    private void OnCommandPaletteItemDoubleTapped(object? sender, TappedEventArgs e)
+    {
+        if (DataContext is MainWindowViewModel vm && vm.CommandPalette.IsOpen)
+        {
+            vm.CommandPalette.ExecuteSelected();
         }
     }
 
@@ -83,6 +114,56 @@ public sealed partial class MainWindow : Window
         bool alt = e.KeyModifiers.HasFlag(KeyModifiers.Alt);
         if (alt)
         {
+            return;
+        }
+
+        // Ctrl+K toggles the Command Palette from anywhere.
+        if (ctrl && !shift && e.Key == Key.K)
+        {
+            if (vm.CommandPalette.IsOpen)
+            {
+                vm.CommandPalette.Close();
+            }
+            else
+            {
+                vm.CommandPalette.Open();
+            }
+
+            e.Handled = true;
+            return;
+        }
+
+        // Keyboard navigation while Command Palette is open.
+        if (vm.CommandPalette.IsOpen)
+        {
+            if (e.Key == Key.Escape)
+            {
+                vm.CommandPalette.Close();
+                e.Handled = true;
+                return;
+            }
+
+            if (e.Key == Key.Down)
+            {
+                vm.CommandPalette.MoveSelectionDown();
+                e.Handled = true;
+                return;
+            }
+
+            if (e.Key == Key.Up)
+            {
+                vm.CommandPalette.MoveSelectionUp();
+                e.Handled = true;
+                return;
+            }
+
+            if (e.Key == Key.Enter)
+            {
+                vm.CommandPalette.ExecuteSelected();
+                e.Handled = true;
+                return;
+            }
+
             return;
         }
 

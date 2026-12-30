@@ -417,7 +417,8 @@ public sealed partial class DataTableService
         ushort passiveSkillGraphId,
         bool isAtlasSkill = false,
         string? customName = null,
-        bool dryRun = false)
+        bool dryRun = false,
+        bool isKeystone = false)
     {
         if (passiveSkillGraphId == 0 || passiveSkillGraphId == ushort.MaxValue)
         {
@@ -499,7 +500,7 @@ public sealed partial class DataTableService
             Dat64TablePatcher.WriteInt32(newRow, layout.StatValueCols[i].Offset, 0);
         }
 
-        if (layout.KeystoneCol is not null) Dat64TablePatcher.WriteBool(newRow, layout.KeystoneCol.Offset, false);
+        if (layout.KeystoneCol is not null) Dat64TablePatcher.WriteBool(newRow, layout.KeystoneCol.Offset, isKeystone);
         if (layout.NotableCol is not null) Dat64TablePatcher.WriteBool(newRow, layout.NotableCol.Offset, false);
         if (layout.JewelCol is not null) Dat64TablePatcher.WriteBool(newRow, layout.JewelCol.Offset, false);
         if (layout.MasteryCol is not null) Dat64TablePatcher.WriteBool(newRow, layout.MasteryCol.Offset, false);

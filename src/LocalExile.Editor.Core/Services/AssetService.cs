@@ -58,6 +58,9 @@ public interface IAssetService : IDisposable
     ShaderEnvService ShaderEnv { get; }
     GraphService Graph { get; }
     WorkspacePreflightService Preflight { get; }
+    StatDescriptionService StatDescriptions { get; }
+    WorkspaceSnapshotService Snapshots { get; }
+    SandboxRecipeService Recipes { get; }
     ExternalToolRegistry ExternalTools { get; }
 
     AssetReadResult ReadAsset(string virtualPath);
@@ -82,6 +85,9 @@ public sealed class AssetService : IAssetService
     public ShaderEnvService ShaderEnv { get; }
     public GraphService Graph { get; }
     public WorkspacePreflightService Preflight { get; }
+    public StatDescriptionService StatDescriptions { get; }
+    public WorkspaceSnapshotService Snapshots { get; }
+    public SandboxRecipeService Recipes { get; }
     public ExternalToolRegistry ExternalTools { get; }
 
     public AssetService(EditorWorkspace workspace, ExternalToolRegistry? externalTools = null)
@@ -100,6 +106,9 @@ public sealed class AssetService : IAssetService
         ShaderEnv = new ShaderEnvService(session);
         Graph = new GraphService(session, Psg, Terrain, ShaderEnv, Data);
         Preflight = new WorkspacePreflightService(session.Workspace);
+        StatDescriptions = new StatDescriptionService(session.Workspace);
+        Snapshots = new WorkspaceSnapshotService(session.Workspace);
+        Recipes = new SandboxRecipeService(this);
         ExternalTools = externalTools ?? new ExternalToolRegistry();
     }
 

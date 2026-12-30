@@ -1,0 +1,210 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="LocalExile.Editor.App.Views.ChangesSummaryView">
+  <Grid RowDefinitions="Auto,8,*,Auto">
+    <!-- Top Action Strip -->
+    <Border Grid.Row="0"
+            Background="{DynamicResource SurfaceRaised}"
+            BorderBrush="{DynamicResource BorderSubtle}"
+            BorderThickness="1"
+            CornerRadius="4"
+            Padding="10,6">
+      <Grid ColumnDefinitions="*,Auto">
+        <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+          <Button Classes="SubtleButton" Content="Refresh Diff" Command="{Binding RefreshCommand}" />
+          <TextBox Width="240"
+                   PlaceholderText="Snapshot name (e.g. Before Boss Rebalance)…"
+                   Text="{Binding NewSnapshotName}"
+                   FontSize="12" />
+          <Button Classes="PrimaryButton" Content="Create Snapshot" Command="{Binding CreateSnapshotCommand}" />
+        </StackPanel>
+
+        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+          <Button Classes="DangerButton"
+                  Content="Reset Everything to Stock"
+                  IsVisible="{Binding !IsConfirmingResetAll}"
+                  Command="{Binding RequestResetAllCommand}"
+                  ToolTip.Tip="Auto-snapshots current workspace first, then resets all overrides to stock" />
+          <StackPanel Orientation="Horizontal" Spacing="6" IsVisible="{Binding IsConfirmingResetAll}">
+            <TextBlock Text="Auto-backup &amp; reset all?"
+                       Foreground="{DynamicResource WarningFg}"
+                       FontSize="12"
+                       FontWeight="SemiBold"
+                       VerticalAlignment="Center" />
+            <Button Classes="DangerButton" Content="Confirm Reset All" Command="{Binding ConfirmResetAllCommand}" />
+            <Button Classes="SubtleButton" Content="Cancel" Command="{Binding CancelResetAllCommand}" />
+          </StackPanel>
+        </StackPanel>
+      </Grid>
+    </Border>
+
+    <!-- Two-Column Split: What Changed? | Named Snapshots -->
+    <Grid Grid.Row="2">
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="1.3*" MinWidth="340" />
+        <ColumnDefinition Width="8" />
+        <ColumnDefinition Width="0.9*" MinWidth="260" />
+      </Grid.ColumnDefinitions>
+
+      <!-- Left: Human-Readable What Changed? Diff -->
+      <Border Grid.Column="0"
+              Background="{DynamicResource SurfaceRaised}"
+              BorderBrush="{DynamicResource BorderSubtle}"
+              BorderThickness="1"
+              CornerRadius="4"
+              Padding="12">
+        <Grid RowDefinitions="Auto,8,*">
+          <TextBlock Grid.Row="0"
+                     Text="{Binding ChangesHeader}"
+                     FontSize="14"
+                     FontWeight="SemiBold"
+                     Foreground="{DynamicResource TextPrimary}" />
+
+          <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto">
+            <StackPanel Spacing="8">
+              <TextBlock Text="Workspace is clean — no modified files vs stock Bundles2."
+                         IsVisible="{Binding HasNoChangedFiles}"
+                         Foreground="{DynamicResource TextMuted}"
+                         FontSize="12"
+                         Margin="0,12,0,0" />
+
+              <ItemsControl ItemsSource="{Binding ChangedFiles}">
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate>
+                    <Border Background="{DynamicResource SurfaceCanvas}"
+                            BorderBrush="{DynamicResource BorderSubtle}"
+                            BorderThickness="1"
+                            CornerRadius="4"
+                            Padding="10,8"
+                            Margin="0,0,0,8">
+                      <StackPanel Spacing="6">
+                        <Grid ColumnDefinitions="*,Auto,Auto">
+                          <StackPanel Grid.Column="0" Spacing="1">
+                            <TextBlock Text="{Binding FileName}"
+                                       FontWeight="SemiBold"
+                                       FontSize="13"
+                                       Foreground="{DynamicResource TextPrimary}" />
+                            <TextBlock Classes="MonoTabular"
+                                       Text="{Binding VirtualPath}"
+                                       FontSize="10"
+                                       Foreground="{DynamicResource TextMuted}" />
+                          </StackPanel>
+                          <Button Grid.Column="1"
+                                  Classes="SubtleButton"
+                                  Content="Open"
+                                  Command="{Binding OpenCommand}"
+                                  Padding="8,3"
+                                  FontSize="11"
+                                  Margin="6,0,0,0" />
+                          <Button Grid.Column="2"
+                                  Classes="DangerButton"
+                                  Content="Revert"
+                                  Command="{Binding RevertCommand}"
+                                  IsEnabled="{Binding CanRevertToStock}"
+                                  Padding="8,3"
+                                  FontSize="11"
+                                  Margin="6,0,0,0" />
+                        </Grid>
+
+                        <TextBlock Text="{Binding SummaryLine}"
+                                   Foreground="{DynamicResource AccentFg}"
+                                   FontSize="11"
+                                   FontWeight="Medium" />
+
+                        <ItemsControl ItemsSource="{Binding Bullets}">
+                          <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                              <TextBlock Text="{Binding StringFormat='• {0}'}"
+                                         Foreground="{DynamicResource TextSecondary}"
+                                         FontSize="11"
+                                         TextWrapping="Wrap"
+                                         Margin="4,1,0,1" />
+                            </DataTemplate>
+                          </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                      </StackPanel>
+                    </Border>
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+            </StackPanel>
+          </ScrollViewer>
+        </Grid>
+      </Border>
+
+      <GridSplitter Grid.Column="1" Classes="PaneSplitter" AutomationProperties.Name="Resize changes and snapshots" />
+
+      <!-- Right: Named Snapshots -->
+      <Border Grid.Column="2"
+              Background="{DynamicResource SurfaceRaised}"
+              BorderBrush="{DynamicResource BorderSubtle}"
+              BorderThickness="1"
+              CornerRadius="4"
+              Padding="12">
+        <Grid RowDefinitions="Auto,8,*">
+          <TextBlock Grid.Row="0"
+                     Text="{Binding SnapshotsHeader}"
+                     FontSize="14"
+                     FontWeight="SemiBold"
+                     Foreground="{DynamicResource TextPrimary}" />
+
+          <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto">
+            <StackPanel Spacing="8">
+              <TextBlock Text="No named snapshots yet. Save one above before major balance or tree changes."
+                         IsVisible="{Binding HasNoSnapshots}"
+                         Foreground="{DynamicResource TextMuted}"
+                         FontSize="12"
+                         TextWrapping="Wrap"
+                         Margin="0,12,0,0" />
+
+              <ItemsControl ItemsSource="{Binding Snapshots}">
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate>
+                    <Border Background="{DynamicResource SurfaceCanvas}"
+                            BorderBrush="{DynamicResource BorderSubtle}"
+                            BorderThickness="1"
+                            CornerRadius="4"
+                            Padding="10,8"
+                            Margin="0,0,0,8">
+                      <StackPanel Spacing="6">
+                        <TextBlock Text="{Binding Name}"
+                                   FontWeight="SemiBold"
+                                   FontSize="13"
+                                   Foreground="{DynamicResource TextPrimary}" />
+                        <TextBlock Classes="MonoTabular"
+                                   Text="{Binding DisplayText}"
+                                   FontSize="10"
+                                   Foreground="{DynamicResource TextMuted}"
+                                   TextWrapping="Wrap" />
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                          <Button Classes="PrimaryButton"
+                                  Content="Restore"
+                                  Command="{Binding RestoreCommand}"
+                                  Padding="9,3"
+                                  FontSize="11"
+                                  ToolTip.Tip="Auto-snapshots current workspace first, then restores this snapshot" />
+                          <Button Classes="DangerButton"
+                                  Content="Delete"
+                                  Command="{Binding DeleteCommand}"
+                                  Padding="9,3"
+                                  FontSize="11" />
+                        </StackPanel>
+                      </StackPanel>
+                    </Border>
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+            </StackPanel>
+          </ScrollViewer>
+        </Grid>
+      </Border>
+    </Grid>
+
+    <TextBlock Grid.Row="3"
+               Text="{Binding StatusMessage}"
+               Foreground="{DynamicResource AccentFg}"
+               FontSize="12"
+               Margin="2,8,2,0"
+               TextWrapping="Wrap" />
+  </Grid>
+</UserControl>

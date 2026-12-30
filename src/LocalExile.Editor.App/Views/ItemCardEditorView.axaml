@@ -1,0 +1,265 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:controls="clr-namespace:LocalExile.Editor.App.Controls"
+             x:Class="LocalExile.Editor.App.Views.ItemCardEditorView">
+  <UserControl.Styles>
+    <Style Selector="Button.cat-chip">
+      <Setter Property="Background" Value="{DynamicResource SurfaceOverlay}" />
+      <Setter Property="Foreground" Value="{DynamicResource TextSecondary}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource BorderSubtle}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="4" />
+      <Setter Property="Padding" Value="10,4" />
+      <Setter Property="FontSize" Value="12" />
+    </Style>
+    <Style Selector="Button.cat-chip:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource SurfaceHover}" />
+      <Setter Property="Foreground" Value="{DynamicResource TextPrimary}" />
+    </Style>
+    <Style Selector="Button.cat-chip.active">
+      <Setter Property="Background" Value="{DynamicResource SurfaceActive}" />
+      <Setter Property="Foreground" Value="{DynamicResource TextPrimary}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource BorderAccent}" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+    </Style>
+  </UserControl.Styles>
+
+  <Grid RowDefinitions="Auto,8,*">
+    <!-- Category Switcher & Search -->
+    <Border Grid.Row="0"
+            Background="{DynamicResource SurfaceRaised}"
+            BorderBrush="{DynamicResource BorderSubtle}"
+            BorderThickness="1"
+            CornerRadius="4"
+            Padding="10,6">
+      <Grid ColumnDefinitions="Auto,*,Auto">
+        <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+          <Button Content="Passive Skills"
+                  Classes="cat-chip"
+                  Classes.active="{Binding IsPassiveSkillsCategory}"
+                  Command="{Binding SelectCategoryCommand}"
+                  CommandParameter="PassiveSkills" />
+          <Button Content="Base Items"
+                  Classes="cat-chip"
+                  Classes.active="{Binding IsBaseItemTypesCategory}"
+                  Command="{Binding SelectCategoryCommand}"
+                  CommandParameter="BaseItemTypes" />
+          <Button Content="Mods"
+                  Classes="cat-chip"
+                  Classes.active="{Binding IsModsCategory}"
+                  Command="{Binding SelectCategoryCommand}"
+                  CommandParameter="Mods" />
+          <Button Content="Words / Uniques"
+                  Classes="cat-chip"
+                  Classes.active="{Binding IsWordsCategory}"
+                  Command="{Binding SelectCategoryCommand}"
+                  CommandParameter="Words" />
+        </StackPanel>
+
+        <TextBox Grid.Column="1"
+                 x:Name="CardSearchBox"
+                 PlaceholderText="Search by name, ID, or GraphId…"
+                 Text="{Binding SearchQuery}"
+                 Margin="12,0"
+                 FontSize="12" />
+
+        <Button Grid.Column="2"
+                Classes="SubtleButton"
+                Content="Refresh"
+                Command="{Binding RefreshCommand}" />
+      </Grid>
+    </Border>
+
+    <!-- Linked Split-View: Entity List | Editor + Live PoE Tooltip Preview -->
+    <Grid Grid.Row="2">
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="300" MinWidth="200" MaxWidth="460" />
+        <ColumnDefinition Width="6" />
+        <ColumnDefinition Width="*" MinWidth="420" />
+      </Grid.ColumnDefinitions>
+
+      <!-- Left Entity List -->
+      <Border Grid.Column="0"
+              Background="{DynamicResource SurfaceRaised}"
+              BorderBrush="{DynamicResource BorderSubtle}"
+              BorderThickness="1"
+              CornerRadius="4"
+              Padding="6">
+        <ListBox ItemsSource="{Binding Entities}"
+                 SelectedItem="{Binding SelectedEntity}"
+                 Background="{DynamicResource SurfaceCanvas}"
+                 CornerRadius="3"
+                 ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+          <ListBox.ItemTemplate>
+            <DataTemplate>
+              <StackPanel Spacing="1" Margin="2,2">
+                <TextBlock Text="{Binding DisplayName}"
+                           Foreground="{DynamicResource TextPrimary}"
+                           FontWeight="SemiBold"
+                           FontSize="12"
+                           TextTrimming="CharacterEllipsis" />
+                <TextBlock Classes="MonoTabular"
+                           Text="{Binding Subtitle}"
+                           Foreground="{DynamicResource TextMuted}"
+                           FontSize="10"
+                           TextTrimming="CharacterEllipsis" />
+              </StackPanel>
+            </DataTemplate>
+          </ListBox.ItemTemplate>
+        </ListBox>
+      </Border>
+
+      <GridSplitter Grid.Column="1" Classes="PaneSplitter" AutomationProperties.Name="Resize entity list" />
+
+      <!-- Right Visual Card Editor + Live PoE Tooltip -->
+      <Border Grid.Column="2"
+              Background="{DynamicResource SurfaceRaised}"
+              BorderBrush="{DynamicResource BorderSubtle}"
+              BorderThickness="1"
+              CornerRadius="4"
+              Padding="14">
+        <Grid RowDefinitions="*,Auto">
+          <ScrollViewer Grid.Row="0" VerticalScrollBarVisibility="Auto">
+            <Grid ColumnDefinitions="*,16,320" IsVisible="{Binding HasSelectedEntity}">
+              <!-- Editor Form -->
+              <StackPanel Grid.Column="0" Spacing="10">
+                <TextBlock Text="Card Properties"
+                           FontSize="14"
+                           FontWeight="SemiBold"
+                           Foreground="{DynamicResource TextPrimary}" />
+
+                <StackPanel Spacing="4">
+                  <TextBlock Text="Display Name" FontSize="11" FontWeight="Medium" Foreground="{DynamicResource TextSecondary}" />
+                  <TextBox Text="{Binding EditableName}" FontSize="13" />
+                </StackPanel>
+
+                <StackPanel Spacing="4" IsVisible="{Binding HasSecondaryField}">
+                  <TextBlock Text="{Binding SecondaryFieldLabel}" FontSize="11" FontWeight="Medium" Foreground="{DynamicResource TextSecondary}" />
+                  <TextBox Text="{Binding EditableSecondaryField}" FontFamily="{StaticResource MonoFont}" FontSize="12" />
+                </StackPanel>
+
+                <StackPanel Spacing="4">
+                  <TextBlock Text="Preview Flavor Text (optional)" FontSize="11" FontWeight="Medium" Foreground="{DynamicResource TextSecondary}" />
+                  <TextBox Text="{Binding EditableFlavorText}" PlaceholderText="Optional flavor text shown in preview…" FontSize="12" />
+                </StackPanel>
+
+                <!-- Plain-English Stat List + Sliders (PassiveSkills) -->
+                <StackPanel Spacing="8" IsVisible="{Binding SupportsStatListEditing}">
+                  <Border Classes="SectionDivider" />
+                  <TextBlock Text="Stats (Live Tooltip Sync)"
+                             FontSize="13"
+                             FontWeight="SemiBold"
+                             Foreground="{DynamicResource TextPrimary}" />
+
+                  <ItemsControl ItemsSource="{Binding EditableStats}">
+                    <ItemsControl.ItemTemplate>
+                      <DataTemplate>
+                        <Border Background="{DynamicResource SurfaceCanvas}"
+                                BorderBrush="{DynamicResource BorderSubtle}"
+                                BorderThickness="1"
+                                CornerRadius="4"
+                                Padding="8,6"
+                                Margin="0,0,0,6">
+                          <StackPanel Spacing="4">
+                            <Grid ColumnDefinitions="*,Auto">
+                              <TextBlock Grid.Column="0"
+                                         Text="{Binding DisplayLabel}"
+                                         Foreground="{DynamicResource InfoFg}"
+                                         FontSize="11"
+                                         TextTrimming="CharacterEllipsis"
+                                         VerticalAlignment="Center" />
+                              <Button Grid.Column="1"
+                                      Classes="IconButton"
+                                      Command="{Binding RemoveCommand}"
+                                      Foreground="{DynamicResource DangerFg}"
+                                      ToolTip.Tip="Remove stat">
+                                <PathIcon Width="10" Height="10"
+                                          Data="M19,6.41 L17.59,5 L12,10.59 L6.41,5 L5,6.41 L10.59,12 L5,17.59 L6.41,19 L12,13.41 L17.59,19 L19,17.59 L13.41,12 Z" />
+                              </Button>
+                            </Grid>
+                            <Grid ColumnDefinitions="*,8,76">
+                              <Slider Grid.Column="0"
+                                      Minimum="-100"
+                                      Maximum="500"
+                                      Value="{Binding NumericValue}"
+                                      VerticalAlignment="Center" />
+                              <TextBox Grid.Column="2"
+                                       Text="{Binding ValueText}"
+                                       FontFamily="{StaticResource MonoFont}"
+                                       FontSize="12"
+                                       HorizontalContentAlignment="Right" />
+                            </Grid>
+                          </StackPanel>
+                        </Border>
+                      </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                  </ItemsControl>
+
+                  <!-- Plain-English Stat Picker -->
+                  <TextBlock Text="Add Stat (Plain-English Search)"
+                             FontSize="11"
+                             FontWeight="SemiBold"
+                             Foreground="{DynamicResource AccentFg}" />
+                  <TextBox Text="{Binding StatSearchQuery}"
+                           PlaceholderText="Type plain English (e.g. fire damage, maximum life, movement speed)…"
+                           FontSize="12" />
+                  <Grid ColumnDefinitions="*,6,72,6,Auto">
+                    <ComboBox Grid.Column="0"
+                              ItemsSource="{Binding FilteredStats}"
+                              SelectedItem="{Binding SelectedStatSearchResult}"
+                              HorizontalAlignment="Stretch">
+                      <ComboBox.ItemTemplate>
+                        <DataTemplate>
+                          <TextBlock Text="{Binding DisplayLabel}" FontSize="11" TextTrimming="CharacterEllipsis" />
+                        </DataTemplate>
+                      </ComboBox.ItemTemplate>
+                    </ComboBox>
+                    <TextBox Grid.Column="2"
+                             Text="{Binding NewStatValueInput}"
+                             FontFamily="{StaticResource MonoFont}"
+                             FontSize="12"
+                             HorizontalContentAlignment="Right" />
+                    <Button Grid.Column="4"
+                            Classes="SubtleButton"
+                            Content="Add Stat"
+                            Command="{Binding AddStatCommand}" />
+                  </Grid>
+                </StackPanel>
+
+                <Button Classes="SuccessButton"
+                        Content="Save Card to Workspace"
+                        Command="{Binding SaveCommand}"
+                        HorizontalAlignment="Left"
+                        Margin="0,6,0,0" />
+              </StackPanel>
+
+              <!-- Live PoE Tooltip Preview Column -->
+              <StackPanel Grid.Column="2" Spacing="8" VerticalAlignment="Top">
+                <TextBlock Text="Live PoE Tooltip Preview"
+                           FontSize="12"
+                           FontWeight="SemiBold"
+                           Foreground="{DynamicResource TextMuted}"
+                           HorizontalAlignment="Center" />
+                <controls:PoeTooltipPreviewControl DataContext="{Binding LiveTooltip}" />
+              </StackPanel>
+            </Grid>
+          </ScrollViewer>
+
+          <TextBlock Grid.Row="0"
+                     Text="Select an entry on the left to inspect and edit its live PoE tooltip card."
+                     IsVisible="{Binding HasNoSelectedEntity}"
+                     Foreground="{DynamicResource TextMuted}"
+                     HorizontalAlignment="Center"
+                     VerticalAlignment="Center" />
+
+          <TextBlock Grid.Row="1"
+                     Text="{Binding StatusMessage}"
+                     Foreground="{DynamicResource AccentFg}"
+                     FontSize="12"
+                     Margin="0,8,0,0"
+                     TextWrapping="Wrap" />
+        </Grid>
+      </Border>
+    </Grid>
+  </Grid>
+</UserControl>

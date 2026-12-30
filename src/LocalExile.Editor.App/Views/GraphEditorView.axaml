@@ -550,6 +550,10 @@
 
               <!-- Matched PassiveSkills.datc64 Editor -->
               <StackPanel IsVisible="{Binding HasPassiveEffect}" Spacing="6">
+                <!-- Live PoE Tooltip Preview (Linked Split-View) -->
+                <controls:PoeTooltipPreviewControl DataContext="{Binding PassiveTooltip}"
+                                                   Margin="0,2,0,4" />
+
                 <TextBlock Classes="MonoTabular"
                            Text="{Binding PassiveEffectIdCaption}"
                            FontSize="11"
@@ -616,7 +620,7 @@
                              FontWeight="SemiBold"
                              Foreground="{DynamicResource AccentFg}" />
                   <TextBox Text="{Binding StatSearchQuery}"
-                           PlaceholderText="Filter Stats.datc64 (e.g. spell_damage)…"
+                           PlaceholderText="Plain-English or Stat ID (e.g. fire damage, life)…"
                            FontSize="11"
                            IsEnabled="{Binding CanAddMorePassiveStats}" />
                   <Grid ColumnDefinitions="*,4,62,4,Auto">

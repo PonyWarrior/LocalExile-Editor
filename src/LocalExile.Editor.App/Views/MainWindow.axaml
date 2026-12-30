@@ -63,6 +63,7 @@
     </Style>
   </Window.Styles>
 
+  <Grid>
   <DockPanel>
     <!-- Single-Row Top Command Bar -->
     <Border DockPanel.Dock="Top"
@@ -71,7 +72,7 @@
             BorderThickness="0,0,0,1"
             Padding="10,6">
       <Grid ColumnDefinitions="Auto,*,Auto">
-        <!-- Left: Sidebar Toggle + Workspace Title + Live Status Pill -->
+        <!-- Left: Sidebar Toggle + Workspace Title + Live Status Pill + Ctrl+K Search Pill -->
         <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
           <Button Classes="IconButton"
                   Classes.active="{Binding IsNavRailExpanded}"
@@ -108,6 +109,35 @@
                          VerticalAlignment="Center" />
             </StackPanel>
           </Border>
+
+          <Button Classes="SubtleButton"
+                  Command="{Binding OpenCommandPaletteCommand}"
+                  Padding="8,3"
+                  ToolTip.Tip="Open Command Palette (Ctrl+K) — search actions, files, passives, items, mods, monsters"
+                  AutomationProperties.Name="Open Command Palette">
+            <StackPanel Orientation="Horizontal" Spacing="6">
+              <TextBlock Text="Search…"
+                         FontSize="11"
+                         Foreground="{DynamicResource TextSecondary}"
+                         VerticalAlignment="Center" />
+              <Border Background="{DynamicResource SurfaceCanvas}"
+                      BorderBrush="{DynamicResource BorderSubtle}"
+                      BorderThickness="1"
+                      CornerRadius="3"
+                      Padding="4,1">
+                <TextBlock Classes="MonoTabular"
+                           Text="Ctrl+K"
+                           FontSize="10"
+                           Foreground="{DynamicResource TextMuted}" />
+              </Border>
+            </StackPanel>
+          </Button>
+
+          <Button Classes="SubtleButton"
+                  Content="Recipes"
+                  Command="{Binding OpenSandboxRecipesCommand}"
+                  Padding="8,3"
+                  ToolTip.Tip="One-click Sandbox Recipes (Custom Keystone, Buff Passive, Swap Loading Screen)" />
         </StackPanel>
 
         <!-- Center: Open Document Tab Strip with Dirty Indicators -->
@@ -355,6 +385,24 @@
                     Classes.active="{Binding IsShaderEnvSelected}"
                     Command="{Binding SelectSectionCommand}"
                     CommandParameter="ShaderEnv" />
+
+            <Button Content="Items &amp; Uniques"
+                    Classes="nav-item"
+                    Classes.active="{Binding IsItemsUniquesSelected}"
+                    Command="{Binding SelectSectionCommand}"
+                    CommandParameter="ItemsUniques" />
+
+            <Button Content="Sandbox Recipes"
+                    Classes="nav-item"
+                    Classes.active="{Binding IsSandboxRecipesSelected}"
+                    Command="{Binding SelectSectionCommand}"
+                    CommandParameter="SandboxRecipes" />
+
+            <Button Content="What Changed? &amp; Snapshots"
+                    Classes="nav-item"
+                    Classes.active="{Binding IsChangesSnapshotsSelected}"
+                    Command="{Binding SelectSectionCommand}"
+                    CommandParameter="ChangesSnapshots" />
 
             <Border Classes="SectionDivider" />
 
@@ -744,6 +792,21 @@
           </Grid>
         </Grid>
 
+        <!-- 6b. Items, Uniques & Passives Visual Card Editor -->
+        <Border Grid.Row="1" IsVisible="{Binding IsItemsUniquesSelected}">
+          <views:ItemCardEditorView DataContext="{Binding ItemCardEditor}" />
+        </Border>
+
+        <!-- 6c. What Changed? & Named Snapshots -->
+        <Border Grid.Row="1" IsVisible="{Binding IsChangesSnapshotsSelected}">
+          <views:ChangesSummaryView DataContext="{Binding ChangesSummary}" />
+        </Border>
+
+        <!-- 6d. One-Click Sandbox Recipes -->
+        <Border Grid.Row="1" IsVisible="{Binding IsSandboxRecipesSelected}">
+          <views:SandboxRecipesView DataContext="{Binding SandboxRecipes}" />
+        </Border>
+
         <!-- 7. Live Bridge Panel View -->
         <Border Grid.Row="1" IsVisible="{Binding IsLiveInspectorSelected}">
           <views:LiveBridgePanelView DataContext="{Binding LiveBridge}" />
@@ -806,4 +869,100 @@
       </Grid>
     </Grid>
   </DockPanel>
+
+  <!-- Centered Command Palette (Ctrl+K) Modal Overlay -->
+  <Border IsVisible="{Binding CommandPalette.IsOpen}"
+          Background="#B0000000"
+          ZIndex="100"
+          PointerPressed="OnCommandPaletteBackdropPressed">
+    <Border Width="640"
+            MaxHeight="520"
+            HorizontalAlignment="Center"
+            VerticalAlignment="Top"
+            Margin="0,72,0,0"
+            Background="{DynamicResource SurfaceRaised}"
+            BorderBrush="{DynamicResource BorderAccent}"
+            BorderThickness="1"
+            CornerRadius="8"
+            BoxShadow="0 16 40 0 #A0000000"
+            Padding="12">
+      <Grid RowDefinitions="Auto,8,*,8,Auto">
+        <Grid Grid.Row="0" ColumnDefinitions="*,Auto" ColumnSpacing="8">
+          <TextBox x:Name="CommandPaletteSearchBox"
+                   Grid.Column="0"
+                   Text="{Binding CommandPalette.Query}"
+                   PlaceholderText="Jump to action, file, passive, item, mod, or monster…"
+                   FontSize="13" />
+          <Button Grid.Column="1"
+                  Classes="SubtleButton"
+                  Content="Esc"
+                  Command="{Binding CommandPalette.CloseCommand}"
+                  Padding="8,4" />
+        </Grid>
+
+        <ListBox Grid.Row="2"
+                 ItemsSource="{Binding CommandPalette.Results}"
+                 SelectedItem="{Binding CommandPalette.SelectedItem}"
+                 Background="{DynamicResource SurfaceCanvas}"
+                 BorderBrush="{DynamicResource BorderSubtle}"
+                 BorderThickness="1"
+                 CornerRadius="4"
+                 MaxHeight="380"
+                 DoubleTapped="OnCommandPaletteItemDoubleTapped">
+          <ListBox.ItemTemplate>
+            <DataTemplate>
+              <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10" Margin="2,3">
+                <Border Grid.Column="0"
+                        Background="{DynamicResource SurfaceOverlay}"
+                        BorderBrush="{DynamicResource BorderSubtle}"
+                        BorderThickness="1"
+                        CornerRadius="3"
+                        Padding="6,2"
+                        VerticalAlignment="Center">
+                  <TextBlock Text="{Binding Category}"
+                             FontSize="10"
+                             FontWeight="SemiBold"
+                             Foreground="{DynamicResource AccentFg}" />
+                </Border>
+                <StackPanel Grid.Column="1" Spacing="1">
+                  <TextBlock Text="{Binding Title}"
+                             FontSize="12"
+                             FontWeight="SemiBold"
+                             Foreground="{DynamicResource TextPrimary}"
+                             TextTrimming="CharacterEllipsis" />
+                  <TextBlock Text="{Binding Subtitle}"
+                             FontSize="11"
+                             Foreground="{DynamicResource TextMuted}"
+                             TextTrimming="CharacterEllipsis" />
+                </StackPanel>
+                <Button Grid.Column="2"
+                        Classes="SubtleButton"
+                        Content="Open"
+                        Padding="6,2"
+                        FontSize="10"
+                        VerticalAlignment="Center"
+                        Command="{Binding $parent[Window].DataContext.CommandPalette.ExecuteItemCommand}"
+                        CommandParameter="{Binding}" />
+              </Grid>
+            </DataTemplate>
+          </ListBox.ItemTemplate>
+        </ListBox>
+
+        <Grid Grid.Row="4" ColumnDefinitions="*,Auto">
+          <TextBlock Grid.Column="0"
+                     Text="{Binding CommandPalette.StatusHint}"
+                     FontSize="11"
+                     Foreground="{DynamicResource TextMuted}"
+                     VerticalAlignment="Center" />
+          <TextBlock Grid.Column="1"
+                     Classes="MonoTabular"
+                     Text="↑↓ Navigate · Enter Open · Esc Close"
+                     FontSize="11"
+                     Foreground="{DynamicResource TextMuted}"
+                     VerticalAlignment="Center" />
+        </Grid>
+      </Grid>
+    </Border>
+  </Border>
+  </Grid>
 </Window>

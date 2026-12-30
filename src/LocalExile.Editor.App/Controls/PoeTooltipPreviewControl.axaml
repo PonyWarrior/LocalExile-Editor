@@ -1,0 +1,81 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="LocalExile.Editor.App.Controls.PoeTooltipPreviewControl">
+  <Border Background="#0B0D12"
+          BorderBrush="{Binding BorderHex}"
+          BorderThickness="1.5"
+          CornerRadius="4"
+          ClipToBounds="True">
+    <StackPanel>
+      <!-- Authentic PoE Rarity Header -->
+      <Border Background="{Binding HeaderBgHex}"
+              BorderBrush="{Binding BorderHex}"
+              BorderThickness="0,0,0,1"
+              Padding="12,8">
+        <StackPanel Spacing="2" HorizontalAlignment="Center">
+          <TextBlock Text="{Binding DisplayTitle}"
+                     Foreground="{Binding TitleHex}"
+                     FontSize="14"
+                     FontWeight="SemiBold"
+                     HorizontalAlignment="Center"
+                     TextAlignment="Center"
+                     TextWrapping="Wrap" />
+          <TextBlock Text="{Binding Subtitle}"
+                     IsVisible="{Binding HasSubtitle}"
+                     Foreground="#C9D1D9"
+                     FontSize="11"
+                     HorizontalAlignment="Center"
+                     TextAlignment="Center"
+                     TextWrapping="Wrap" />
+        </StackPanel>
+      </Border>
+
+      <!-- Formatted Stat Lines -->
+      <StackPanel Margin="12,9" Spacing="3">
+        <ItemsControl ItemsSource="{Binding StatLines}">
+          <ItemsControl.ItemTemplate>
+            <DataTemplate>
+              <TextBlock Text="{Binding}"
+                         Foreground="#9FB8FF"
+                         FontSize="12"
+                         HorizontalAlignment="Center"
+                         TextAlignment="Center"
+                         TextWrapping="Wrap"
+                         Margin="0,1" />
+            </DataTemplate>
+          </ItemsControl.ItemTemplate>
+        </ItemsControl>
+
+        <TextBlock Text="No stats assigned"
+                   IsVisible="{Binding HasNoStatLines}"
+                   Foreground="#7D8590"
+                   FontSize="11"
+                   FontStyle="Italic"
+                   HorizontalAlignment="Center" />
+
+        <!-- Optional Flavor Text -->
+        <Border Height="1"
+                Background="#2A313D"
+                IsVisible="{Binding HasFlavorText}"
+                Margin="10,6" />
+        <TextBlock Text="{Binding FlavorText}"
+                   IsVisible="{Binding HasFlavorText}"
+                   Foreground="#D48B54"
+                   FontSize="11"
+                   FontStyle="Italic"
+                   HorizontalAlignment="Center"
+                   TextAlignment="Center"
+                   TextWrapping="Wrap" />
+
+        <!-- Optional Metadata Footer -->
+        <TextBlock Text="{Binding FooterNote}"
+                   IsVisible="{Binding HasFooterNote}"
+                   Classes="MonoTabular"
+                   Foreground="#7D8590"
+                   FontSize="10"
+                   HorizontalAlignment="Center"
+                   Margin="0,5,0,0" />
+      </StackPanel>
+    </StackPanel>
+  </Border>
+</UserControl>

@@ -1,0 +1,157 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:controls="clr-namespace:LocalExile.Editor.App.Controls"
+             x:Class="LocalExile.Editor.App.Views.SandboxRecipesView">
+  <Grid RowDefinitions="*,Auto">
+    <ScrollViewer Grid.Row="0" VerticalScrollBarVisibility="Auto">
+      <StackPanel Spacing="12" Margin="0,0,4,0">
+        <!-- Recipe 1: Create Custom Keystone -->
+        <Border Background="{DynamicResource SurfaceRaised}"
+                BorderBrush="{DynamicResource BorderSubtle}"
+                BorderThickness="1"
+                CornerRadius="6"
+                Padding="14">
+          <Grid ColumnDefinitions="*,16,300">
+            <StackPanel Grid.Column="0" Spacing="8">
+              <TextBlock Text="1. Create Custom Keystone"
+                         FontSize="14"
+                         FontWeight="SemiBold"
+                         Foreground="{DynamicResource TextPrimary}" />
+              <TextBlock Text="Allocates a free PassiveSkillGraphId, creates a Keystone row in PassiveSkills.datc64, adds a group &amp; node to PassiveSkillGraph.psg, and syncs to server DB if configured."
+                         FontSize="12"
+                         Foreground="{DynamicResource TextMuted}"
+                         TextWrapping="Wrap" />
+
+              <Grid ColumnDefinitions="*,10,120">
+                <StackPanel Grid.Column="0" Spacing="3">
+                  <TextBlock Text="Keystone Name" FontSize="11" Foreground="{DynamicResource TextSecondary}" />
+                  <TextBox Text="{Binding KeystoneName}" FontSize="12" />
+                </StackPanel>
+                <StackPanel Grid.Column="2" Spacing="3">
+                  <TextBlock Text="Stat Value" FontSize="11" Foreground="{DynamicResource TextSecondary}" />
+                  <TextBox Text="{Binding KeystoneStatValue}" FontFamily="{StaticResource MonoFont}" FontSize="12" />
+                </StackPanel>
+              </Grid>
+
+              <StackPanel Spacing="3">
+                <TextBlock Text="Plain-English Stat Picker" FontSize="11" Foreground="{DynamicResource TextSecondary}" />
+                <TextBox Text="{Binding KeystoneStatSearch}"
+                         PlaceholderText="Search plain English (e.g. maximum life, fire damage, movement speed)…"
+                         FontSize="12" />
+                <ComboBox ItemsSource="{Binding FilteredKeystoneStats}"
+                          SelectedItem="{Binding SelectedKeystoneStat}"
+                          HorizontalAlignment="Stretch">
+                  <ComboBox.ItemTemplate>
+                    <DataTemplate>
+                      <TextBlock Text="{Binding DisplayLabel}" FontSize="11" TextTrimming="CharacterEllipsis" />
+                    </DataTemplate>
+                  </ComboBox.ItemTemplate>
+                </ComboBox>
+              </StackPanel>
+
+              <StackPanel Spacing="3">
+                <TextBlock Text="Optional: Connect to Existing Node ID" FontSize="11" Foreground="{DynamicResource TextSecondary}" />
+                <TextBox Text="{Binding KeystoneConnectNodeId}"
+                         PlaceholderText="Leave blank for standalone group, or enter a node ID…"
+                         FontFamily="{StaticResource MonoFont}"
+                         Width="280"
+                         HorizontalAlignment="Left"
+                         FontSize="12" />
+              </StackPanel>
+
+              <Button Classes="PrimaryButton"
+                      Content="Create Custom Keystone"
+                      Command="{Binding CreateKeystoneCommand}"
+                      HorizontalAlignment="Left"
+                      Margin="0,4,0,0" />
+            </StackPanel>
+
+            <StackPanel Grid.Column="2" Spacing="6" VerticalAlignment="Center">
+              <TextBlock Text="Live Preview"
+                         FontSize="11"
+                         FontWeight="SemiBold"
+                         Foreground="{DynamicResource TextMuted}"
+                         HorizontalAlignment="Center" />
+              <controls:PoeTooltipPreviewControl DataContext="{Binding KeystonePreview}" />
+            </StackPanel>
+          </Grid>
+        </Border>
+
+        <!-- Recipe 2: Buff a Passive Skill -->
+        <Border Background="{DynamicResource SurfaceRaised}"
+                BorderBrush="{DynamicResource BorderSubtle}"
+                BorderThickness="1"
+                CornerRadius="6"
+                Padding="14">
+          <StackPanel Spacing="8">
+            <TextBlock Text="2. Buff a Passive Skill"
+                       FontSize="14"
+                       FontWeight="SemiBold"
+                       Foreground="{DynamicResource TextPrimary}" />
+            <TextBlock Text="Scales every stat on an existing passive skill by a multiplier and/or flat bonus through DataTableService + ServerPassiveSyncService."
+                       FontSize="12"
+                       Foreground="{DynamicResource TextMuted}"
+                       TextWrapping="Wrap" />
+            <StackPanel Orientation="Horizontal" Spacing="10">
+              <StackPanel Spacing="3">
+                <TextBlock Text="PassiveSkillGraphId" FontSize="11" Foreground="{DynamicResource TextSecondary}" />
+                <TextBox Text="{Binding BuffPassiveGraphId}" Width="140" PlaceholderText="e.g. 100" FontFamily="{StaticResource MonoFont}" />
+              </StackPanel>
+              <StackPanel Spacing="3">
+                <TextBlock Text="Multiplier" FontSize="11" Foreground="{DynamicResource TextSecondary}" />
+                <TextBox Text="{Binding BuffMultiplier}" Width="100" FontFamily="{StaticResource MonoFont}" />
+              </StackPanel>
+              <StackPanel Spacing="3">
+                <TextBlock Text="Flat Bonus" FontSize="11" Foreground="{DynamicResource TextSecondary}" />
+                <TextBox Text="{Binding BuffFlatBonus}" Width="100" FontFamily="{StaticResource MonoFont}" />
+              </StackPanel>
+              <Button Classes="SuccessButton"
+                      Content="Apply Buff"
+                      Command="{Binding BuffPassiveCommand}"
+                      VerticalAlignment="Bottom" />
+            </StackPanel>
+          </StackPanel>
+        </Border>
+
+        <!-- Recipe 3: Swap a Loading Screen -->
+        <Border Background="{DynamicResource SurfaceRaised}"
+                BorderBrush="{DynamicResource BorderSubtle}"
+                BorderThickness="1"
+                CornerRadius="6"
+                Padding="14">
+          <StackPanel Spacing="8">
+            <TextBlock Text="3. Swap a Loading Screen"
+                       FontSize="14"
+                       FontWeight="SemiBold"
+                       Foreground="{DynamicResource TextPrimary}" />
+            <TextBlock Text="Stages a custom loading screen override entry in mod.json so you can drop in a custom DDS texture cleanly."
+                       FontSize="12"
+                       Foreground="{DynamicResource TextMuted}"
+                       TextWrapping="Wrap" />
+            <StackPanel Orientation="Horizontal" Spacing="10">
+              <StackPanel Spacing="3">
+                <TextBlock Text="Mod Name" FontSize="11" Foreground="{DynamicResource TextSecondary}" />
+                <TextBox Text="{Binding LoadingScreenModName}" Width="200" />
+              </StackPanel>
+              <StackPanel Spacing="3">
+                <TextBlock Text="Target Virtual Path" FontSize="11" Foreground="{DynamicResource TextSecondary}" />
+                <TextBox Text="{Binding LoadingScreenTargetPath}" Width="360" FontFamily="{StaticResource MonoFont}" />
+              </StackPanel>
+              <Button Classes="SubtleButton"
+                      Content="Stage Loading Screen Entry"
+                      Command="{Binding SwapLoadingScreenCommand}"
+                      VerticalAlignment="Bottom" />
+            </StackPanel>
+          </StackPanel>
+        </Border>
+      </StackPanel>
+    </ScrollViewer>
+
+    <TextBlock Grid.Row="1"
+               Text="{Binding StatusMessage}"
+               Foreground="{DynamicResource AccentFg}"
+               FontSize="12"
+               Margin="2,8,2,0"
+               TextWrapping="Wrap" />
+  </Grid>
+</UserControl>

@@ -59,6 +59,7 @@ public sealed class EditorWorkspace : IDisposable
 {
     public const long MaxReadBytes = 64L * 1024 * 1024;
     public const string HistoryDirectoryName = ".le-editor-history";
+    public const string SnapshotsDirectoryName = ".le-editor-snapshots";
 
     private static readonly StringComparison PathComparison = OperatingSystem.IsWindows()
         ? StringComparison.OrdinalIgnoreCase
@@ -138,7 +139,8 @@ public sealed class EditorWorkspace : IDisposable
 
             if (seg.Equals(".git", StringComparison.OrdinalIgnoreCase)
                 || seg.Equals(".le-editor", StringComparison.OrdinalIgnoreCase)
-                || seg.Equals(HistoryDirectoryName, StringComparison.OrdinalIgnoreCase))
+                || seg.Equals(HistoryDirectoryName, StringComparison.OrdinalIgnoreCase)
+                || seg.Equals(SnapshotsDirectoryName, StringComparison.OrdinalIgnoreCase))
             {
                 throw new EditorException(EditorErrorCodes.PathOutsideWorkspace, $"Internal metadata path segment '{seg}' is forbidden: '{virtualPath}'.");
             }
@@ -624,6 +626,7 @@ public sealed class EditorWorkspace : IDisposable
             if (seg.Equals(".git", StringComparison.OrdinalIgnoreCase)
                 || seg.Equals(".le-editor", StringComparison.OrdinalIgnoreCase)
                 || seg.Equals(HistoryDirectoryName, StringComparison.OrdinalIgnoreCase)
+                || seg.Equals(SnapshotsDirectoryName, StringComparison.OrdinalIgnoreCase)
                 || seg.EndsWith(".bak", StringComparison.OrdinalIgnoreCase)
                 || seg.Contains(".le-tmp.", StringComparison.OrdinalIgnoreCase)
                 || seg.Contains(".tmp.", StringComparison.OrdinalIgnoreCase))
