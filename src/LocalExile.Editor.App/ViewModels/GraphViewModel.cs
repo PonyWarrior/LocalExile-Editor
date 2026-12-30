@@ -74,6 +74,8 @@ public sealed class GraphNodeViewModel : ViewModelBase
     private double _y;
     private double _rawX;
     private double _rawY;
+    private double _spatialRelaxOffsetX;
+    private double _spatialRelaxOffsetY;
     private bool _hasRawCoords;
     private bool _isSelected;
     private bool _isSearchMatch;
@@ -137,6 +139,18 @@ public sealed class GraphNodeViewModel : ViewModelBase
     {
         get => _rawY;
         set => SetField(ref _rawY, value);
+    }
+
+    public double SpatialRelaxOffsetX
+    {
+        get => _spatialRelaxOffsetX;
+        set => _spatialRelaxOffsetX = value;
+    }
+
+    public double SpatialRelaxOffsetY
+    {
+        get => _spatialRelaxOffsetY;
+        set => _spatialRelaxOffsetY = value;
     }
 
     public bool HasRawCoords => _hasRawCoords;
@@ -216,8 +230,9 @@ public sealed class GraphViewModel : ViewModelBase
     public const double MinZoom = 0.02;
     public const double MaxZoom = 8.0;
 
-    public const double SpatialCardWidth = 148.0;
-    public const double SpatialCardHeight = 54.0;
+    public const double SpatialCardWidth = 164.0;
+    public const double SpatialCardHeight = 56.0;
+    public const double SpatialCardPadding = 16.0;
 
     private const double NodeWidth = 168.0;
     private const double NodeHeight = 56.0;
@@ -227,6 +242,7 @@ public sealed class GraphViewModel : ViewModelBase
     private const double SpatialTargetHeight = 520.0;
     private const double SpatialMaxDisplayScale = 240.0;
     private const double SpatialMinDisplayScale = 0.0001;
+    private const int SpatialDeoverlapMaxIterations = 150;
     private const double TerrainServiceScaleX = 140.0;
     private const double TerrainServiceScaleY = 110.0;
 
@@ -2009,8 +2025,8 @@ public sealed class GraphViewModel : ViewModelBase
         node.Y = Math.Round(y, 2);
         if (IsSpatialGraphLoaded && _spatialDisplayScale > 0)
         {
-            node.RawX = Math.Round(_spatialOriginX + (node.X / _spatialDisplayScale));
-            node.RawY = Math.Round(_spatialOriginY + (node.Y / _spatialDisplayScale));
+            node.RawX = Math.Round(_spatialOriginX + ((node.X - node.SpatialRelaxOffsetX) / _spatialDisplayScale));
+            node.RawY = Math.Round(_spatialOriginY + ((node.Y - node.SpatialRelaxOffsetY) / _spatialDisplayScale));
         }
 
         SyncEdgesForNode(node);
@@ -2034,8 +2050,8 @@ public sealed class GraphViewModel : ViewModelBase
         double commitY = node.Y;
         if (IsSpatialGraphLoaded && _spatialDisplayScale > 0)
         {
-            double rawX = Math.Round(_spatialOriginX + (node.X / _spatialDisplayScale));
-            double rawY = Math.Round(_spatialOriginY + (node.Y / _spatialDisplayScale));
+            double rawX = Math.Round(_spatialOriginX + ((node.X - node.SpatialRelaxOffsetX) / _spatialDisplayScale));
+            double rawY = Math.Round(_spatialOriginY + ((node.Y - node.SpatialRelaxOffsetY) / _spatialDisplayScale));
             commitX = rawX * TerrainServiceScaleX;
             commitY = rawY * TerrainServiceScaleY;
         }
@@ -2771,16 +2787,21 @@ public sealed class GraphViewModel : ViewModelBase
 
     private void ApplySpatialDisplayLayout()
     {
+        int count = Nodes.Count;
         double minX = double.PositiveInfinity;
         double maxX = double.NegativeInfinity;
         double minY = double.PositiveInfinity;
         double maxY = double.NegativeInfinity;
 
-        for (int i = 0; i < Nodes.Count; i++)
+        double[] rawXs = new double[count];
+        double[] rawYs = new double[count];
+        for (int i = 0; i < count; i++)
         {
             GraphNodeViewModel n = Nodes[i];
             double rx = n.HasRawCoords ? n.RawX : n.X / TerrainServiceScaleX;
             double ry = n.HasRawCoords ? n.RawY : n.Y / TerrainServiceScaleY;
+            rawXs[i] = rx;
+            rawYs[i] = ry;
             if (rx < minX) minX = rx;
             if (rx > maxX) maxX = rx;
             if (ry < minY) minY = ry;
@@ -2790,6 +2811,11 @@ public sealed class GraphViewModel : ViewModelBase
         double spanX = Math.Max(0.0, maxX - minX);
         double spanY = Math.Max(0.0, maxY - minY);
 
+        // Scale target footprint gently with node count so dense .dgr/.tgr rooms breathe naturally.
+        double densityBoost = count > 6 ? Math.Sqrt(count / 6.0) : 1.0;
+        double targetW = SpatialTargetWidth * densityBoost;
+        double targetH = SpatialTargetHeight * densityBoost;
+
         double scale;
         if (spanX < 1e-6 && spanY < 1e-6)
         {
@@ -2797,8 +2823,8 @@ public sealed class GraphViewModel : ViewModelBase
         }
         else
         {
-            double sx = spanX >= 1e-6 ? SpatialTargetWidth / spanX : SpatialMaxDisplayScale;
-            double sy = spanY >= 1e-6 ? SpatialTargetHeight / spanY : SpatialMaxDisplayScale;
+            double sx = spanX >= 1e-6 ? targetW / spanX : SpatialMaxDisplayScale;
+            double sy = spanY >= 1e-6 ? targetH / spanY : SpatialMaxDisplayScale;
             scale = Math.Clamp(Math.Min(sx, sy), SpatialMinDisplayScale, SpatialMaxDisplayScale);
         }
 
@@ -2806,13 +2832,93 @@ public sealed class GraphViewModel : ViewModelBase
         _spatialOriginY = minY;
         _spatialDisplayScale = scale;
 
-        for (int i = 0; i < Nodes.Count; i++)
+        double[] baseX = new double[count];
+        double[] baseY = new double[count];
+        double[] posX = new double[count];
+        double[] posY = new double[count];
+        for (int i = 0; i < count; i++)
+        {
+            baseX[i] = (rawXs[i] - minX) * scale;
+            baseY[i] = (rawYs[i] - minY) * scale;
+            posX[i] = baseX[i];
+            posY[i] = baseY[i];
+        }
+
+        // Deterministic iterative AABB push-apart relaxation so rendered room cards never overlap
+        // while keeping raw (RawX, RawY) intact and invertible via per-node SpatialRelaxOffset.
+        double minDx = SpatialCardWidth + SpatialCardPadding;
+        double minDy = SpatialCardHeight + SpatialCardPadding;
+
+        for (int iter = 0; iter < SpatialDeoverlapMaxIterations; iter++)
+        {
+            bool anyOverlap = false;
+            for (int i = 0; i < count; i++)
+            {
+                for (int j = i + 1; j < count; j++)
+                {
+                    double dx = posX[j] - posX[i];
+                    double dy = posY[j] - posY[i];
+                    double absDx = Math.Abs(dx);
+                    double absDy = Math.Abs(dy);
+
+                    if (absDx >= minDx || absDy >= minDy)
+                    {
+                        continue;
+                    }
+
+                    anyOverlap = true;
+
+                    double overlapX = minDx - absDx;
+                    double overlapY = minDy - absDy;
+
+                    if (absDx < 1e-6 && absDy < 1e-6)
+                    {
+                        // Coincident raw coords: fan out deterministically along alternating axes.
+                        if (((i + j) & 1) == 0)
+                        {
+                            double push = (minDx * 0.5) + 0.5;
+                            posX[i] -= push;
+                            posX[j] += push;
+                        }
+                        else
+                        {
+                            double push = (minDy * 0.5) + 0.5;
+                            posY[i] -= push;
+                            posY[j] += push;
+                        }
+                    }
+                    else if ((overlapX / minDx) < (overlapY / minDy))
+                    {
+                        double sign = dx >= 0.0 ? 1.0 : -1.0;
+                        double push = (overlapX * 0.5) + 0.5;
+                        posX[i] -= sign * push;
+                        posX[j] += sign * push;
+                    }
+                    else
+                    {
+                        double sign = dy >= 0.0 ? 1.0 : -1.0;
+                        double push = (overlapY * 0.5) + 0.5;
+                        posY[i] -= sign * push;
+                        posY[j] += sign * push;
+                    }
+                }
+            }
+
+            if (!anyOverlap)
+            {
+                break;
+            }
+        }
+
+        for (int i = 0; i < count; i++)
         {
             GraphNodeViewModel n = Nodes[i];
-            double rx = n.HasRawCoords ? n.RawX : n.X / TerrainServiceScaleX;
-            double ry = n.HasRawCoords ? n.RawY : n.Y / TerrainServiceScaleY;
-            n.X = Math.Round((rx - minX) * scale, 2);
-            n.Y = Math.Round((ry - minY) * scale, 2);
+            double rx = Math.Round(posX[i], 2);
+            double ry = Math.Round(posY[i], 2);
+            n.X = rx;
+            n.Y = ry;
+            n.SpatialRelaxOffsetX = rx - baseX[i];
+            n.SpatialRelaxOffsetY = ry - baseY[i];
         }
     }
 

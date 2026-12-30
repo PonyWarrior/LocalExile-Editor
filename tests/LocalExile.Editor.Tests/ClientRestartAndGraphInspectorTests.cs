@@ -369,6 +369,126 @@ public sealed class ClientRestartAndGraphInspectorTests : IDisposable
         Assert.Equal("pixel", reparsedMat.Root?["stage"]?.GetValue<string>());
     }
 
+    [Fact]
+    public void GraphViewModel_SpatialDgrAndTgrLayout_EliminatesCardOverlap_PreservesRawCoords_AndInvertsDragCleanly()
+    {
+        // Dense .dgr with closely spaced and coincident room coordinates that previously stacked cards on top of each other.
+        string denseDgr =
+            "version 19\r\n" +
+            "Size: 10 10\r\n" +
+            "MasterFile: \"Metadata/Terrain/Act1/Area11Level1/master.tsi\"\r\n" +
+            "Nodes: 8\r\n" +
+            "Edges: 4\r\n" +
+            "\"\"\r\n" +
+            "Default%: 0 0 0\r\n" +
+            "196 10 1 0 \"start\" R0 0 100 0 N\r\n" +
+            "196 12 1 0 \"entry_adj\" R0 0 100 0 N\r\n" +
+            "192 54 1 0 \"hall_a\" R0 0 100 0 N\r\n" +
+            "190 56 1 0 \"hall_b\" R0 0 100 0 N\r\n" +
+            "13 168 1 0 \"west_a\" R0 0 100 0 N\r\n" +
+            "58 174 1 0 \"west_b\" R0 0 100 0 N\r\n" +
+            "100 100 1 0 \"same_a\" R0 0 100 0 N\r\n" +
+            "100 100 1 0 \"same_b\" R0 0 100 0 N\r\n" +
+            "0 1 0 0\r\n" +
+            "2 3 0 0\r\n" +
+            "4 5 0 0\r\n" +
+            "6 7 0 0\r\n";
+
+        // Dense .tgr with 16 tightly clustered rooms inside a larger span.
+        var tgrSb = new StringBuilder();
+        tgrSb.AppendLine("version 19");
+        tgrSb.AppendLine("Size: 20 20");
+        tgrSb.AppendLine("MasterFile: \"Metadata/Terrain/Act1/Area11Level1/master.tsi\"");
+        tgrSb.AppendLine("Nodes: 16");
+        tgrSb.AppendLine("Edges: 15");
+        tgrSb.AppendLine("\"\"");
+        tgrSb.AppendLine("Default%: 0 0 0");
+        for (int i = 0; i < 16; i++)
+        {
+            int gx = i == 15 ? 400 : 20 + (i % 4) * 5;
+            int gy = i == 15 ? 400 : 20 + (i / 4) * 5;
+            tgrSb.AppendLine($"{gx} {gy} 1 0 \"room_{i}\" R0 0 100 0 N");
+        }
+
+        for (int i = 0; i < 15; i++)
+        {
+            tgrSb.AppendLine($"{i} {i + 1} 0 0");
+        }
+
+        File.WriteAllBytes(Path.Combine(_workspaceDir, "dense_rooms.dgr"), AssetTextEncoding.EncodeForPath("dense_rooms.dgr", denseDgr));
+        File.WriteAllBytes(Path.Combine(_workspaceDir, "dense_tiles.tgr"), AssetTextEncoding.EncodeForPath("dense_tiles.tgr", tgrSb.ToString()));
+
+        using var ws = new EditorWorkspace(_workspaceDir, allowWrites: true);
+        using var assets = new AssetService(ws);
+        var vm = new GraphViewModel(assets, static () => { });
+
+        static void AssertZeroCardOverlap(GraphViewModel graphVm)
+        {
+            for (int i = 0; i < graphVm.Nodes.Count; i++)
+            {
+                for (int j = i + 1; j < graphVm.Nodes.Count; j++)
+                {
+                    GraphNodeViewModel a = graphVm.Nodes[i];
+                    GraphNodeViewModel b = graphVm.Nodes[j];
+                    bool separatedX = Math.Abs(a.X - b.X) >= GraphViewModel.SpatialCardWidth;
+                    bool separatedY = Math.Abs(a.Y - b.Y) >= GraphViewModel.SpatialCardHeight;
+                    Assert.True(
+                        separatedX || separatedY,
+                        $"Cards #{a.Id} ({a.X},{a.Y}) and #{b.Id} ({b.X},{b.Y}) overlap (card size {GraphViewModel.SpatialCardWidth}x{GraphViewModel.SpatialCardHeight}).");
+                }
+            }
+        }
+
+        // 1. Dense .dgr: zero card overlap + raw grid coords preserved + drag inverse transform exact
+        vm.LoadGraphByPath("dense_rooms.dgr");
+        Assert.Equal(8, vm.Nodes.Count);
+        AssertZeroCardOverlap(vm);
+
+        Assert.Equal(196.0, vm.Nodes[0].RawX);
+        Assert.Equal(10.0, vm.Nodes[0].RawY);
+        Assert.Equal(100.0, vm.Nodes[6].RawX);
+        Assert.Equal(100.0, vm.Nodes[6].RawY);
+        Assert.Equal(100.0, vm.Nodes[7].RawX);
+        Assert.Equal(100.0, vm.Nodes[7].RawY);
+
+        // Drag a relaxed node (node 6, originally at 100,100) by (+10, -5) grid units -> exact (110, 95) saved.
+        GraphNodeViewModel relaxedNode = vm.Nodes[6];
+        double targetX = relaxedNode.X + (10.0 * vm.SpatialDisplayScale);
+        double targetY = relaxedNode.Y - (5.0 * vm.SpatialDisplayScale);
+        vm.DragNodeTo(relaxedNode, targetX, targetY);
+        Assert.Equal(110.0, relaxedNode.RawX);
+        Assert.Equal(95.0, relaxedNode.RawY);
+        vm.CommitNodeMove(relaxedNode);
+
+        TerrainGraphDocument reparsedDgr = TerrainGraphCodec.Instance.Parse(
+            File.ReadAllBytes(Path.Combine(_workspaceDir, "dense_rooms.dgr")), "dense_rooms.dgr");
+        Assert.Equal(110, reparsedDgr.Nodes[6].X);
+        Assert.Equal(95, reparsedDgr.Nodes[6].Y);
+        Assert.Equal(100, reparsedDgr.Nodes[7].X);
+        Assert.Equal(100, reparsedDgr.Nodes[7].Y);
+
+        // 2. Dense .tgr: zero card overlap across all 16 clustered rooms
+        vm.LoadGraphByPath("dense_tiles.tgr");
+        Assert.Equal(16, vm.Nodes.Count);
+        AssertZeroCardOverlap(vm);
+        Assert.Equal(400.0, vm.Nodes[15].RawX);
+        Assert.Equal(400.0, vm.Nodes[15].RawY);
+    }
+
+    [Fact]
+    public void WorkspaceFileEntry_DisplayFileNameAndDirectory_SplitNestedAndRootPaths()
+    {
+        var nested = new WorkspaceFileEntry("metadata/terrain/act1/area11level1/graph_1.dgr", "stock", 128, ".dgr");
+        Assert.Equal("graph_1.dgr", nested.DisplayFileName);
+        Assert.Equal("metadata/terrain/act1/area11level1", nested.DisplayDirectory);
+        Assert.True(nested.HasDisplayDirectory);
+
+        var root = new WorkspaceFileEntry("tree.psg", "workspace", 64, ".psg");
+        Assert.Equal("tree.psg", root.DisplayFileName);
+        Assert.Equal(string.Empty, root.DisplayDirectory);
+        Assert.False(root.HasDisplayDirectory);
+    }
+
     // -------------------------------------------------------------------------
     // Helpers & Stubs
     // -------------------------------------------------------------------------

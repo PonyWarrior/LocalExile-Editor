@@ -9,7 +9,40 @@ public sealed record WorkspaceFileEntry(
     string VirtualPath,
     string Source,
     long SizeBytes,
-    string Extension);
+    string Extension)
+{
+    public string DisplayFileName
+    {
+        get
+        {
+            if (string.IsNullOrEmpty(VirtualPath))
+            {
+                return string.Empty;
+            }
+
+            int slash = VirtualPath.LastIndexOf('/');
+            return slash >= 0 && slash < VirtualPath.Length - 1
+                ? VirtualPath[(slash + 1)..]
+                : VirtualPath;
+        }
+    }
+
+    public string DisplayDirectory
+    {
+        get
+        {
+            if (string.IsNullOrEmpty(VirtualPath))
+            {
+                return string.Empty;
+            }
+
+            int slash = VirtualPath.LastIndexOf('/');
+            return slash > 0 ? VirtualPath[..slash] : string.Empty;
+        }
+    }
+
+    public bool HasDisplayDirectory => !string.IsNullOrEmpty(DisplayDirectory);
+}
 
 public sealed record WorkspaceSearchHit(
     string VirtualPath,

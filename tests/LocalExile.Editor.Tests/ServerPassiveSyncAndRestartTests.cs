@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
@@ -522,6 +523,134 @@ public sealed class ServerPassiveSyncAndRestartTests : IDisposable
         Assert.True(vm.IsServerConnected);
         Assert.Equal(newToken, vm.ServerTokenText);
         Assert.Contains("Server restarted", vm.StatusMessage);
+    }
+
+    [Fact]
+    public async Task OsServerRestartRunner_RunRestartScriptAsync_ReturnsPromptlyWhenScriptSpawnsDetachedChildProcess()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        string childPidFile = Path.Combine(_tempDir, "detached-child.pid");
+        string scriptPath = Path.Combine(_tempDir, "spawn-detached-child.ps1");
+        // Spawn a child process that inherits handles and sleeps for 12s while the script exits immediately.
+        string scriptBody =
+            $"$p = Start-Process -FilePath 'powershell.exe' -ArgumentList '-NoProfile','-NonInteractive','-WindowStyle','Hidden','-Command','Start-Sleep -Seconds 12' -WindowStyle Hidden -PassThru\r\n" +
+            $"Set-Content -LiteralPath '{childPidFile.Replace("'", "''")}' -Value $p.Id -Encoding ASCII\r\n" +
+            "Write-Output \"Restarted detached child pid=$($p.Id)\"\r\n" +
+            "exit 0\r\n";
+        File.WriteAllText(scriptPath, scriptBody, Encoding.UTF8);
+
+        int? spawnedPid = null;
+        try
+        {
+            var sw = Stopwatch.StartNew();
+            ServerRestartRunResult result = await OsServerRestartRunner.Instance
+                .RunRestartScriptAsync(scriptPath, _tempDir);
+            sw.Stop();
+
+            if (File.Exists(childPidFile)
+                && int.TryParse(File.ReadAllText(childPidFile).Trim(), out int parsedPid))
+            {
+                spawnedPid = parsedPid;
+            }
+
+            Assert.Equal(0, result.ExitCode);
+            Assert.Contains("Restarted detached child", result.Output);
+            Assert.True(
+                sw.Elapsed < TimeSpan.FromSeconds(8),
+                $"RunRestartScriptAsync hung waiting for detached child pipe handles (elapsed: {sw.Elapsed.TotalSeconds:0.0}s).");
+        }
+        finally
+        {
+            if (spawnedPid.HasValue)
+            {
+                try
+                {
+                    using Process child = Process.GetProcessById(spawnedPid.Value);
+                    if (!child.HasExited)
+                    {
+                        child.Kill(entireProcessTree: true);
+                    }
+                }
+                catch
+                {
+                    // Child already exited.
+                }
+            }
+        }
+    }
+
+    [Fact]
+    public async Task MainWindowViewModel_RestartServerCommand_ReEnablesCanExecuteAfterCompletion()
+    {
+        int rpcPort = GetFreeLoopbackPort();
+        string tokenFile = Path.Combine(_tempDir, "mainvm-gateway.token");
+        const string token = "mainvm-restart-token";
+        File.WriteAllText(tokenFile, token, Encoding.ASCII);
+
+        using var rpcServer = new StubHealthHttpServer(rpcPort, token);
+
+        string scriptPath = Path.Combine(_tempDir, "restart-mainvm-gateway.ps1");
+        var runner = new FakeServerRestartRunner
+        {
+            ExistingFiles = { scriptPath },
+            GatewayPortListening = true,
+            OnRunScript = () => new ServerRestartRunResult(0, "Restarted isolated server."),
+        };
+
+        var cfg = new ServerRestartConfig(
+            RestartScriptPath: scriptPath,
+            WorkingDirectory: _tempDir,
+            GatewayPort: 29400);
+
+        var liveOpts = new LiveMcpOptions(
+            ServerUrl: $"http://127.0.0.1:{rpcPort}",
+            ServerTokenFile: tokenFile,
+            SearchDirectory: _workspaceDir,
+            AllowWrites: true);
+
+        using var ws = new EditorWorkspace(_workspaceDir, allowWrites: true);
+        using var assets = new AssetService(ws);
+        using var mainVm = new MainWindowViewModel(
+            assets,
+            liveOptions: liveOpts,
+            serverRestartConfig: cfg,
+            serverRestartRunner: runner);
+
+        Assert.True(mainVm.CanRestartServer);
+        Assert.True(mainVm.RestartServerCommand.CanExecute(null));
+
+        // Execute RestartServerCommand twice to prove CanExecute(null) re-enables cleanly after each run.
+        for (int attempt = 1; attempt <= 2; attempt++)
+        {
+            var completedTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            void OnCanExecuteChanged(object? sender, EventArgs e)
+            {
+                if (runner.RunCount >= attempt && mainVm.RestartServerCommand.CanExecute(null))
+                {
+                    completedTcs.TrySetResult(true);
+                }
+            }
+
+            mainVm.RestartServerCommand.CanExecuteChanged += OnCanExecuteChanged;
+            try
+            {
+                mainVm.RestartServerCommand.Execute(null);
+                Task finished = await Task.WhenAny(completedTcs.Task, Task.Delay(TimeSpan.FromSeconds(5)));
+                Assert.Same(completedTcs.Task, finished);
+            }
+            finally
+            {
+                mainVm.RestartServerCommand.CanExecuteChanged -= OnCanExecuteChanged;
+            }
+
+            Assert.Equal(attempt, runner.RunCount);
+            Assert.True(mainVm.CanRestartServer);
+            Assert.True(mainVm.RestartServerCommand.CanExecute(null));
+        }
     }
 
     // -------------------------------------------------------------------------

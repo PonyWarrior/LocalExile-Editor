@@ -168,6 +168,15 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
             {
                 StatusMessage = LiveBridge.StatusMessage;
             }
+            else if (args.PropertyName is nameof(LiveBridgeViewModel.CanRestartServer)
+                or nameof(LiveBridgeViewModel.IsRestartingServer))
+            {
+                OnPropertyChanged(nameof(CanRestartServer));
+                if (RestartServerCommand is AsyncRelayCommand restartCmd)
+                {
+                    restartCmd.RaiseCanExecuteChanged();
+                }
+            }
             else if (args.PropertyName is nameof(LiveBridgeViewModel.IsConnected)
                 or nameof(LiveBridgeViewModel.IsClientConnected)
                 or nameof(LiveBridgeViewModel.IsServerConnected)

@@ -75,15 +75,76 @@ public sealed class OsServerRestartRunner : IServerRestartRunner
             psi.FileName = scriptPath;
         }
 
-        using Process proc = Process.Start(psi)
-            ?? throw new InvalidOperationException($"Process.Start returned null for '{psi.FileName}'.");
+        var stdoutBuf = new StringBuilder();
+        var stderrBuf = new StringBuilder();
+        object bufLock = new();
 
-        Task<string> stdoutTask = proc.StandardOutput.ReadToEndAsync(ct);
-        Task<string> stderrTask = proc.StandardError.ReadToEndAsync(ct);
+        using Process proc = new() { StartInfo = psi };
+        proc.OutputDataReceived += (_, e) =>
+        {
+            if (e.Data is null)
+            {
+                return;
+            }
+
+            lock (bufLock)
+            {
+                if (stdoutBuf.Length > 0)
+                {
+                    stdoutBuf.AppendLine();
+                }
+
+                stdoutBuf.Append(e.Data);
+            }
+        };
+        proc.ErrorDataReceived += (_, e) =>
+        {
+            if (e.Data is null)
+            {
+                return;
+            }
+
+            lock (bufLock)
+            {
+                if (stderrBuf.Length > 0)
+                {
+                    stderrBuf.AppendLine();
+                }
+
+                stderrBuf.Append(e.Data);
+            }
+        };
+
+        if (!proc.Start())
+        {
+            throw new InvalidOperationException($"Process.Start returned false for '{psi.FileName}'.");
+        }
+
+        proc.BeginOutputReadLine();
+        proc.BeginErrorReadLine();
+
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeoutCts.CancelAfter(TimeSpan.FromSeconds(30));
 
         try
         {
-            await proc.WaitForExitAsync(ct).ConfigureAwait(false);
+            await proc.WaitForExitAsync(timeoutCts.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            try
+            {
+                if (!proc.HasExited)
+                {
+                    proc.Kill(entireProcessTree: true);
+                }
+            }
+            catch
+            {
+                // Ignore cleanup failure on timeout.
+            }
+
+            return new ServerRestartRunResult(-1, "Server restart script timed out after 30s.");
         }
         catch (OperationCanceledException)
         {
@@ -102,12 +163,29 @@ public sealed class OsServerRestartRunner : IServerRestartRunner
             throw;
         }
 
-        string stdout = await stdoutTask.ConfigureAwait(false);
-        string stderr = await stderrTask.ConfigureAwait(false);
+        // Stop async reads immediately so a long-lived child server inheriting pipe handles cannot hang exit.
+        try
+        {
+            proc.CancelOutputRead();
+            proc.CancelErrorRead();
+        }
+        catch
+        {
+            // Ignore if already closed.
+        }
+
+        string stdout;
+        string stderr;
+        lock (bufLock)
+        {
+            stdout = stdoutBuf.ToString().Trim();
+            stderr = stderrBuf.ToString().Trim();
+        }
+
         var combined = new StringBuilder();
         if (!string.IsNullOrWhiteSpace(stdout))
         {
-            combined.Append(stdout.Trim());
+            combined.Append(stdout);
         }
 
         if (!string.IsNullOrWhiteSpace(stderr))
@@ -117,7 +195,7 @@ public sealed class OsServerRestartRunner : IServerRestartRunner
                 combined.AppendLine();
             }
 
-            combined.Append(stderr.Trim());
+            combined.Append(stderr);
         }
 
         return new ServerRestartRunResult(proc.ExitCode, combined.ToString());
