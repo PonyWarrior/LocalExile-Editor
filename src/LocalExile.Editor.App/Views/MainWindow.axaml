@@ -23,6 +23,24 @@
       <Setter Property="BorderBrush" Value="#58A6FF" />
       <Setter Property="FontWeight" Value="SemiBold" />
     </Style>
+    <Style Selector="Border.tab-chip">
+      <Setter Property="Background" Value="#232832" />
+      <Setter Property="BorderBrush" Value="#373E47" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="4" />
+      <Setter Property="Padding" Value="8,3" />
+    </Style>
+    <Style Selector="Border.tab-chip.active">
+      <Setter Property="Background" Value="#263042" />
+      <Setter Property="BorderBrush" Value="#58A6FF" />
+    </Style>
+    <Style Selector="Border.tab-chip Button.tab-title">
+      <Setter Property="Foreground" Value="#8B949E" />
+    </Style>
+    <Style Selector="Border.tab-chip.active Button.tab-title">
+      <Setter Property="Foreground" Value="#FFFFFF" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+    </Style>
   </Window.Styles>
   <DockPanel>
     <!-- Top Workspace Transaction Toolbar (Undo / Redo / Commit / Discard) -->
@@ -47,15 +65,15 @@
             </ItemsControl.ItemsPanel>
             <ItemsControl.ItemTemplate>
               <DataTemplate>
-                <Border Background="#232832" BorderBrush="#373E47" BorderThickness="1" CornerRadius="4" Padding="8,3">
+                <Border Classes="tab-chip" Classes.active="{Binding IsActive}">
                   <StackPanel Orientation="Horizontal" Spacing="6">
                     <Button Content="{Binding DisplayTitle}"
+                            Classes="tab-title"
                             Command="{Binding $parent[Window].DataContext.SelectTabCommand}"
                             CommandParameter="{Binding}"
                             Background="Transparent"
                             BorderThickness="0"
                             Padding="2,0"
-                            Foreground="#E6EDF3"
                             FontSize="12" />
                     <Button Content="x"
                             IsVisible="{Binding CanClose}"
@@ -247,6 +265,90 @@
                    Background="#0D1117"
                    Foreground="#E6EDF3" />
         </Grid>
+      </Grid>
+
+      <!-- 1b. Dedicated Full-Pane Asset Document Tab View -->
+      <Grid Grid.Row="1" IsVisible="{Binding IsAssetDocumentSelected}" RowDefinitions="Auto,6,Auto,8,*">
+        <Border Grid.Row="0" Background="#1B1F26" BorderBrush="#2D333D" BorderThickness="1" CornerRadius="4" Padding="10,6">
+          <Grid ColumnDefinitions="*,Auto">
+            <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+              <TextBlock Text="{Binding DocumentVirtualPath}"
+                         Foreground="#F0F6FC"
+                         FontFamily="Consolas, Monospace"
+                         FontSize="13"
+                         FontWeight="SemiBold"
+                         VerticalAlignment="Center"
+                         TextTrimming="CharacterEllipsis" />
+              <TextBlock Text="{Binding DocumentValidationSummary}"
+                         IsVisible="{Binding DocumentValidationSummary, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                         Foreground="#D2A8FF"
+                         FontSize="12"
+                         VerticalAlignment="Center" />
+            </StackPanel>
+            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+              <StackPanel Orientation="Horizontal" Spacing="4" IsVisible="{Binding IsDocumentImageVisible}" Margin="0,0,8,0">
+                <Button Content="Fit" Command="{Binding DocumentZoomFitCommand}" />
+                <Button Content="100%" Command="{Binding DocumentZoomActualCommand}" />
+                <Button Content="-" Command="{Binding DocumentZoomOutCommand}" />
+                <Button Content="+" Command="{Binding DocumentZoomInCommand}" />
+                <TextBlock Text="{Binding DocumentImageZoomLabel}" Foreground="#8AB4F8" FontSize="12" VerticalAlignment="Center" Margin="4,0,0,0" />
+              </StackPanel>
+              <Button Content="Validate" Command="{Binding ValidateDocumentCommand}" />
+              <Button Content="Reveal in VFS" Command="{Binding RevealDocumentInVfsCommand}" />
+              <Button Content="Save to Workspace"
+                      IsVisible="{Binding CanStageDocumentTextEdit}"
+                      Command="{Binding StageDocumentEditCommand}" />
+            </StackPanel>
+          </Grid>
+        </Border>
+
+        <Border Grid.Row="2"
+                IsVisible="{Binding DocumentMetadataText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                Background="#1B1F26"
+                BorderBrush="#2D333D"
+                BorderThickness="1"
+                CornerRadius="4"
+                Padding="10,5">
+          <TextBlock Text="{Binding DocumentMetadataText}" Foreground="#8AB4F8" FontSize="12" TextWrapping="Wrap" />
+        </Border>
+
+        <!-- Full-Pane Image Document Preview (Fit Mode) -->
+        <Border Grid.Row="4"
+                IsVisible="{Binding IsDocumentImageVisible}"
+                Background="#0D1117"
+                BorderBrush="#2D333D"
+                BorderThickness="1"
+                CornerRadius="4"
+                Padding="12">
+          <Grid>
+            <Image IsVisible="{Binding IsDocumentImageFit}"
+                   Source="{Binding DocumentBitmap}"
+                   Stretch="Uniform"
+                   HorizontalAlignment="Center"
+                   VerticalAlignment="Center" />
+            <ScrollViewer IsVisible="{Binding IsDocumentImageZoomed}"
+                          HorizontalScrollBarVisibility="Auto"
+                          VerticalScrollBarVisibility="Auto">
+              <Image Source="{Binding DocumentBitmap}"
+                     Width="{Binding DocumentImageDisplayWidth}"
+                     Height="{Binding DocumentImageDisplayHeight}"
+                     Stretch="Fill"
+                     HorizontalAlignment="Center"
+                     VerticalAlignment="Center" />
+            </ScrollViewer>
+          </Grid>
+        </Border>
+
+        <!-- Full-Pane Text / Code / Hex Document View -->
+        <TextBox Grid.Row="4"
+                 IsVisible="{Binding IsDocumentTextVisible}"
+                 Text="{Binding DocumentText}"
+                 IsReadOnly="{Binding IsDocumentTextReadOnly}"
+                 AcceptsReturn="True"
+                 TextWrapping="NoWrap"
+                 FontFamily="Consolas, Monospace"
+                 Background="#0D1117"
+                 Foreground="#E6EDF3" />
       </Grid>
 
       <!-- 2. Data / SQLite Table Editor View -->

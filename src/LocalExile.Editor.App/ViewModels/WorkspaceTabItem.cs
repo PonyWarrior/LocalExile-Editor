@@ -5,6 +5,7 @@ namespace LocalExile.Editor.App.ViewModels;
 public enum WorkspaceTabKind
 {
     AssetsVfs,
+    AssetDocument,
     DataTable,
     Graph,
     StructuredInspector,
@@ -17,6 +18,7 @@ public sealed class WorkspaceTabItem : ViewModelBase
 {
     private string _title;
     private bool _isDirty;
+    private bool _isActive;
 
     public string Id { get; }
     public string? VirtualPath { get; }
@@ -62,6 +64,12 @@ public sealed class WorkspaceTabItem : ViewModelBase
                 OnPropertyChanged(nameof(DisplayTitle));
             }
         }
+    }
+
+    public bool IsActive
+    {
+        get => _isActive;
+        set => SetField(ref _isActive, value);
     }
 
     public string DisplayTitle => IsDirty ? $"{Title} *" : Title;

@@ -180,5 +180,21 @@ public sealed partial class App : Application
             vm.GraphEditor.FitToCurrentViewport(padding: 40.0);
         }
         await RenderShotAsync("16-tgr-graph.png");
+
+        // 17. Full-Pane Asset Document Tab (.dds texture opened in dedicated tab)
+        vm.ExtensionFilter = ".dds";
+        vm.SearchQuery = "baseclassillustrations/strdex.dds";
+        string? ddsTarget = vm.AssetEntries.FirstOrDefault(a =>
+            string.Equals(a.VirtualPath, "art/2dart/baseclassillustrations/strdex.dds", StringComparison.OrdinalIgnoreCase))?.VirtualPath;
+        if (string.IsNullOrWhiteSpace(ddsTarget))
+        {
+            vm.SearchQuery = string.Empty;
+            ddsTarget = vm.AssetEntries.FirstOrDefault(a => a.VirtualPath.EndsWith(".dds", StringComparison.OrdinalIgnoreCase))?.VirtualPath;
+        }
+        if (!string.IsNullOrWhiteSpace(ddsTarget))
+        {
+            vm.OpenAssetTab(ddsTarget);
+        }
+        await RenderShotAsync("17-asset-doc-dds.png");
     }
 }

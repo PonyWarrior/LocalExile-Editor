@@ -24,6 +24,7 @@ namespace LocalExile.Editor.App.ViewModels;
 public enum EditorWorkspaceSection
 {
     AssetsVfs,
+    AssetDocument,
     DataSqlite,
     GraphsLayouts,
     ObjectsGeal,
@@ -84,6 +85,20 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
     private bool _canOpenInGraphEditor;
     private bool _canStageTextEdit;
     private string _validationSummary = string.Empty;
+
+    private string _documentVirtualPath = string.Empty;
+    private string _documentMetadataText = string.Empty;
+    private string _documentValidationSummary = string.Empty;
+    private string _documentText = string.Empty;
+    private Bitmap? _documentBitmap;
+    private bool _isDocumentImageVisible;
+    private bool _isDocumentTextVisible = true;
+    private bool _isDocumentTextReadOnly = true;
+    private bool _canStageDocumentTextEdit;
+    private double _documentImageZoom = 1.0;
+    private bool _isDocumentImageFit = true;
+    private int _documentImagePixelWidth;
+    private int _documentImagePixelHeight;
 
     private string? _selectedSqliteDatabase;
     private SqliteTableInfo? _selectedSqliteTable;
@@ -188,9 +203,17 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
         {
             if (p is WorkspaceTabItem tab)
             {
-                ActiveTab = tab;
+                SelectTab(tab);
             }
         });
+
+        ValidateDocumentCommand = new RelayCommand(ValidateDocumentAsset);
+        RevealDocumentInVfsCommand = new RelayCommand(RevealDocumentInVfs);
+        StageDocumentEditCommand = new RelayCommand(StageDocumentEdit);
+        DocumentZoomFitCommand = new RelayCommand(SetDocumentImageFit);
+        DocumentZoomActualCommand = new RelayCommand(() => SetDocumentImageZoom(1.0));
+        DocumentZoomInCommand = new RelayCommand(() => StepDocumentImageZoom(1.25));
+        DocumentZoomOutCommand = new RelayCommand(() => StepDocumentImageZoom(0.8));
 
         RefreshAssetsCommand = new RelayCommand(RefreshAssets);
         ValidateSelectedAssetCommand = new RelayCommand(ValidateSelectedAsset);
@@ -220,7 +243,10 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
         RefreshTransactionState();
         RefreshExternalTools();
 
-        var explorerTab = new WorkspaceTabItem("section:AssetsVfs", "Workspace Explorer", WorkspaceTabKind.AssetsVfs, canClose: false);
+        var explorerTab = new WorkspaceTabItem("section:AssetsVfs", "Workspace Explorer", WorkspaceTabKind.AssetsVfs, canClose: false)
+        {
+            IsActive = true,
+        };
         OpenTabs.Add(explorerTab);
         _activeTab = explorerTab;
     }
@@ -252,12 +278,26 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
     public WorkspaceTabItem? ActiveTab
     {
         get => _activeTab;
-        set
+        set => SelectTab(value);
+    }
+
+    public void SelectTab(WorkspaceTabItem? tab)
+    {
+        bool changed = !ReferenceEquals(_activeTab, tab);
+        _activeTab = tab;
+        if (changed)
         {
-            if (SetField(ref _activeTab, value) && value is not null)
-            {
-                ActivateTabContent(value);
-            }
+            OnPropertyChanged(nameof(ActiveTab));
+        }
+
+        foreach (WorkspaceTabItem open in OpenTabs)
+        {
+            open.IsActive = ReferenceEquals(open, tab);
+        }
+
+        if (tab is not null)
+        {
+            ActivateTabContent(tab);
         }
     }
 
@@ -293,6 +333,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
             {
                 OnPropertyChanged(nameof(ActiveSectionTitle));
                 OnPropertyChanged(nameof(IsAssetsVfsSelected));
+                OnPropertyChanged(nameof(IsAssetDocumentSelected));
                 OnPropertyChanged(nameof(IsDataSqliteSelected));
                 OnPropertyChanged(nameof(IsGraphsLayoutsSelected));
                 OnPropertyChanged(nameof(IsPassiveTreesNavSelected));
@@ -309,6 +350,9 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
     public string ActiveSectionTitle => ActiveSection switch
     {
         EditorWorkspaceSection.AssetsVfs => "Assets & VFS Browser",
+        EditorWorkspaceSection.AssetDocument => string.IsNullOrWhiteSpace(DocumentVirtualPath)
+            ? "Asset Document"
+            : Path.GetFileName(DocumentVirtualPath),
         EditorWorkspaceSection.DataSqlite => "Data / SQLite Tables",
         EditorWorkspaceSection.GraphsLayouts => IsPassiveTreesNavSelected
             ? "Passive & Atlas Trees (.psg)"
@@ -322,6 +366,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
     };
 
     public bool IsAssetsVfsSelected => ActiveSection == EditorWorkspaceSection.AssetsVfs;
+    public bool IsAssetDocumentSelected => ActiveSection == EditorWorkspaceSection.AssetDocument;
     public bool IsDataSqliteSelected => ActiveSection == EditorWorkspaceSection.DataSqlite;
     public bool IsGraphsLayoutsSelected => ActiveSection == EditorWorkspaceSection.GraphsLayouts;
     public bool IsPassiveTreesNavSelected => IsGraphsLayoutsSelected && GraphEditor.IsFilterPsg;
@@ -447,6 +492,117 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
         get => _validationSummary;
         private set => SetField(ref _validationSummary, value);
     }
+
+    public string DocumentVirtualPath
+    {
+        get => _documentVirtualPath;
+        private set
+        {
+            if (SetField(ref _documentVirtualPath, value))
+            {
+                OnPropertyChanged(nameof(ActiveSectionTitle));
+            }
+        }
+    }
+
+    public string DocumentMetadataText
+    {
+        get => _documentMetadataText;
+        private set => SetField(ref _documentMetadataText, value);
+    }
+
+    public string DocumentValidationSummary
+    {
+        get => _documentValidationSummary;
+        private set => SetField(ref _documentValidationSummary, value);
+    }
+
+    public string DocumentText
+    {
+        get => _documentText;
+        set => SetField(ref _documentText, value);
+    }
+
+    public Bitmap? DocumentBitmap
+    {
+        get => _documentBitmap;
+        private set
+        {
+            if (!ReferenceEquals(_documentBitmap, value))
+            {
+                Bitmap? old = _documentBitmap;
+                _documentBitmap = value;
+                OnPropertyChanged();
+                old?.Dispose();
+            }
+        }
+    }
+
+    public bool IsDocumentImageVisible
+    {
+        get => _isDocumentImageVisible;
+        private set => SetField(ref _isDocumentImageVisible, value);
+    }
+
+    public bool IsDocumentTextVisible
+    {
+        get => _isDocumentTextVisible;
+        private set => SetField(ref _isDocumentTextVisible, value);
+    }
+
+    public bool IsDocumentTextReadOnly
+    {
+        get => _isDocumentTextReadOnly;
+        private set => SetField(ref _isDocumentTextReadOnly, value);
+    }
+
+    public bool CanStageDocumentTextEdit
+    {
+        get => _canStageDocumentTextEdit;
+        private set => SetField(ref _canStageDocumentTextEdit, value);
+    }
+
+    public double DocumentImageZoom
+    {
+        get => _documentImageZoom;
+        private set
+        {
+            double clamped = Math.Clamp(value, 0.1, 8.0);
+            if (SetField(ref _documentImageZoom, clamped))
+            {
+                OnPropertyChanged(nameof(DocumentImageZoomLabel));
+                OnPropertyChanged(nameof(DocumentImageDisplayWidth));
+                OnPropertyChanged(nameof(DocumentImageDisplayHeight));
+            }
+        }
+    }
+
+    public bool IsDocumentImageFit
+    {
+        get => _isDocumentImageFit;
+        private set
+        {
+            if (SetField(ref _isDocumentImageFit, value))
+            {
+                OnPropertyChanged(nameof(IsDocumentImageZoomed));
+                OnPropertyChanged(nameof(DocumentImageZoomLabel));
+            }
+        }
+    }
+
+    public bool IsDocumentImageZoomed => !IsDocumentImageFit;
+
+    public string DocumentImageZoomLabel => IsDocumentImageFit
+        ? "Fit"
+        : $"{Math.Round(DocumentImageZoom * 100)}%";
+
+    public double DocumentImageDisplayWidth => _documentImagePixelWidth > 0
+        ? Math.Max(1.0, _documentImagePixelWidth * DocumentImageZoom)
+        : double.NaN;
+
+    public double DocumentImageDisplayHeight => _documentImagePixelHeight > 0
+        ? Math.Max(1.0, _documentImagePixelHeight * DocumentImageZoom)
+        : double.NaN;
 
     public string? SelectedSqliteDatabase
     {
@@ -647,6 +803,13 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
     public ICommand OpenAssetTabCommand { get; }
     public ICommand CloseTabCommand { get; }
     public ICommand SelectTabCommand { get; }
+    public ICommand ValidateDocumentCommand { get; }
+    public ICommand RevealDocumentInVfsCommand { get; }
+    public ICommand StageDocumentEditCommand { get; }
+    public ICommand DocumentZoomFitCommand { get; }
+    public ICommand DocumentZoomActualCommand { get; }
+    public ICommand DocumentZoomInCommand { get; }
+    public ICommand DocumentZoomOutCommand { get; }
     public ICommand RefreshAssetsCommand { get; }
     public ICommand ValidateSelectedAssetCommand { get; }
     public ICommand StageAssetEditCommand { get; }
@@ -674,17 +837,17 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
             t => string.Equals(t.VirtualPath, canonical, StringComparison.OrdinalIgnoreCase));
         if (existing is not null)
         {
-            ActiveTab = existing;
+            SelectTab(existing);
             return existing;
         }
 
         string ext = Path.GetExtension(canonical).ToLowerInvariant();
         WorkspaceTabKind kind = ext switch
         {
-            ".db" or ".sqlite" or ".sqlite3" => WorkspaceTabKind.DataTable,
+            ".db" or ".sqlite" or ".sqlite3" or ".datc64" or ".datcl64" or ".dat64" or ".dat" => WorkspaceTabKind.DataTable,
             ".psg" or ".dgr" or ".tgr" or ".fxgraph" or ".mat" => WorkspaceTabKind.Graph,
             ".ui" or ".env" or ".ot" or ".otc" or ".ao" or ".aoc" or ".it" or ".itc" or ".geal" or ".ffx" => WorkspaceTabKind.StructuredInspector,
-            _ => WorkspaceTabKind.AssetsVfs,
+            _ => WorkspaceTabKind.AssetDocument,
         };
 
         WorkspaceTabItem tab = null!;
@@ -697,7 +860,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
             closeCommand: new RelayCommand(() => CloseTab(tab)));
 
         OpenTabs.Add(tab);
-        ActiveTab = tab;
+        SelectTab(tab);
         StatusMessage = $"Opened tab '{tab.Title}' ({kind}).";
         return tab;
     }
@@ -718,7 +881,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
         OpenTabs.RemoveAt(idx);
         if (ReferenceEquals(ActiveTab, tab))
         {
-            ActiveTab = OpenTabs.Count > 0 ? OpenTabs[Math.Max(0, idx - 1)] : null;
+            SelectTab(OpenTabs.Count > 0 ? OpenTabs[Math.Max(0, idx - 1)] : null);
         }
     }
 
@@ -730,7 +893,15 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
                 ActiveSection = EditorWorkspaceSection.DataSqlite;
                 if (!string.IsNullOrEmpty(tab.VirtualPath))
                 {
-                    DataTableEditor.SelectedDatabase = tab.VirtualPath;
+                    string ext = Path.GetExtension(tab.VirtualPath).ToLowerInvariant();
+                    if (ext is ".db" or ".sqlite" or ".sqlite3")
+                    {
+                        DataTableEditor.SelectedDatabase = tab.VirtualPath;
+                    }
+                    else
+                    {
+                        DataTableEditor.LoadDatTable(tab.VirtualPath);
+                    }
                 }
                 break;
 
@@ -747,6 +918,14 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
                 if (!string.IsNullOrEmpty(tab.VirtualPath))
                 {
                     StructuredInspector.LoadAssetByPath(tab.VirtualPath);
+                }
+                break;
+
+            case WorkspaceTabKind.AssetDocument:
+                ActiveSection = EditorWorkspaceSection.AssetDocument;
+                if (!string.IsNullOrEmpty(tab.VirtualPath))
+                {
+                    LoadAssetDocument(tab.VirtualPath);
                 }
                 break;
 
@@ -1282,6 +1461,13 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
                 LoadSelectedAssetPreview();
                 break;
 
+            case EditorWorkspaceSection.AssetDocument:
+                if (!string.IsNullOrWhiteSpace(DocumentVirtualPath))
+                {
+                    LoadAssetDocument(DocumentVirtualPath);
+                }
+                break;
+
             case EditorWorkspaceSection.ObjectsGeal:
                 StructuredInspector.InspectSelected();
                 break;
@@ -1313,6 +1499,21 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
                 else
                 {
                     StatusMessage = "Nothing to save in Workspace Explorer.";
+                }
+                break;
+
+            case EditorWorkspaceSection.AssetDocument:
+                if (CanStageDocumentTextEdit)
+                {
+                    StageDocumentEdit();
+                }
+                else if (StagedCount > 0)
+                {
+                    ExecuteCommitStaged();
+                }
+                else
+                {
+                    StatusMessage = "Nothing to save in Asset Document.";
                 }
                 break;
 
@@ -1600,6 +1801,255 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
         StatusMessage = $"Jumped to PassiveSkills.datc64 for node #{node.Id} ({node.Label}).";
     }
 
+    private static readonly HashSet<string> ImageDocumentExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".dds", ".png", ".jpg", ".jpeg", ".bmp", ".webp",
+    };
+
+    public void LoadAssetDocument(string virtualPath)
+    {
+        string canonical = _assets.Workspace.NormalizeVirtualPath(virtualPath);
+        DocumentVirtualPath = canonical;
+        DocumentValidationSummary = string.Empty;
+        DocumentBitmap = null;
+        _documentImagePixelWidth = 0;
+        _documentImagePixelHeight = 0;
+        IsDocumentImageFit = true;
+        DocumentImageZoom = 1.0;
+        IsDocumentImageVisible = false;
+        IsDocumentTextVisible = true;
+        IsDocumentTextReadOnly = true;
+        CanStageDocumentTextEdit = false;
+        DocumentMetadataText = string.Empty;
+
+        try
+        {
+            AssetReadResult read = _assets.ReadAsset(canonical);
+            string ext = Path.GetExtension(read.VirtualPath).ToLowerInvariant();
+
+            if (ImageDocumentExtensions.Contains(ext) && !string.IsNullOrEmpty(read.Base64))
+            {
+                byte[] imgBytes = Convert.FromBase64String(read.Base64);
+                string meta = ext == ".dds"
+                    ? FormatDdsMetadata(read.VirtualPath, imgBytes, read.Source)
+                    : $"{ext.TrimStart('.').ToUpperInvariant()} Image  •  {imgBytes.Length:N0} bytes  •  source={read.Source}";
+                DocumentMetadataText = meta;
+
+                try
+                {
+                    if (PureImageCodec.TryDecode(imgBytes, ext, out RgbaImage? decoded) && decoded is not null)
+                    {
+                        _documentImagePixelWidth = decoded.Width;
+                        _documentImagePixelHeight = decoded.Height;
+                        if (ext != ".dds")
+                        {
+                            meta = $"{ext.TrimStart('.').ToUpperInvariant()} Image  •  {decoded.Width}×{decoded.Height}  •  {imgBytes.Length:N0} bytes  •  source={read.Source}";
+                            DocumentMetadataText = meta;
+                        }
+
+                        DocumentBitmap = CreateAvaloniaBitmap(decoded);
+                        OnPropertyChanged(nameof(DocumentImageDisplayWidth));
+                        OnPropertyChanged(nameof(DocumentImageDisplayHeight));
+                        IsDocumentImageVisible = true;
+                        IsDocumentTextVisible = false;
+                        StatusMessage = $"Opened image tab '{read.VirtualPath}' ({decoded.Width}x{decoded.Height}, {imgBytes.Length:N0} bytes).";
+                        return;
+                    }
+
+                    if (ext != ".dds")
+                    {
+                        using var ms = new MemoryStream(imgBytes, writable: false);
+                        var bmp = new Bitmap(ms);
+                        _documentImagePixelWidth = bmp.PixelSize.Width;
+                        _documentImagePixelHeight = bmp.PixelSize.Height;
+                        meta = $"{ext.TrimStart('.').ToUpperInvariant()} Image  •  {_documentImagePixelWidth}×{_documentImagePixelHeight}  •  {imgBytes.Length:N0} bytes  •  source={read.Source}";
+                        DocumentMetadataText = meta;
+                        DocumentBitmap = bmp;
+                        OnPropertyChanged(nameof(DocumentImageDisplayWidth));
+                        OnPropertyChanged(nameof(DocumentImageDisplayHeight));
+                        IsDocumentImageVisible = true;
+                        IsDocumentTextVisible = false;
+                        StatusMessage = $"Opened image tab '{read.VirtualPath}' ({_documentImagePixelWidth}x{_documentImagePixelHeight}, {imgBytes.Length:N0} bytes).";
+                        return;
+                    }
+                }
+                catch (Exception decodeEx)
+                {
+                    meta += $"\nDecode warning: {decodeEx.Message}";
+                    DocumentMetadataText = meta;
+                }
+
+                DocumentText = $"{meta}\n\n{FormatHexDump(imgBytes, 1024)}";
+                StatusMessage = $"Opened image metadata/hex for '{read.VirtualPath}' ({imgBytes.Length:N0} bytes).";
+                return;
+            }
+
+            if (!read.IsBinary && read.Text is not null)
+            {
+                DocumentMetadataText = $"{read.VirtualPath}  •  {read.Format.ToUpperInvariant()}  •  {read.SizeBytes:N0} bytes  •  source={read.Source}" +
+                                       (AllowWrites ? "  •  editable" : "  •  read-only");
+                IsDocumentTextReadOnly = !AllowWrites;
+                CanStageDocumentTextEdit = AllowWrites;
+                DocumentText = read.Text;
+            }
+            else if (read.Parsed is not null)
+            {
+                DocumentMetadataText = $"Binary structured asset '{read.VirtualPath}' ({read.Format.ToUpperInvariant()}, {read.SizeBytes:N0} bytes, source={read.Source})";
+                DocumentText = JsonSerializer.Serialize(read.Parsed, PrettyJson);
+            }
+            else if (!string.IsNullOrEmpty(read.Base64))
+            {
+                byte[] rawBytes = Convert.FromBase64String(read.Base64);
+                string headerSummary = read.VirtualPath.EndsWith(".dds.header", StringComparison.OrdinalIgnoreCase)
+                    ? FormatDdsHeaderFileSummary(rawBytes)
+                    : string.Empty;
+                DocumentMetadataText = $"Binary asset '{read.VirtualPath}' ({read.Format.ToUpperInvariant()}, {read.SizeBytes:N0} bytes, source={read.Source})";
+                var sb = new StringBuilder();
+                sb.AppendLine(DocumentMetadataText);
+                if (!string.IsNullOrEmpty(headerSummary))
+                {
+                    sb.AppendLine();
+                    sb.AppendLine(headerSummary);
+                }
+
+                sb.AppendLine();
+                sb.AppendLine("Hex / ASCII Dump (first 1024 bytes):");
+                sb.Append(FormatHexDump(rawBytes, 1024));
+                DocumentText = sb.ToString();
+            }
+            else
+            {
+                DocumentMetadataText = $"Binary asset '{read.VirtualPath}' ({read.Format.ToUpperInvariant()}, {read.SizeBytes:N0} bytes, source={read.Source})";
+                DocumentText = DocumentMetadataText;
+            }
+
+            StatusMessage = $"Opened asset tab '{read.VirtualPath}' ({read.SizeBytes:N0} bytes).";
+        }
+        catch (Exception ex)
+        {
+            DocumentMetadataText = string.Empty;
+            DocumentText = $"Failed to read '{canonical}': {ex.Message}";
+            StatusMessage = DocumentText;
+        }
+    }
+
+    public void ValidateDocumentAsset()
+    {
+        if (string.IsNullOrWhiteSpace(DocumentVirtualPath))
+        {
+            DocumentValidationSummary = "No asset document open.";
+            return;
+        }
+
+        try
+        {
+            AssetValidateResult res = _assets.ValidateAsset(DocumentVirtualPath);
+            DocumentValidationSummary = res.Valid
+                ? $"VALID ({res.Format}) — 0 error(s), {res.Diagnostics.Count} diagnostic(s)."
+                : $"INVALID ({res.Format}) — {res.Diagnostics.Count} diagnostic(s): {string.Join("; ", res.Diagnostics.Select(d => $"{d.Code}@{d.Location}: {d.Message}"))}";
+            StatusMessage = DocumentValidationSummary;
+        }
+        catch (Exception ex)
+        {
+            DocumentValidationSummary = $"Validation error: {ex.Message}";
+            StatusMessage = DocumentValidationSummary;
+        }
+    }
+
+    public void StageDocumentEdit()
+    {
+        if (string.IsNullOrWhiteSpace(DocumentVirtualPath))
+        {
+            StatusMessage = "No asset document open to stage.";
+            return;
+        }
+
+        if (!AllowWrites)
+        {
+            StatusMessage = $"Write blocked ({EditorErrorCodes.ReadOnlyMode}): launch with --allow-writes to stage edits.";
+            return;
+        }
+
+        if (!CanStageDocumentTextEdit)
+        {
+            StatusMessage = "Only text/structured files can be edited directly here.";
+            return;
+        }
+
+        try
+        {
+            AssetOperationResult<AssetReadResult> res = _assets.PatchAsset(
+                DocumentVirtualPath,
+                new AssetPatchRequest(Text: DocumentText));
+            RefreshTransactionState();
+            StatusMessage = res.Ok
+                ? $"Saved/staged edit to '{DocumentVirtualPath}' ({res.TransactionId})."
+                : $"Stage edit failed ({res.ErrorCode}): {res.ErrorMessage}";
+        }
+        catch (Exception ex)
+        {
+            StatusMessage = $"Stage edit error: {ex.Message}";
+        }
+    }
+
+    public void RevealDocumentInVfs()
+    {
+        if (string.IsNullOrWhiteSpace(DocumentVirtualPath))
+        {
+            return;
+        }
+
+        string targetPath = DocumentVirtualPath;
+        WorkspaceTabItem? explorerTab = OpenTabs.FirstOrDefault(
+            t => string.Equals(t.Id, "section:AssetsVfs", StringComparison.Ordinal));
+        if (explorerTab is not null)
+        {
+            SelectTab(explorerTab);
+        }
+        else
+        {
+            ActiveSection = EditorWorkspaceSection.AssetsVfs;
+        }
+
+        WorkspaceFileEntry? match = AssetEntries.FirstOrDefault(
+            a => string.Equals(a.VirtualPath, targetPath, StringComparison.OrdinalIgnoreCase));
+        if (match is null)
+        {
+            _extensionFilter = string.Empty;
+            OnPropertyChanged(nameof(ExtensionFilter));
+            _searchQuery = targetPath;
+            OnPropertyChanged(nameof(SearchQuery));
+            RefreshAssets();
+            match = AssetEntries.FirstOrDefault(
+                a => string.Equals(a.VirtualPath, targetPath, StringComparison.OrdinalIgnoreCase));
+        }
+
+        if (match is not null)
+        {
+            SelectedAsset = match;
+            StatusMessage = $"Revealed '{targetPath}' in Workspace Explorer.";
+        }
+    }
+
+    private void SetDocumentImageFit()
+    {
+        IsDocumentImageFit = true;
+        DocumentImageZoom = 1.0;
+    }
+
+    private void SetDocumentImageZoom(double zoom)
+    {
+        IsDocumentImageFit = false;
+        DocumentImageZoom = zoom;
+    }
+
+    private void StepDocumentImageZoom(double factor)
+    {
+        double baseZoom = IsDocumentImageFit ? 1.0 : DocumentImageZoom;
+        IsDocumentImageFit = false;
+        DocumentImageZoom = baseZoom * factor;
+    }
+
     private void LoadSelectedAssetPreview()
     {
         ValidationSummary = string.Empty;
@@ -1862,6 +2312,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
     public void Dispose()
     {
         PreviewBitmap = null;
+        DocumentBitmap = null;
         LiveBridge.Dispose();
         if (_ownsAssetService)
         {
