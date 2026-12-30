@@ -2,6 +2,8 @@ using System.Collections.ObjectModel;
 using System.Globalization;
 using System.Windows.Input;
 using Avalonia;
+using LocalExile.Client.AssetPipeline.Codecs;
+using LocalExile.Client.AssetPipeline.Graphs;
 using LocalExile.Editor.Core.Diagnostics;
 using LocalExile.Editor.Core.Services;
 using LocalExile.Editor.Core.Workspace;
@@ -15,6 +17,7 @@ public sealed class GraphNodeViewModel : ViewModelBase
     private double _x;
     private double _y;
     private bool _isSelected;
+    private bool _isSearchMatch;
     private string _label;
 
     public string Id { get; }
@@ -56,6 +59,12 @@ public sealed class GraphNodeViewModel : ViewModelBase
     {
         get => _isSelected;
         set => SetField(ref _isSelected, value);
+    }
+
+    public bool IsSearchMatch
+    {
+        get => _isSearchMatch;
+        set => SetField(ref _isSearchMatch, value);
     }
 }
 
@@ -113,20 +122,31 @@ public sealed class GraphEdgeViewModel : ViewModelBase
 
 /// <summary>
 /// Zero-dependency, headless-testable MVVM ViewModel for the interactive Canvas Graph Editor
-/// supporting <c>.mat</c>, <c>.fxgraph</c>, <c>.psg</c>, <c>.dgr</c>, and <c>.tgr</c>.
+/// supporting <c>.psg</c>, <c>.mat</c>, <c>.fxgraph</c>, <c>.dgr</c>, and <c>.tgr</c>.
 /// All mutations go through <see cref="GraphService"/> (100% MCP parity).
 /// </summary>
 public sealed class GraphViewModel : ViewModelBase
 {
+    public const double MinZoom = 0.02;
+    public const double MaxZoom = 8.0;
+
     private const double NodeWidth = 168.0;
     private const double NodeHeight = 56.0;
     private const double NodeCenterOffsetX = NodeWidth / 2.0;
     private const double NodeCenterOffsetY = NodeHeight / 2.0;
 
+    private static readonly IReadOnlySet<string> PsgOnlyExtensions =
+        new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ".psg" };
+
+    private static readonly IReadOnlySet<string> NonPsgGraphExtensions =
+        new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ".mat", ".fxgraph", ".dgr", ".tgr" };
+
     public event EventHandler? GraphLoaded;
+    public event EventHandler? VisualChanged;
 
     private readonly IAssetService _assets;
     private readonly Action _onTransactionChanged;
+    private readonly Action<GraphNodeViewModel>? _onJumpToPassiveSkills;
 
     private WorkspaceFileEntry? _selectedGraphAsset;
     private string _loadedFormat = string.Empty;
@@ -134,23 +154,48 @@ public sealed class GraphViewModel : ViewModelBase
     private double _panX;
     private double _panY;
     private double _zoom = 1.0;
+    private double _viewportWidth = 800.0;
+    private double _viewportHeight = 640.0;
+
+    private string _assetSearchQuery = string.Empty;
+    private string _activeExtensionFilter = "All";
+    private string _nodeSearchQuery = string.Empty;
+    private string _lastNodeSearchQuery = string.Empty;
+    private readonly List<GraphNodeViewModel> _searchMatches = [];
+    private int _searchMatchIndex = -1;
+    private string _searchStatusText = string.Empty;
 
     private string _newNodeIdInput = string.Empty;
     private string _newNodeTypeInput = "ConstantFloat";
     private string _connectTargetNodeIdInput = string.Empty;
     private string _editPropertyKey = string.Empty;
     private string _editPropertyValue = string.Empty;
-    private string _statusMessage = "Select a .mat, .fxgraph, .psg, .dgr, or .tgr asset.";
+    private string _statusMessage = "Select a .psg, .mat, .fxgraph, .dgr, or .tgr asset.";
 
-    public GraphViewModel(IAssetService assets, Action onTransactionChanged)
+    public GraphViewModel(
+        IAssetService assets,
+        Action onTransactionChanged,
+        Action<GraphNodeViewModel>? onJumpToPassiveSkills = null)
     {
         _assets = assets ?? throw new ArgumentNullException(nameof(assets));
         _onTransactionChanged = onTransactionChanged ?? throw new ArgumentNullException(nameof(onTransactionChanged));
+        _onJumpToPassiveSkills = onJumpToPassiveSkills;
 
         RefreshAssetsCommand = new RelayCommand(RefreshGraphAssets);
-        ZoomInCommand = new RelayCommand(() => Zoom = Math.Clamp(Zoom * 1.2, 0.25, 4.0));
-        ZoomOutCommand = new RelayCommand(() => Zoom = Math.Clamp(Zoom / 1.2, 0.25, 4.0));
+        SelectExtensionFilterCommand = new RelayCommand(p =>
+        {
+            if (p is string ext && !string.IsNullOrWhiteSpace(ext))
+            {
+                ActiveExtensionFilter = ext;
+            }
+        });
+        ZoomInCommand = new RelayCommand(() => ZoomAt(_viewportWidth / 2.0, _viewportHeight / 2.0, 1.25));
+        ZoomOutCommand = new RelayCommand(() => ZoomAt(_viewportWidth / 2.0, _viewportHeight / 2.0, 1.0 / 1.25));
         ResetViewCommand = new RelayCommand(ResetView);
+        SearchNodesCommand = new RelayCommand(() => SearchNodes());
+        ValidateGraphCommand = new RelayCommand(ValidateCurrentGraph);
+        SaveToWorkspaceCommand = new RelayCommand(SaveToWorkspace);
+        JumpToPassiveSkillsCommand = new RelayCommand(JumpToPassiveSkills);
         AddNodeCommand = new RelayCommand(AddNode);
         RemoveSelectedNodeCommand = new RelayCommand(RemoveSelectedNode);
         ConnectSelectedNodeCommand = new RelayCommand(ConnectSelectedNode);
@@ -166,9 +211,62 @@ public sealed class GraphViewModel : ViewModelBase
     public ObservableCollection<EditorDiagnostic> Diagnostics { get; } = [];
 
     public bool HasNoNodes => Nodes.Count == 0;
+    public bool IsPsgLoaded => string.Equals(LoadedFormat, "psg", StringComparison.OrdinalIgnoreCase);
+    public bool CanJumpToPassiveSkills => IsPsgLoaded && SelectedNode is not null;
+
     public string GraphStatsText => string.IsNullOrEmpty(LoadedFormat)
         ? "No graph loaded"
-        : $"{LoadedFormat.ToUpperInvariant()}  •  {Nodes.Count} node(s), {Edges.Count} edge(s)";
+        : $"{LoadedFormat.ToUpperInvariant()}  •  {Nodes.Count:N0} node(s), {Edges.Count:N0} edge(s)";
+
+    public string AssetSearchQuery
+    {
+        get => _assetSearchQuery;
+        set
+        {
+            if (SetField(ref _assetSearchQuery, value))
+            {
+                RefreshGraphAssets();
+            }
+        }
+    }
+
+    public string ActiveExtensionFilter
+    {
+        get => _activeExtensionFilter;
+        set
+        {
+            string norm = string.IsNullOrWhiteSpace(value) ? "All" : value.Trim();
+            if (SetField(ref _activeExtensionFilter, norm))
+            {
+                OnPropertyChanged(nameof(IsFilterAll));
+                OnPropertyChanged(nameof(IsFilterPsg));
+                OnPropertyChanged(nameof(IsFilterMat));
+                OnPropertyChanged(nameof(IsFilterFxgraph));
+                OnPropertyChanged(nameof(IsFilterDgr));
+                OnPropertyChanged(nameof(IsFilterTgr));
+                RefreshGraphAssets();
+            }
+        }
+    }
+
+    public bool IsFilterAll => string.Equals(ActiveExtensionFilter, "All", StringComparison.OrdinalIgnoreCase);
+    public bool IsFilterPsg => string.Equals(ActiveExtensionFilter, ".psg", StringComparison.OrdinalIgnoreCase);
+    public bool IsFilterMat => string.Equals(ActiveExtensionFilter, ".mat", StringComparison.OrdinalIgnoreCase);
+    public bool IsFilterFxgraph => string.Equals(ActiveExtensionFilter, ".fxgraph", StringComparison.OrdinalIgnoreCase);
+    public bool IsFilterDgr => string.Equals(ActiveExtensionFilter, ".dgr", StringComparison.OrdinalIgnoreCase);
+    public bool IsFilterTgr => string.Equals(ActiveExtensionFilter, ".tgr", StringComparison.OrdinalIgnoreCase);
+
+    public string NodeSearchQuery
+    {
+        get => _nodeSearchQuery;
+        set => SetField(ref _nodeSearchQuery, value);
+    }
+
+    public string SearchStatusText
+    {
+        get => _searchStatusText;
+        private set => SetField(ref _searchStatusText, value);
+    }
 
     public WorkspaceFileEntry? SelectedGraphAsset
     {
@@ -185,7 +283,14 @@ public sealed class GraphViewModel : ViewModelBase
     public string LoadedFormat
     {
         get => _loadedFormat;
-        private set => SetField(ref _loadedFormat, value);
+        private set
+        {
+            if (SetField(ref _loadedFormat, value))
+            {
+                OnPropertyChanged(nameof(IsPsgLoaded));
+                OnPropertyChanged(nameof(CanJumpToPassiveSkills));
+            }
+        }
     }
 
     public GraphNodeViewModel? SelectedNode
@@ -213,13 +318,15 @@ public sealed class GraphViewModel : ViewModelBase
                 }
 
                 OnPropertyChanged(nameof(SelectedNodeSummary));
+                OnPropertyChanged(nameof(CanJumpToPassiveSkills));
+                VisualChanged?.Invoke(this, EventArgs.Empty);
             }
         }
     }
 
     public string SelectedNodeSummary => SelectedNode is null
         ? "No node selected"
-        : $"{SelectedNode.Id} ({SelectedNode.Kind}) @ ({SelectedNode.X.ToString("0.#", CultureInfo.InvariantCulture)}, {SelectedNode.Y.ToString("0.#", CultureInfo.InvariantCulture)})";
+        : $"{SelectedNode.Label} (#{SelectedNode.Id}, {SelectedNode.Kind}) @ ({SelectedNode.X.ToString("0.#", CultureInfo.InvariantCulture)}, {SelectedNode.Y.ToString("0.#", CultureInfo.InvariantCulture)})";
 
     public double PanX { get => _panX; set => SetField(ref _panX, value); }
     public double PanY { get => _panY; set => SetField(ref _panY, value); }
@@ -229,7 +336,7 @@ public sealed class GraphViewModel : ViewModelBase
         get => _zoom;
         set
         {
-            double clamped = Math.Clamp(value, 0.25, 4.0);
+            double clamped = Math.Clamp(value, MinZoom, MaxZoom);
             if (SetField(ref _zoom, clamped))
             {
                 OnPropertyChanged(nameof(ZoomPercentText));
@@ -237,7 +344,9 @@ public sealed class GraphViewModel : ViewModelBase
         }
     }
 
-    public string ZoomPercentText => $"{Math.Round(Zoom * 100)}%";
+    public string ZoomPercentText => Zoom < 0.1
+        ? $"{(Zoom * 100.0).ToString("0.#", CultureInfo.InvariantCulture)}%"
+        : $"{Math.Round(Zoom * 100.0)}%";
 
     public string NewNodeIdInput { get => _newNodeIdInput; set => SetField(ref _newNodeIdInput, value); }
     public string NewNodeTypeInput { get => _newNodeTypeInput; set => SetField(ref _newNodeTypeInput, value); }
@@ -247,45 +356,129 @@ public sealed class GraphViewModel : ViewModelBase
     public string StatusMessage { get => _statusMessage; private set => SetField(ref _statusMessage, value); }
 
     public ICommand RefreshAssetsCommand { get; }
+    public ICommand SelectExtensionFilterCommand { get; }
     public ICommand ZoomInCommand { get; }
     public ICommand ZoomOutCommand { get; }
     public ICommand ResetViewCommand { get; }
+    public ICommand SearchNodesCommand { get; }
+    public ICommand ValidateGraphCommand { get; }
+    public ICommand SaveToWorkspaceCommand { get; }
+    public ICommand JumpToPassiveSkillsCommand { get; }
     public ICommand AddNodeCommand { get; }
     public ICommand RemoveSelectedNodeCommand { get; }
     public ICommand ConnectSelectedNodeCommand { get; }
     public ICommand DisconnectSelectedNodeCommand { get; }
     public ICommand ApplyNodePropertyCommand { get; }
 
+    public void UpdateViewportSize(double width, double height)
+    {
+        if (width > 32 && height > 32)
+        {
+            _viewportWidth = width;
+            _viewportHeight = height;
+        }
+    }
+
     public void RefreshGraphAssets()
     {
+        string? search = string.IsNullOrWhiteSpace(AssetSearchQuery) ? null : AssetSearchQuery.Trim();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var entries = new List<WorkspaceFileEntry>();
+
+        if (IsFilterAll || IsFilterPsg)
+        {
+            // Always include ALL .psg files first so large art/**/*.mat / .fxgraph sets never truncate trees.
+            foreach (WorkspaceFileEntry entry in _assets.Workspace.ListFilesByExtensions(PsgOnlyExtensions, limit: 5000, pathContains: search))
+            {
+                if (seen.Add(entry.VirtualPath))
+                {
+                    entries.Add(entry);
+                }
+            }
+        }
+
+        if (IsFilterAll)
+        {
+            foreach (WorkspaceFileEntry entry in _assets.Workspace.ListFilesByExtensions(NonPsgGraphExtensions, limit: 200, pathContains: search))
+            {
+                if (seen.Add(entry.VirtualPath))
+                {
+                    entries.Add(entry);
+                }
+            }
+        }
+        else if (!IsFilterPsg)
+        {
+            var singleExt = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ActiveExtensionFilter };
+            foreach (WorkspaceFileEntry entry in _assets.Workspace.ListFilesByExtensions(singleExt, limit: 500, pathContains: search))
+            {
+                if (seen.Add(entry.VirtualPath))
+                {
+                    entries.Add(entry);
+                }
+            }
+        }
+
         GraphAssets.Clear();
-        foreach (WorkspaceFileEntry entry in _assets.Workspace.ListFilesByExtensions(GraphService.SupportedExtensions, limit: 200))
+        foreach (WorkspaceFileEntry entry in entries)
         {
             GraphAssets.Add(entry);
         }
 
-        if (GraphAssets.Count > 0 && (SelectedGraphAsset is null || !GraphAssets.Any(a => string.Equals(a.VirtualPath, SelectedGraphAsset.VirtualPath, StringComparison.OrdinalIgnoreCase))))
+        if (GraphAssets.Count > 0)
         {
-            SelectedGraphAsset = GraphAssets[0];
+            WorkspaceFileEntry? keep = SelectedGraphAsset is null
+                ? null
+                : GraphAssets.FirstOrDefault(a => string.Equals(a.VirtualPath, SelectedGraphAsset.VirtualPath, StringComparison.OrdinalIgnoreCase));
+            if (keep is null)
+            {
+                SelectedGraphAsset = GraphAssets[0];
+            }
         }
-        else if (GraphAssets.Count == 0)
+        else
         {
             SelectedGraphAsset = null;
-            StatusMessage = "No graph assets (.psg, .mat, .fxgraph, .dgr, .tgr) found in workspace or bundles.";
+            StatusMessage = string.IsNullOrWhiteSpace(search)
+                ? $"No graph assets matching '{ActiveExtensionFilter}' found in workspace or bundles."
+                : $"No graph assets matching '{search}' ({ActiveExtensionFilter}).";
+        }
+    }
+
+    public void OpenPassiveTreesDefault()
+    {
+        bool alreadyPsg = SelectedGraphAsset is not null
+            && string.Equals(Path.GetExtension(SelectedGraphAsset.VirtualPath), ".psg", StringComparison.OrdinalIgnoreCase);
+
+        ActiveExtensionFilter = ".psg";
+
+        if (!alreadyPsg)
+        {
+            WorkspaceFileEntry? passiveTree = GraphAssets.FirstOrDefault(
+                a => string.Equals(a.VirtualPath, "metadata/passiveskillgraph.psg", StringComparison.OrdinalIgnoreCase));
+            if (passiveTree is not null)
+            {
+                SelectedGraphAsset = passiveTree;
+            }
+            else if (GraphAssets.Count > 0)
+            {
+                SelectedGraphAsset = GraphAssets[0];
+            }
         }
     }
 
     public void LoadGraphByPath(string virtualPath)
     {
+        string canonical = _assets.Workspace.NormalizeVirtualPath(virtualPath);
         WorkspaceFileEntry? match = GraphAssets.FirstOrDefault(
-            e => string.Equals(e.VirtualPath, virtualPath, StringComparison.OrdinalIgnoreCase));
+            e => string.Equals(e.VirtualPath, canonical, StringComparison.OrdinalIgnoreCase));
         if (match is not null)
         {
             SelectedGraphAsset = match;
         }
         else
         {
-            SelectedGraphAsset = new WorkspaceFileEntry(virtualPath, "workspace", -1, Path.GetExtension(virtualPath));
+            string source = _assets.Workspace.WorkspaceFileExists(canonical) ? "workspace" : "stock";
+            SelectedGraphAsset = new WorkspaceFileEntry(canonical, source, -1, Path.GetExtension(canonical));
         }
     }
 
@@ -294,12 +487,17 @@ public sealed class GraphViewModel : ViewModelBase
         Nodes.Clear();
         Edges.Clear();
         Diagnostics.Clear();
+        _searchMatches.Clear();
+        _searchMatchIndex = -1;
+        _lastNodeSearchQuery = string.Empty;
+        SearchStatusText = string.Empty;
         SelectedNode = null;
         LoadedFormat = string.Empty;
 
         if (SelectedGraphAsset is null)
         {
-            StatusMessage = "Select a graph asset (.mat, .fxgraph, .psg, .dgr, .tgr).";
+            VisualChanged?.Invoke(this, EventArgs.Empty);
+            StatusMessage = "Select a graph asset (.psg, .mat, .fxgraph, .dgr, .tgr).";
             return;
         }
 
@@ -308,12 +506,13 @@ public sealed class GraphViewModel : ViewModelBase
             GraphDocumentResult doc = _assets.Graph.Inspect(SelectedGraphAsset.VirtualPath);
             ApplyDocument(doc);
             GraphLoaded?.Invoke(this, EventArgs.Empty);
-            StatusMessage = $"Loaded '{doc.VirtualPath}' ({doc.Format}): {doc.Nodes.Count} node(s), {doc.Edges.Count} edge(s).";
+            StatusMessage = $"Loaded '{doc.VirtualPath}' ({doc.Format}): {doc.Nodes.Count:N0} node(s), {doc.Edges.Count:N0} edge(s).";
         }
         catch (Exception ex)
         {
             OnPropertyChanged(nameof(HasNoNodes));
             OnPropertyChanged(nameof(GraphStatsText));
+            VisualChanged?.Invoke(this, EventArgs.Empty);
             StatusMessage = $"Failed to load graph: {ex.Message}";
         }
     }
@@ -324,6 +523,22 @@ public sealed class GraphViewModel : ViewModelBase
         PanY += dy;
     }
 
+    public void ZoomAt(double viewportX, double viewportY, double factor)
+    {
+        double oldZoom = Zoom;
+        double newZoom = Math.Clamp(oldZoom * factor, MinZoom, MaxZoom);
+        if (Math.Abs(newZoom - oldZoom) < 1e-9)
+        {
+            return;
+        }
+
+        double worldX = (viewportX - PanX) / oldZoom;
+        double worldY = (viewportY - PanY) / oldZoom;
+        Zoom = newZoom;
+        PanX = viewportX - (worldX * newZoom);
+        PanY = viewportY - (worldY * newZoom);
+    }
+
     public void ResetView()
     {
         PanX = 0;
@@ -331,31 +546,303 @@ public sealed class GraphViewModel : ViewModelBase
         Zoom = 1.0;
     }
 
+    public void FitToCurrentViewport(double padding = 48.0)
+        => FitToView(_viewportWidth, _viewportHeight, padding);
+
     public void FitToView(double viewportWidth, double viewportHeight, double padding = 48.0)
     {
+        UpdateViewportSize(viewportWidth, viewportHeight);
         if (Nodes.Count == 0 || viewportWidth <= 0 || viewportHeight <= 0)
         {
             ResetView();
             return;
         }
 
-        double minX = Nodes.Min(static n => n.X);
-        double minY = Nodes.Min(static n => n.Y);
-        double maxX = Nodes.Max(static n => n.X + NodeWidth);
-        double maxY = Nodes.Max(static n => n.Y + NodeHeight);
+        double minX;
+        double minY;
+        double maxX;
+        double maxY;
+        if (IsPsgLoaded)
+        {
+            const double nodePad = 64.0;
+            minX = Nodes.Min(static n => n.X) - nodePad;
+            minY = Nodes.Min(static n => n.Y) - nodePad;
+            maxX = Nodes.Max(static n => n.X) + nodePad;
+            maxY = Nodes.Max(static n => n.Y) + nodePad;
+        }
+        else
+        {
+            minX = Nodes.Min(static n => n.X);
+            minY = Nodes.Min(static n => n.Y);
+            maxX = Nodes.Max(static n => n.X + NodeWidth);
+            maxY = Nodes.Max(static n => n.Y + NodeHeight);
+        }
 
-        double contentW = Math.Max(NodeWidth, maxX - minX);
-        double contentH = Math.Max(NodeHeight, maxY - minY);
+        double contentW = Math.Max(120.0, maxX - minX);
+        double contentH = Math.Max(120.0, maxY - minY);
         double availW = Math.Max(100.0, viewportWidth - (padding * 2.0));
         double availH = Math.Max(100.0, viewportHeight - (padding * 2.0));
 
-        double fitZoom = Math.Clamp(Math.Min(availW / contentW, availH / contentH), 0.25, 1.5);
-        Zoom = Math.Round(fitZoom, 3);
+        double fitZoom = Math.Clamp(Math.Min(availW / contentW, availH / contentH), MinZoom, 1.5);
+        Zoom = Math.Round(fitZoom, 4);
 
         double scaledW = contentW * Zoom;
         double scaledH = contentH * Zoom;
         PanX = Math.Round(((viewportWidth - scaledW) / 2.0) - (minX * Zoom), 1);
         PanY = Math.Round(((viewportHeight - scaledH) / 2.0) - (minY * Zoom), 1);
+    }
+
+    public void CenterOnNode(GraphNodeViewModel node, double? targetZoom = null)
+    {
+        ArgumentNullException.ThrowIfNull(node);
+        if (targetZoom.HasValue)
+        {
+            Zoom = Math.Clamp(targetZoom.Value, MinZoom, MaxZoom);
+        }
+
+        double cx = IsPsgLoaded ? node.X : node.X + NodeCenterOffsetX;
+        double cy = IsPsgLoaded ? node.Y : node.Y + NodeCenterOffsetY;
+        PanX = Math.Round((_viewportWidth / 2.0) - (cx * Zoom), 1);
+        PanY = Math.Round((_viewportHeight / 2.0) - (cy * Zoom), 1);
+        VisualChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    public GraphNodeViewModel? SearchNodes(string? query = null)
+    {
+        string q = (query ?? NodeSearchQuery ?? string.Empty).Trim();
+        if (query is not null)
+        {
+            NodeSearchQuery = q;
+        }
+
+        if (string.IsNullOrEmpty(q))
+        {
+            ClearSearchHighlights();
+            SearchStatusText = string.Empty;
+            return null;
+        }
+
+        // If repeating the same query, cycle through existing matches.
+        if (string.Equals(q, _lastNodeSearchQuery, StringComparison.OrdinalIgnoreCase) && _searchMatches.Count > 0)
+        {
+            _searchMatchIndex = (_searchMatchIndex + 1) % _searchMatches.Count;
+            GraphNodeViewModel next = _searchMatches[_searchMatchIndex];
+            SelectAndFocusSearchMatch(next);
+            return next;
+        }
+
+        ClearSearchHighlights();
+        _lastNodeSearchQuery = q;
+
+        var scored = new List<(int Score, GraphNodeViewModel Node)>();
+        foreach (GraphNodeViewModel node in Nodes)
+        {
+            int score = ScoreNodeMatch(node, q);
+            if (score > 0)
+            {
+                node.IsSearchMatch = true;
+                scored.Add((score, node));
+            }
+        }
+
+        scored.Sort(static (a, b) =>
+        {
+            int cmp = b.Score.CompareTo(a.Score);
+            return cmp != 0 ? cmp : string.Compare(a.Node.Id, b.Node.Id, StringComparison.OrdinalIgnoreCase);
+        });
+
+        foreach ((_, GraphNodeViewModel n) in scored)
+        {
+            _searchMatches.Add(n);
+        }
+
+        if (_searchMatches.Count == 0)
+        {
+            SearchStatusText = $"No match for '{q}'";
+            StatusMessage = $"No node matched '{q}' in '{SelectedGraphAsset?.VirtualPath}'.";
+            VisualChanged?.Invoke(this, EventArgs.Empty);
+            return null;
+        }
+
+        _searchMatchIndex = 0;
+        GraphNodeViewModel first = _searchMatches[0];
+        SelectAndFocusSearchMatch(first);
+        return first;
+    }
+
+    private void SelectAndFocusSearchMatch(GraphNodeViewModel match)
+    {
+        SelectedNode = match;
+        double desiredZoom = IsPsgLoaded ? Math.Max(Zoom, 0.72) : Math.Max(Zoom, 0.9);
+        CenterOnNode(match, desiredZoom);
+        SearchStatusText = $"{_searchMatchIndex + 1}/{_searchMatches.Count}";
+        StatusMessage = $"Found '{match.Label}' (#{match.Id}) — match {_searchMatchIndex + 1} of {_searchMatches.Count}.";
+    }
+
+    private void ClearSearchHighlights()
+    {
+        foreach (GraphNodeViewModel node in _searchMatches)
+        {
+            node.IsSearchMatch = false;
+        }
+
+        _searchMatches.Clear();
+        _searchMatchIndex = -1;
+        _lastNodeSearchQuery = string.Empty;
+    }
+
+    private static int ScoreNodeMatch(GraphNodeViewModel node, string query)
+    {
+        if (string.Equals(node.Id, query, StringComparison.OrdinalIgnoreCase))
+        {
+            return 100;
+        }
+
+        if (string.Equals(node.Label, query, StringComparison.OrdinalIgnoreCase))
+        {
+            return 90;
+        }
+
+        if (node.Label.StartsWith(query, StringComparison.OrdinalIgnoreCase))
+        {
+            return 75;
+        }
+
+        if (node.Label.Contains(query, StringComparison.OrdinalIgnoreCase))
+        {
+            return 60;
+        }
+
+        if (node.Id.Contains(query, StringComparison.OrdinalIgnoreCase))
+        {
+            return 50;
+        }
+
+        foreach (GraphPropertyItem prop in node.Properties)
+        {
+            if (prop.Value.Contains(query, StringComparison.OrdinalIgnoreCase))
+            {
+                return 30;
+            }
+        }
+
+        return 0;
+    }
+
+    public void ValidateCurrentGraph()
+    {
+        if (SelectedGraphAsset is null)
+        {
+            StatusMessage = "Select a graph asset to validate.";
+            return;
+        }
+
+        try
+        {
+            Diagnostics.Clear();
+            string path = SelectedGraphAsset.VirtualPath;
+            if (IsPsgLoaded)
+            {
+                PsgValidateResult res = _assets.Psg.Validate(path);
+                foreach (EditorDiagnostic d in res.Diagnostics)
+                {
+                    Diagnostics.Add(d);
+                }
+
+                StatusMessage = res.Valid
+                    ? $"VALID PSG '{path}': {res.GroupCount:N0} group(s), {res.NodeCount:N0} node(s), {res.EdgeCount:N0} edge(s), {res.RootCount} root(s), 0 error(s)."
+                    : $"INVALID PSG '{path}': {res.Diagnostics.Count} diagnostic(s).";
+            }
+            else
+            {
+                AssetValidateResult res = _assets.ValidateAsset(path);
+                foreach (EditorDiagnostic d in res.Diagnostics)
+                {
+                    Diagnostics.Add(d);
+                }
+
+                StatusMessage = res.Valid
+                    ? $"VALID {res.Format.ToUpperInvariant()} '{path}': 0 error(s)."
+                    : $"INVALID {res.Format.ToUpperInvariant()} '{path}': {res.Diagnostics.Count} diagnostic(s).";
+            }
+        }
+        catch (Exception ex)
+        {
+            StatusMessage = $"Validation error: {ex.Message}";
+        }
+    }
+
+    public void SaveToWorkspace()
+    {
+        if (SelectedGraphAsset is null)
+        {
+            StatusMessage = "Select a graph asset to save.";
+            return;
+        }
+
+        if (!_assets.Workspace.AllowWrites)
+        {
+            StatusMessage = $"Write blocked ({EditorErrorCodes.ReadOnlyMode}): launch with --allow-writes to save to workspace.";
+            return;
+        }
+
+        try
+        {
+            string path = SelectedGraphAsset.VirtualPath;
+            if (IsPsgLoaded)
+            {
+                byte[] bytes = _assets.Workspace.ReadBytes(path, out _);
+                PassiveSkillGraphDocument doc = PassiveSkillGraphCodec.Instance.Parse(bytes, path);
+                AssetOperationResult<PsgInspectResult> res = _assets.Psg.Save(path, doc, "psg_save_workspace");
+                if (res.Ok)
+                {
+                    _onTransactionChanged();
+                    StatusMessage = $"Saved '{path}' to workspace ({res.TransactionId}).";
+                }
+                else
+                {
+                    StatusMessage = $"Save failed: {res.ErrorMessage}";
+                }
+            }
+            else
+            {
+                byte[] bytes = _assets.Workspace.ReadBytes(path, out _);
+                AssetOperationResult<AssetReadResult> res = _assets.PatchAsset(
+                    path,
+                    new AssetPatchRequest(Base64: Convert.ToBase64String(bytes)));
+                if (res.Ok)
+                {
+                    _onTransactionChanged();
+                    StatusMessage = $"Saved '{path}' to workspace ({res.TransactionId}).";
+                }
+                else
+                {
+                    StatusMessage = $"Save failed: {res.ErrorMessage}";
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            StatusMessage = $"Save error: {ex.Message}";
+        }
+    }
+
+    public void JumpToPassiveSkills()
+    {
+        if (!CanJumpToPassiveSkills || SelectedNode is null)
+        {
+            StatusMessage = "Select a .psg node first to jump to PassiveSkills.datc64.";
+            return;
+        }
+
+        if (_onJumpToPassiveSkills is not null)
+        {
+            _onJumpToPassiveSkills(SelectedNode);
+        }
+        else
+        {
+            StatusMessage = $"PassiveSkills.datc64 lookup requested for node #{SelectedNode.Id} ({SelectedNode.Label}).";
+        }
     }
 
     public bool SelectNode(string nodeId)
@@ -375,6 +862,8 @@ public sealed class GraphViewModel : ViewModelBase
         {
             OnPropertyChanged(nameof(SelectedNodeSummary));
         }
+
+        VisualChanged?.Invoke(this, EventArgs.Empty);
     }
 
     public void CommitNodeMove(GraphNodeViewModel node)
@@ -440,7 +929,7 @@ public sealed class GraphViewModel : ViewModelBase
             {
                 ApplyDocument(res.Data);
                 _onTransactionChanged();
-                StatusMessage = $"Added node to '{SelectedGraphAsset.VirtualPath}' ({Nodes.Count} total).";
+                StatusMessage = $"Added node to '{SelectedGraphAsset.VirtualPath}' ({Nodes.Count:N0} total).";
             }
             else
             {
@@ -597,7 +1086,11 @@ public sealed class GraphViewModel : ViewModelBase
         Edges.Clear();
         Diagnostics.Clear();
 
-        var nodeMap = new Dictionary<string, GraphNodeViewModel>(StringComparer.OrdinalIgnoreCase);
+        bool isPsg = string.Equals(doc.Format, "psg", StringComparison.OrdinalIgnoreCase);
+        double edgeOffsetX = isPsg ? 0.0 : NodeCenterOffsetX;
+        double edgeOffsetY = isPsg ? 0.0 : NodeCenterOffsetY;
+
+        var nodeMap = new Dictionary<string, GraphNodeViewModel>(doc.Nodes.Count, StringComparer.OrdinalIgnoreCase);
         foreach (GraphNodeDto n in doc.Nodes)
         {
             var vm = new GraphNodeViewModel(n);
@@ -615,10 +1108,10 @@ public sealed class GraphViewModel : ViewModelBase
                     e.SourceId,
                     e.TargetId,
                     e.Label,
-                    src.X + NodeCenterOffsetX,
-                    src.Y + NodeCenterOffsetY,
-                    dst.X + NodeCenterOffsetX,
-                    dst.Y + NodeCenterOffsetY));
+                    src.X + edgeOffsetX,
+                    src.Y + edgeOffsetY,
+                    dst.X + edgeOffsetX,
+                    dst.Y + edgeOffsetY));
             }
         }
 
@@ -629,12 +1122,13 @@ public sealed class GraphViewModel : ViewModelBase
 
         OnPropertyChanged(nameof(HasNoNodes));
         OnPropertyChanged(nameof(GraphStatsText));
+        VisualChanged?.Invoke(this, EventArgs.Empty);
     }
 
     private void SyncEdgesForNode(GraphNodeViewModel node)
     {
-        double cx = node.X + NodeCenterOffsetX;
-        double cy = node.Y + NodeCenterOffsetY;
+        double cx = IsPsgLoaded ? node.X : node.X + NodeCenterOffsetX;
+        double cy = IsPsgLoaded ? node.Y : node.Y + NodeCenterOffsetY;
         foreach (GraphEdgeViewModel edge in Edges)
         {
             if (string.Equals(edge.SourceId, node.Id, StringComparison.OrdinalIgnoreCase))

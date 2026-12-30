@@ -98,7 +98,9 @@ public sealed partial class App : Application
         await RenderShotAsync("05-data-sqlite-tables.png");
 
         vm.ActiveSection = EditorWorkspaceSection.GraphsLayouts;
-        vm.GraphEditor.FitToView(600, 700);
+        vm.GraphEditor.ActiveExtensionFilter = ".mat";
+        await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Render);
+        vm.GraphEditor.FitToCurrentViewport();
         await RenderShotAsync("06-graph-editor.png");
 
         vm.ActiveSection = EditorWorkspaceSection.ObjectsGeal;
@@ -115,5 +117,41 @@ public sealed partial class App : Application
 
         vm.ActiveSection = EditorWorkspaceSection.McpStatus;
         await RenderShotAsync("11-mcp-tools.png");
+
+        // 12. Passive Skill Tree (full fitted view)
+        vm.OpenPassiveTrees();
+        if (vm.GraphEditor.GraphAssets.Any(a => string.Equals(a.VirtualPath, "metadata/passiveskillgraph.psg", StringComparison.OrdinalIgnoreCase)))
+        {
+            vm.GraphEditor.LoadGraphByPath("metadata/passiveskillgraph.psg");
+        }
+        await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Render);
+        vm.GraphEditor.FitToCurrentViewport(padding: 36.0);
+        await RenderShotAsync("12-passive-tree-full.png");
+
+        // 13. Passive Skill Tree (zoomed onto a notable/keystone cluster with labels visible)
+        GraphNodeViewModel? focusNode = vm.GraphEditor.Nodes.FirstOrDefault(n =>
+                string.Equals(n.Kind, "psg_keystone", StringComparison.OrdinalIgnoreCase) && !n.Label.StartsWith("Node #", StringComparison.Ordinal))
+            ?? vm.GraphEditor.Nodes.FirstOrDefault(n =>
+                string.Equals(n.Kind, "psg_notable", StringComparison.OrdinalIgnoreCase) && !n.Label.StartsWith("Node #", StringComparison.Ordinal))
+            ?? vm.GraphEditor.Nodes.FirstOrDefault();
+        if (focusNode is not null)
+        {
+            vm.GraphEditor.SearchNodes(focusNode.Label);
+            vm.GraphEditor.CenterOnNode(focusNode, targetZoom: 0.34);
+        }
+        await RenderShotAsync("13-passive-tree-zoomed.png");
+
+        // 14. Atlas Skill Tree (full fitted view)
+        var atlasAsset = vm.GraphEditor.GraphAssets.FirstOrDefault(a =>
+                string.Equals(a.VirtualPath, "metadata/atlasskillgraphs/atlasskillgraph.psg", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(a.VirtualPath, "metadata/atlasskillgraph.psg", StringComparison.OrdinalIgnoreCase)
+                || a.VirtualPath.EndsWith("/atlasskillgraph.psg", StringComparison.OrdinalIgnoreCase));
+        if (atlasAsset is not null)
+        {
+            vm.GraphEditor.LoadGraphByPath(atlasAsset.VirtualPath);
+            await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Render);
+            vm.GraphEditor.FitToCurrentViewport(padding: 36.0);
+        }
+        await RenderShotAsync("14-atlas-tree-full.png");
     }
 }

@@ -103,6 +103,13 @@
                 Command="{Binding SelectSectionCommand}"
                 CommandParameter="AssetsVfs" />
 
+        <Button Content="Passive &amp; Atlas Trees (.psg)"
+                Classes="nav-item"
+                Classes.active="{Binding IsPassiveTreesNavSelected}"
+                HorizontalAlignment="Stretch"
+                HorizontalContentAlignment="Left"
+                Command="{Binding OpenPassiveTreesCommand}" />
+
         <Button Content="Data / SQLite Tables"
                 Classes="nav-item"
                 Classes.active="{Binding IsDataSqliteSelected}"
@@ -113,7 +120,7 @@
 
         <Button Content="Interactive Graph Editor"
                 Classes="nav-item"
-                Classes.active="{Binding IsGraphsLayoutsSelected}"
+                Classes.active="{Binding IsInteractiveGraphNavSelected}"
                 HorizontalAlignment="Stretch"
                 HorizontalContentAlignment="Left"
                 Command="{Binding SelectSectionCommand}"
@@ -177,7 +184,11 @@
                   IsVisible="{Binding CanStageTextEdit}"
                   Command="{Binding StageAssetEditCommand}"
                   Margin="0,0,8,4" />
-          <Button Content="Open in Data Tables"
+          <Button Content="Open in Graph Editor"
+                  IsVisible="{Binding CanOpenInGraphEditor}"
+                  Command="{Binding OpenSelectedInGraphEditorCommand}"
+                  Margin="0,0,8,4" />
+          <Button Content="Open in Data Table"
                   IsVisible="{Binding IsDatPreviewVisible}"
                   Command="{Binding OpenSelectedInDataTablesCommand}"
                   Margin="0,0,8,4" />

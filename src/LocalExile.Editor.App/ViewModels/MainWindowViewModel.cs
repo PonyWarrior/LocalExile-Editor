@@ -81,6 +81,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
     private bool _isTextPreviewVisible = true;
     private bool _isTextPreviewReadOnly = true;
     private bool _isDatPreviewVisible;
+    private bool _canOpenInGraphEditor;
     private bool _canStageTextEdit;
     private string _validationSummary = string.Empty;
 
@@ -131,9 +132,21 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
         _serverUrlText = serverEp?.BaseUri.ToString() ?? string.Empty;
 
         DataTableEditor = new DataTableEditorViewModel(_assets, RefreshTransactionState);
-        GraphEditor = new GraphViewModel(_assets, RefreshTransactionState);
+        GraphEditor = new GraphViewModel(_assets, RefreshTransactionState, JumpToPassiveSkillsFromGraph);
+        GraphEditor.PropertyChanged += (_, args) =>
+        {
+            if (args.PropertyName == nameof(GraphViewModel.ActiveExtensionFilter))
+            {
+                OnPropertyChanged(nameof(IsPassiveTreesNavSelected));
+                OnPropertyChanged(nameof(IsInteractiveGraphNavSelected));
+                OnPropertyChanged(nameof(ActiveSectionTitle));
+            }
+        };
         StructuredInspector = new StructuredAssetInspectorViewModel(_assets, RefreshTransactionState);
         LiveBridge = new LiveBridgeViewModel(_liveOptions, allowWrites: _assets.Workspace.AllowWrites);
+
+        OpenPassiveTreesCommand = new RelayCommand(OpenPassiveTrees);
+        OpenSelectedInGraphEditorCommand = new RelayCommand(OpenSelectedInGraphEditor);
 
         SelectSectionCommand = new RelayCommand(p =>
         {
@@ -282,6 +295,8 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
                 OnPropertyChanged(nameof(IsAssetsVfsSelected));
                 OnPropertyChanged(nameof(IsDataSqliteSelected));
                 OnPropertyChanged(nameof(IsGraphsLayoutsSelected));
+                OnPropertyChanged(nameof(IsPassiveTreesNavSelected));
+                OnPropertyChanged(nameof(IsInteractiveGraphNavSelected));
                 OnPropertyChanged(nameof(IsObjectsGealSelected));
                 OnPropertyChanged(nameof(IsShaderEnvSelected));
                 OnPropertyChanged(nameof(IsUndoDiffSelected));
@@ -295,7 +310,9 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
     {
         EditorWorkspaceSection.AssetsVfs => "Assets & VFS Browser",
         EditorWorkspaceSection.DataSqlite => "Data / SQLite Tables",
-        EditorWorkspaceSection.GraphsLayouts => "Graphs & Layouts (.ui, .dgr/.tgr, .psg)",
+        EditorWorkspaceSection.GraphsLayouts => IsPassiveTreesNavSelected
+            ? "Passive & Atlas Trees (.psg)"
+            : "Interactive Graph Editor (.psg, .mat, .fxgraph, .dgr, .tgr)",
         EditorWorkspaceSection.ObjectsGeal => "Objects & GEAL (.ao, .ot, .it, .geal)",
         EditorWorkspaceSection.ShaderEnv => "Shaders, Materials & Env (.mat, .fxgraph, .env)",
         EditorWorkspaceSection.UndoDiff => "Undo / Redo & Unified Diff",
@@ -307,6 +324,8 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
     public bool IsAssetsVfsSelected => ActiveSection == EditorWorkspaceSection.AssetsVfs;
     public bool IsDataSqliteSelected => ActiveSection == EditorWorkspaceSection.DataSqlite;
     public bool IsGraphsLayoutsSelected => ActiveSection == EditorWorkspaceSection.GraphsLayouts;
+    public bool IsPassiveTreesNavSelected => IsGraphsLayoutsSelected && GraphEditor.IsFilterPsg;
+    public bool IsInteractiveGraphNavSelected => IsGraphsLayoutsSelected && !GraphEditor.IsFilterPsg;
     public bool IsObjectsGealSelected => ActiveSection == EditorWorkspaceSection.ObjectsGeal;
     public bool IsShaderEnvSelected => ActiveSection == EditorWorkspaceSection.ShaderEnv;
     public bool IsUndoDiffSelected => ActiveSection == EditorWorkspaceSection.UndoDiff;
@@ -409,6 +428,12 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
     {
         get => _isDatPreviewVisible;
         private set => SetField(ref _isDatPreviewVisible, value);
+    }
+
+    public bool CanOpenInGraphEditor
+    {
+        get => _canOpenInGraphEditor;
+        private set => SetField(ref _canOpenInGraphEditor, value);
     }
 
     public bool CanStageTextEdit
@@ -617,6 +642,8 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
     }
 
     public ICommand SelectSectionCommand { get; }
+    public ICommand OpenPassiveTreesCommand { get; }
+    public ICommand OpenSelectedInGraphEditorCommand { get; }
     public ICommand OpenAssetTabCommand { get; }
     public ICommand CloseTabCommand { get; }
     public ICommand SelectTabCommand { get; }
@@ -1389,6 +1416,38 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
         }
     }
 
+    public void OpenPassiveTrees()
+    {
+        ActiveSection = EditorWorkspaceSection.GraphsLayouts;
+        GraphEditor.OpenPassiveTreesDefault();
+        OnPropertyChanged(nameof(IsPassiveTreesNavSelected));
+        OnPropertyChanged(nameof(IsInteractiveGraphNavSelected));
+        OnPropertyChanged(nameof(ActiveSectionTitle));
+        StatusMessage = $"Opened Passive & Atlas Trees ({GraphEditor.SelectedGraphAsset?.VirtualPath ?? "none"}).";
+    }
+
+    public void OpenSelectedInGraphEditor()
+    {
+        if (SelectedAsset is null || !GraphService.IsGraphExtension(SelectedAsset.Extension))
+        {
+            return;
+        }
+
+        string path = SelectedAsset.VirtualPath;
+        ActiveSection = EditorWorkspaceSection.GraphsLayouts;
+        if (string.Equals(SelectedAsset.Extension, ".psg", StringComparison.OrdinalIgnoreCase))
+        {
+            GraphEditor.ActiveExtensionFilter = ".psg";
+        }
+        else if (!GraphEditor.IsFilterAll && !string.Equals(GraphEditor.ActiveExtensionFilter, SelectedAsset.Extension, StringComparison.OrdinalIgnoreCase))
+        {
+            GraphEditor.ActiveExtensionFilter = "All";
+        }
+
+        GraphEditor.LoadGraphByPath(path);
+        StatusMessage = $"Opened '{path}' in Interactive Graph Editor.";
+    }
+
     public void OpenSelectedInDataTables()
     {
         if (SelectedAsset is null)
@@ -1401,11 +1460,29 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
         if (ext is ".db" or ".sqlite" or ".sqlite3")
         {
             DataTableEditor.SelectedDatabase = SelectedAsset.VirtualPath;
+            StatusMessage = $"Opened SQLite database '{SelectedAsset.VirtualPath}' in Data Tables.";
+        }
+        else if (ext is ".datc64" or ".datcl64")
+        {
+            DataTableEditor.LoadDatTable(SelectedAsset.VirtualPath);
+            StatusMessage = $"Opened DAT64 table '{SelectedAsset.VirtualPath}' in Data Tables.";
         }
         else
         {
-            StatusMessage = $"Switched to Data Tables (inspecting '{SelectedAsset.VirtualPath}' in Workspace Explorer).";
+            StatusMessage = $"Switched to Data Tables ('{SelectedAsset.VirtualPath}').";
         }
+    }
+
+    private void JumpToPassiveSkillsFromGraph(GraphNodeViewModel node)
+    {
+        ActiveSection = EditorWorkspaceSection.DataSqlite;
+        DataTableEditor.LoadDatTable("data/passiveskills.datc64", filter: node.Id);
+        if (DataTableEditor.FilteredRows.Count == 0 && !string.IsNullOrWhiteSpace(node.Label))
+        {
+            DataTableEditor.LoadDatTable("data/passiveskills.datc64", filter: node.Label);
+        }
+
+        StatusMessage = $"Jumped to PassiveSkills.datc64 for node #{node.Id} ({node.Label}).";
     }
 
     private void LoadSelectedAssetPreview()
@@ -1414,6 +1491,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
         PreviewBitmap = null;
         IsImagePreviewVisible = false;
         IsDatPreviewVisible = false;
+        CanOpenInGraphEditor = SelectedAsset is not null && GraphService.IsGraphExtension(SelectedAsset.Extension);
         IsTextPreviewVisible = true;
         IsTextPreviewReadOnly = true;
         CanStageTextEdit = false;

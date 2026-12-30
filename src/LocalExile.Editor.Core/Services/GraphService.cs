@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using LocalExile.Client.AssetPipeline.Codecs;
+using LocalExile.Client.AssetPipeline.Dat64;
 using LocalExile.Client.AssetPipeline.Graphs;
 using LocalExile.Client.AssetPipeline.Terrain;
 using LocalExile.Client.AssetPipeline.Vfx;
@@ -63,12 +64,35 @@ public sealed class GraphService
             ".psg", ".dgr", ".tgr", ".fxgraph", ".mat",
         };
 
-    private static readonly double[] PsgOrbitRadii = [0, 48, 96, 152, 212, 276, 340];
+    // Standard PoE 1 (3.x) passive tree orbit radii in world units.
+    private static readonly double[] PsgOrbitRadii = [0, 82, 162, 335, 493, 662, 846, 1080];
+
+    // Standard PoE non-uniform orbit angles (degrees clockwise from north) for 16-slot and 40-slot orbits.
+    private static readonly double[] PsgOrbitAngles16Deg =
+        [0, 30, 45, 60, 90, 120, 135, 150, 180, 210, 225, 240, 270, 300, 315, 330];
+
+    private static readonly double[] PsgOrbitAngles40Deg =
+    [
+        0, 10, 20, 30, 40, 45, 50, 60, 70, 80,
+        90, 100, 110, 120, 130, 135, 140, 150, 160, 170,
+        180, 190, 200, 210, 220, 225, 230, 240, 250, 260,
+        270, 280, 290, 300, 310, 315, 320, 330, 340, 350,
+    ];
+
+    private sealed record PassiveSkillMeta(
+        string Id,
+        string Name,
+        bool IsKeystone,
+        bool IsNotable,
+        bool IsJewelSocket,
+        bool IsMastery);
 
     private readonly DocumentSession _session;
     private readonly PsgService _psg;
     private readonly TerrainService _terrain;
     private readonly ShaderEnvService _shaderEnv;
+    private readonly object _passiveMetaLock = new();
+    private IReadOnlyDictionary<uint, PassiveSkillMeta>? _passiveMetaCache;
 
     public GraphService(DocumentSession session, PsgService psg, TerrainService terrain, ShaderEnvService shaderEnv)
     {
@@ -125,6 +149,7 @@ public sealed class GraphService
             .Select(d => EditorDiagnostic.FromAssetDiagnostic(d, canonical))
             .ToList();
 
+        IReadOnlyDictionary<uint, PassiveSkillMeta> passiveMeta = GetPassiveSkillMetadata();
         var nodes = new List<GraphNodeDto>();
         var edges = new List<GraphEdgeDto>();
         var rootSet = doc.Roots.ToHashSet();
@@ -134,28 +159,9 @@ public sealed class GraphService
             PassiveSkillGraphGroup g = doc.Groups[gIdx];
             foreach (PassiveSkillGraphNode n in g.Nodes)
             {
-                (double nx, double ny) = ComputePsgNodePosition(doc, g, n);
+                nodes.Add(BuildPsgNodeDto(doc.Orbits, gIdx, g.X, g.Y, n, rootSet.Contains(n.Id), passiveMeta));
+
                 string id = n.Id.ToString(CultureInfo.InvariantCulture);
-                bool isRoot = rootSet.Contains(n.Id);
-                var props = new Dictionary<string, string>(StringComparer.Ordinal)
-                {
-                    ["nodeId"] = id,
-                    ["groupIndex"] = gIdx.ToString(CultureInfo.InvariantCulture),
-                    ["orbit"] = n.Orbit.ToString(CultureInfo.InvariantCulture),
-                    ["orbitIndex"] = n.OrbitIndex.ToString(CultureInfo.InvariantCulture),
-                    ["groupX"] = g.X.ToString("0.##", CultureInfo.InvariantCulture),
-                    ["groupY"] = g.Y.ToString("0.##", CultureInfo.InvariantCulture),
-                    ["isRoot"] = isRoot ? "true" : "false",
-                };
-
-                nodes.Add(new GraphNodeDto(
-                    id,
-                    isRoot ? $"Root #{id}" : $"Node #{id}",
-                    isRoot ? "psg_root" : "psg_node",
-                    nx,
-                    ny,
-                    props));
-
                 foreach (uint target in n.Connections)
                 {
                     string targetId = target.ToString(CultureInfo.InvariantCulture);
@@ -333,6 +339,8 @@ public sealed class GraphService
         }
 
         int groupIndex;
+        double offsetX = 0.0;
+        double offsetY = 0.0;
         if (req.GroupIndex.HasValue)
         {
             groupIndex = req.GroupIndex.Value;
@@ -345,9 +353,11 @@ public sealed class GraphService
             groupIndex = -1;
             for (int i = 0; i < doc.Groups.Count; i++)
             {
-                if (doc.Groups[i].Nodes.Any(n => n.Id == nodeId))
+                PassiveSkillGraphNode? match = doc.Groups[i].Nodes.FirstOrDefault(n => n.Id == nodeId);
+                if (match is not null)
                 {
                     groupIndex = i;
+                    (offsetX, offsetY) = ComputePsgOrbitOffset(doc.Orbits, match);
                     break;
                 }
             }
@@ -358,7 +368,9 @@ public sealed class GraphService
             }
         }
 
-        return _psg.Edit(canonical, new PsgEditRequest("move_group", GroupIndex: groupIndex, X: (float)req.X.Value, Y: (float)req.Y.Value), dryRun);
+        float targetGroupX = (float)(req.X.Value - offsetX);
+        float targetGroupY = (float)(req.Y.Value - offsetY);
+        return _psg.Edit(canonical, new PsgEditRequest("move_group", GroupIndex: groupIndex, X: targetGroupX, Y: targetGroupY), dryRun);
     }
 
     private AssetOperationResult<PsgInspectResult> AddPsgNode(string canonical, GraphEditRequest req, bool dryRun)
@@ -621,8 +633,9 @@ public sealed class GraphService
             diagnostics: op.Diagnostics);
     }
 
-    private static GraphDocumentResult BuildPsgGraphDocumentResult(string canonical, PsgInspectResult psg)
+    private GraphDocumentResult BuildPsgGraphDocumentResult(string canonical, PsgInspectResult psg)
     {
+        IReadOnlyDictionary<uint, PassiveSkillMeta> passiveMeta = GetPassiveSkillMetadata();
         var nodes = new List<GraphNodeDto>();
         var edges = new List<GraphEdgeDto>();
         var rootSet = psg.Roots.ToHashSet();
@@ -631,28 +644,9 @@ public sealed class GraphService
         {
             foreach (PassiveSkillGraphNode n in g.Nodes)
             {
-                (double nx, double ny) = ComputePsgNodePosition(psg.Orbits, g.X, g.Y, n);
+                nodes.Add(BuildPsgNodeDto(psg.Orbits, g.Index, g.X, g.Y, n, rootSet.Contains(n.Id), passiveMeta));
+
                 string id = n.Id.ToString(CultureInfo.InvariantCulture);
-                bool isRoot = rootSet.Contains(n.Id);
-                var props = new Dictionary<string, string>(StringComparer.Ordinal)
-                {
-                    ["nodeId"] = id,
-                    ["groupIndex"] = g.Index.ToString(CultureInfo.InvariantCulture),
-                    ["orbit"] = n.Orbit.ToString(CultureInfo.InvariantCulture),
-                    ["orbitIndex"] = n.OrbitIndex.ToString(CultureInfo.InvariantCulture),
-                    ["groupX"] = g.X.ToString("0.##", CultureInfo.InvariantCulture),
-                    ["groupY"] = g.Y.ToString("0.##", CultureInfo.InvariantCulture),
-                    ["isRoot"] = isRoot ? "true" : "false",
-                };
-
-                nodes.Add(new GraphNodeDto(
-                    id,
-                    isRoot ? $"Root #{id}" : $"Node #{id}",
-                    isRoot ? "psg_root" : "psg_node",
-                    nx,
-                    ny,
-                    props));
-
                 foreach (uint target in n.Connections)
                 {
                     string targetId = target.ToString(CultureInfo.InvariantCulture);
@@ -662,6 +656,158 @@ public sealed class GraphService
         }
 
         return new GraphDocumentResult(canonical, psg.Source, "psg", nodes, edges, psg.Diagnostics);
+    }
+
+    private static GraphNodeDto BuildPsgNodeDto(
+        IReadOnlyList<byte> orbits,
+        int groupIndex,
+        float groupX,
+        float groupY,
+        PassiveSkillGraphNode n,
+        bool isRoot,
+        IReadOnlyDictionary<uint, PassiveSkillMeta> passiveMeta)
+    {
+        (double nx, double ny) = ComputePsgNodePosition(orbits, groupX, groupY, n);
+        string id = n.Id.ToString(CultureInfo.InvariantCulture);
+        passiveMeta.TryGetValue(n.Id, out PassiveSkillMeta? meta);
+
+        string kind;
+        string role;
+        if (isRoot)
+        {
+            kind = "psg_root";
+            role = "Root";
+        }
+        else if (meta?.IsKeystone == true)
+        {
+            kind = "psg_keystone";
+            role = "Keystone";
+        }
+        else if (meta?.IsNotable == true)
+        {
+            kind = "psg_notable";
+            role = "Notable";
+        }
+        else if (meta?.IsJewelSocket == true)
+        {
+            kind = "psg_jewel";
+            role = "JewelSocket";
+        }
+        else if (meta?.IsMastery == true)
+        {
+            kind = "psg_mastery";
+            role = "Mastery";
+        }
+        else
+        {
+            kind = "psg_node";
+            role = "Small";
+        }
+
+        string label = !string.IsNullOrWhiteSpace(meta?.Name)
+            ? meta.Name
+            : !string.IsNullOrWhiteSpace(meta?.Id)
+                ? meta.Id
+                : (isRoot ? $"Root #{id}" : $"Node #{id}");
+
+        var props = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["nodeId"] = id,
+            ["nodeRole"] = role,
+            ["groupIndex"] = groupIndex.ToString(CultureInfo.InvariantCulture),
+            ["orbit"] = n.Orbit.ToString(CultureInfo.InvariantCulture),
+            ["orbitIndex"] = n.OrbitIndex.ToString(CultureInfo.InvariantCulture),
+            ["groupX"] = groupX.ToString("0.##", CultureInfo.InvariantCulture),
+            ["groupY"] = groupY.ToString("0.##", CultureInfo.InvariantCulture),
+            ["isRoot"] = isRoot ? "true" : "false",
+        };
+
+        if (!string.IsNullOrWhiteSpace(meta?.Name))
+        {
+            props["passiveName"] = meta.Name;
+        }
+
+        if (!string.IsNullOrWhiteSpace(meta?.Id))
+        {
+            props["passiveId"] = meta.Id;
+        }
+
+        return new GraphNodeDto(id, label, kind, nx, ny, props);
+    }
+
+    private IReadOnlyDictionary<uint, PassiveSkillMeta> GetPassiveSkillMetadata()
+    {
+        if (_passiveMetaCache is not null)
+        {
+            return _passiveMetaCache;
+        }
+
+        lock (_passiveMetaLock)
+        {
+            if (_passiveMetaCache is not null)
+            {
+                return _passiveMetaCache;
+            }
+
+            _passiveMetaCache = LoadPassiveSkillMetadata();
+            return _passiveMetaCache;
+        }
+    }
+
+    private IReadOnlyDictionary<uint, PassiveSkillMeta> LoadPassiveSkillMetadata()
+    {
+        var map = new Dictionary<uint, PassiveSkillMeta>();
+        try
+        {
+            if (!_session.Workspace.TryReadBytes("data/passiveskills.datc64", out byte[] bytes, out _))
+            {
+                return map;
+            }
+
+            Dat64Table table = Dat64Table.Parse(bytes, utf32Strings: false);
+            if (!Dat64SchemaRegistry.LoadDefault329().Tables.TryGetValue("PassiveSkills", out Dat64TableSchema? schema)
+                || schema is null
+                || (table.RowCount > 0 && schema.RowStride != table.RowStride))
+            {
+                return map;
+            }
+
+            if (!schema.TryResolveColumn("PassiveSkillGraphId", out Dat64ColumnSchema? gidCol) || gidCol is null)
+            {
+                return map;
+            }
+
+            schema.TryResolveColumn("Id", out Dat64ColumnSchema? idCol);
+            schema.TryResolveColumn("Name", out Dat64ColumnSchema? nameCol);
+            schema.TryResolveColumn("IsKeystone", out Dat64ColumnSchema? keystoneCol);
+            schema.TryResolveColumn("IsNotable", out Dat64ColumnSchema? notableCol);
+            schema.TryResolveColumn("IsJewelSocket", out Dat64ColumnSchema? jewelCol);
+            schema.TryResolveColumn("IsJustIcon", out Dat64ColumnSchema? masteryCol);
+
+            for (int r = 0; r < table.RowCount; r++)
+            {
+                uint gid = table.ReadUInt16(r, gidCol.Offset);
+                if (gid == 0 || gid == ushort.MaxValue)
+                {
+                    continue;
+                }
+
+                string id = idCol is not null ? table.ReadString(r, idCol.Offset) ?? string.Empty : string.Empty;
+                string name = nameCol is not null ? table.ReadString(r, nameCol.Offset) ?? string.Empty : string.Empty;
+                bool isKeystone = keystoneCol is not null && table.ReadBool(r, keystoneCol.Offset);
+                bool isNotable = notableCol is not null && table.ReadBool(r, notableCol.Offset);
+                bool isJewel = jewelCol is not null && table.ReadBool(r, jewelCol.Offset);
+                bool isMastery = masteryCol is not null && table.ReadBool(r, masteryCol.Offset);
+
+                map.TryAdd(gid, new PassiveSkillMeta(id, name, isKeystone, isNotable, isJewel, isMastery));
+            }
+        }
+        catch
+        {
+            // Non-fatal fallback: PSG still renders with Node #{id} labels.
+        }
+
+        return map;
     }
 
     private static GraphDocumentResult BuildTerrainGraphDocumentResult(string canonical, TerrainInspectResult terrain)
@@ -770,21 +916,38 @@ public sealed class GraphService
     private static string BuildFxNodeId(FxGraphNode node)
         => $"{node.Type}:{node.Index.ToString(CultureInfo.InvariantCulture)}";
 
-    private static (double X, double Y) ComputePsgNodePosition(PassiveSkillGraphDocument doc, PassiveSkillGraphGroup group, PassiveSkillGraphNode node)
-        => ComputePsgNodePosition(doc.Orbits, group.X, group.Y, node);
+    public static (double X, double Y) ComputePsgNodePosition(IReadOnlyList<byte> orbits, float groupX, float groupY, PassiveSkillGraphNode node)
+    {
+        (double dx, double dy) = ComputePsgOrbitOffset(orbits, node);
+        return (Math.Round(groupX + dx, 2), Math.Round(groupY + dy, 2));
+    }
 
-    private static (double X, double Y) ComputePsgNodePosition(IReadOnlyList<byte> orbits, float groupX, float groupY, PassiveSkillGraphNode node)
+    private static (double Dx, double Dy) ComputePsgOrbitOffset(IReadOnlyList<byte> orbits, PassiveSkillGraphNode node)
     {
         int orbit = (int)node.Orbit;
-        double radius = orbit >= 0 && orbit < PsgOrbitRadii.Length ? PsgOrbitRadii[orbit] : orbit * 56.0;
+        double radius = orbit >= 0 && orbit < PsgOrbitRadii.Length ? PsgOrbitRadii[orbit] : orbit * 162.0;
         if (radius <= 0.01)
         {
-            return (groupX, groupY);
+            return (0.0, 0.0);
         }
 
-        int slots = orbit < orbits.Count && orbits[orbit] > 0 ? orbits[orbit] : 12;
-        double angle = (2.0 * Math.PI * (node.OrbitIndex % (uint)slots)) / slots - Math.PI / 2.0;
-        return (Math.Round(groupX + radius * Math.Cos(angle), 2), Math.Round(groupY + radius * Math.Sin(angle), 2));
+        int slots = orbit >= 0 && orbit < orbits.Count && orbits[orbit] > 0 ? orbits[orbit] : 12;
+        int idx = (int)(node.OrbitIndex % (uint)slots);
+        double angleRad;
+        if (slots == 16)
+        {
+            angleRad = (PsgOrbitAngles16Deg[idx] * Math.PI / 180.0) - (Math.PI / 2.0);
+        }
+        else if (slots == 40)
+        {
+            angleRad = (PsgOrbitAngles40Deg[idx] * Math.PI / 180.0) - (Math.PI / 2.0);
+        }
+        else
+        {
+            angleRad = (2.0 * Math.PI * idx) / slots - (Math.PI / 2.0);
+        }
+
+        return (radius * Math.Cos(angleRad), radius * Math.Sin(angleRad));
     }
 
     private static IReadOnlyList<EditorDiagnostic> BuildFxGraphDiags(FxGraphValidationResult val, string canonical)

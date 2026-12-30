@@ -284,6 +284,55 @@ public sealed class DataTableEditorViewModel : ViewModelBase
         }
     }
 
+    public void LoadDatTable(string virtualPath, string? filter = null)
+    {
+        _allRows.Clear();
+        FilteredRows.Clear();
+        SelectedRow = null;
+
+        try
+        {
+            DatInspectResult dat = _assets.Data.InspectDat(virtualPath, offset: 0, limit: 200, filter: filter);
+            var sb = new StringBuilder();
+            sb.AppendLine($"DAT64 Table: {dat.TableName} ({dat.VirtualPath})  •  {dat.RowCount:N0} total row(s), stride={dat.RowStride}B, schemaMatched={dat.SchemaMatched}");
+            if (!string.IsNullOrWhiteSpace(filter))
+            {
+                sb.AppendLine($"Filter: '{filter}' -> {dat.Rows.Count} matching row(s)");
+            }
+
+            sb.AppendLine(new string('-', 60));
+
+            for (int i = 0; i < dat.Rows.Count; i++)
+            {
+                Dictionary<string, object?> row = dat.Rows[i];
+                var dict = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                var summaryParts = new List<string>();
+                foreach (KeyValuePair<string, object?> kv in row)
+                {
+                    string val = kv.Value is null ? "NULL" : Convert.ToString(kv.Value, CultureInfo.InvariantCulture) ?? string.Empty;
+                    dict[kv.Key] = val;
+                    if (summaryParts.Count < 6 && !string.IsNullOrEmpty(val) && val != "NULL" && val != "False" && val != "0")
+                    {
+                        summaryParts.Add($"{kv.Key}={val}");
+                    }
+                }
+
+                string summary = string.Join(" | ", summaryParts);
+                sb.AppendLine(summary);
+                _allRows.Add(new DataTableRowItem(i, summary, dict));
+            }
+
+            SqlResultText = sb.ToString().TrimEnd();
+            ApplyRowFilter();
+            StatusMessage = $"Loaded '{dat.VirtualPath}' ({dat.Rows.Count} visible of {dat.RowCount:N0} row(s)).";
+        }
+        catch (Exception ex)
+        {
+            SqlResultText = $"DAT64 load error for '{virtualPath}': {ex.Message}";
+            StatusMessage = SqlResultText;
+        }
+    }
+
     public void StageSelectedRowEdit()
     {
         if (SelectedTable is null || SelectedRow is null)

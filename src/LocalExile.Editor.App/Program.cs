@@ -21,6 +21,7 @@ public static class Program
                     StartupWorkspace = args[++i];
                     break;
                 case "--bundles" when i + 1 < args.Length:
+                case "--client-dir" when i + 1 < args.Length:
                     StartupBundles = args[++i];
                     break;
                 case "--allow-writes":

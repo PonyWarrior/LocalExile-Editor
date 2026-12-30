@@ -405,13 +405,15 @@ public sealed class EditorWorkspace : IDisposable
     public IReadOnlyList<WorkspaceFileEntry> ListFilesByExtensions(
         IReadOnlySet<string> extensions,
         int limit = 200,
-        bool includeStock = true)
+        bool includeStock = true,
+        string? pathContains = null)
     {
         if (extensions.Count == 0)
         {
             return [];
         }
 
+        string? filter = string.IsNullOrWhiteSpace(pathContains) ? null : pathContains.Trim();
         int max = Math.Clamp(limit, 1, 5000);
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var results = new List<WorkspaceFileEntry>();
@@ -439,6 +441,11 @@ public sealed class EditorWorkspace : IDisposable
                     continue;
                 }
 
+                if (filter is not null && !rel.Contains(filter, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
                 if (seen.Add(rel))
                 {
                     var fi = new FileInfo(file);
@@ -457,6 +464,11 @@ public sealed class EditorWorkspace : IDisposable
             {
                 string ext = Path.GetExtension(stockPath);
                 if (!extensions.Contains(ext))
+                {
+                    continue;
+                }
+
+                if (filter is not null && !stockPath.Contains(filter, StringComparison.OrdinalIgnoreCase))
                 {
                     continue;
                 }

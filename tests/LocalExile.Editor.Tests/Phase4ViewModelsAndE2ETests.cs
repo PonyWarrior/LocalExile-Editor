@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using LocalExile.Client.AssetPipeline.Codecs;
+using LocalExile.Client.AssetPipeline.Graphs;
 using LocalExile.Editor.App.ViewModels;
 using LocalExile.Editor.Core.Diagnostics;
 using LocalExile.Editor.Core.Services;
@@ -184,9 +185,9 @@ public sealed class Phase4ViewModelsAndE2ETests : IDisposable
         graphVm.ZoomInCommand.Execute(null);
         Assert.True(graphVm.Zoom > 1.0);
         graphVm.Zoom = 99.0;
-        Assert.Equal(4.0, graphVm.Zoom);
-        graphVm.Zoom = 0.01;
-        Assert.Equal(0.25, graphVm.Zoom);
+        Assert.Equal(GraphViewModel.MaxZoom, graphVm.Zoom);
+        graphVm.Zoom = 0.001;
+        Assert.Equal(GraphViewModel.MinZoom, graphVm.Zoom);
         graphVm.ResetViewCommand.Execute(null);
         Assert.Equal(1.0, graphVm.Zoom);
         Assert.Equal(0.0, graphVm.PanX);
@@ -241,6 +242,171 @@ public sealed class Phase4ViewModelsAndE2ETests : IDisposable
         graphVm.LoadGraphByPath("sample.mat");
         Assert.True(graphVm.Nodes.Count >= 3);
         Assert.True(graphVm.Edges.Count >= 2);
+    }
+
+    [Fact]
+    public void GraphViewModel_PsgDiscoveryNeverTruncatedByMatFiles_AndOpenPassiveTreesSelectsDefault()
+    {
+        string isolatedDir = Path.Combine(Path.GetTempPath(), $"le-psg-discovery-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(isolatedDir);
+        try
+        {
+            // Seed 225 .mat files alphabetically before metadata/*.psg to prove limit:200 never hides .psg files.
+            string artDir = Path.Combine(isolatedDir, "art", "materials");
+            Directory.CreateDirectory(artDir);
+            for (int i = 0; i < 225; i++)
+            {
+                File.WriteAllText(Path.Combine(artDir, $"aaa_{i:D3}.mat"), "{\"version\":1,\"defaultgraphinstance\":{}}");
+            }
+
+            string metaDir = Path.Combine(isolatedDir, "metadata");
+            Directory.CreateDirectory(metaDir);
+            var psgDoc = new PassiveSkillGraphDocument(
+                Version: 3,
+                Kind: 0,
+                Orbits: [1, 6, 16, 16, 40],
+                Roots: [100],
+                Groups:
+                [
+                    new PassiveSkillGraphGroup(0f, 0f, 0, 0, 0,
+                    [
+                        new PassiveSkillGraphNode(100, 0, 0, [101, 102]),
+                        new PassiveSkillGraphNode(101, 1, 0, [102]),
+                        new PassiveSkillGraphNode(102, 1, 3, []),
+                    ]),
+                ]);
+            byte[] psgBytes = PassiveSkillGraphCodec.Instance.Write(psgDoc);
+            File.WriteAllBytes(Path.Combine(metaDir, "passiveskillgraph.psg"), psgBytes);
+            File.WriteAllBytes(Path.Combine(metaDir, "atlasskillgraph.psg"), psgBytes);
+
+            using var vm = MainWindowViewModel.CreateDefault(isolatedDir, allowWrites: true);
+            GraphViewModel graphVm = vm.GraphEditor;
+
+            // Under "All" filter, both .psg files MUST appear first and never be truncated by the 225 .mat files.
+            Assert.Contains(graphVm.GraphAssets, a => string.Equals(a.VirtualPath, "metadata/passiveskillgraph.psg", StringComparison.OrdinalIgnoreCase));
+            Assert.Contains(graphVm.GraphAssets, a => string.Equals(a.VirtualPath, "metadata/atlasskillgraph.psg", StringComparison.OrdinalIgnoreCase));
+
+            // Extension filter + path search filter work accurately.
+            graphVm.ActiveExtensionFilter = ".psg";
+            Assert.Equal(2, graphVm.GraphAssets.Count);
+            graphVm.AssetSearchQuery = "atlas";
+            Assert.Single(graphVm.GraphAssets);
+            Assert.Equal("metadata/atlasskillgraph.psg", graphVm.GraphAssets[0].VirtualPath);
+
+            // Dedicated nav command resets to .psg and auto-selects metadata/passiveskillgraph.psg when non-psg active.
+            graphVm.AssetSearchQuery = string.Empty;
+            graphVm.ActiveExtensionFilter = ".mat";
+            Assert.Equal(".mat", Path.GetExtension(graphVm.SelectedGraphAsset!.VirtualPath));
+
+            vm.OpenPassiveTrees();
+            Assert.Equal(EditorWorkspaceSection.GraphsLayouts, vm.ActiveSection);
+            Assert.True(graphVm.IsFilterPsg);
+            Assert.Equal("metadata/passiveskillgraph.psg", graphVm.SelectedGraphAsset!.VirtualPath);
+            Assert.True(vm.IsPassiveTreesNavSelected);
+        }
+        finally
+        {
+            try { Directory.Delete(isolatedDir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void GraphService_PsgOrbitPositioningSeparatesNodesInSameGroup_AndRoundTripsEdits()
+    {
+        string isolatedDir = Path.Combine(Path.GetTempPath(), $"le-psg-orbits-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(isolatedDir);
+        try
+        {
+            var doc = new PassiveSkillGraphDocument(
+                Version: 3,
+                Kind: 0,
+                Orbits: [1, 6, 16, 16, 40],
+                Roots: [10],
+                Groups:
+                [
+                    new PassiveSkillGraphGroup(-2500f, 1800f, 0, 0, 0,
+                    [
+                        new PassiveSkillGraphNode(10, 0, 0, [11, 12, 13]),
+                        new PassiveSkillGraphNode(11, 1, 0, [12]),
+                        new PassiveSkillGraphNode(12, 1, 2, [13]),
+                        new PassiveSkillGraphNode(13, 2, 4, []),
+                    ]),
+                ]);
+            File.WriteAllBytes(Path.Combine(isolatedDir, "cluster.psg"), PassiveSkillGraphCodec.Instance.Write(doc));
+
+            using var ws = new EditorWorkspace(isolatedDir, allowWrites: true);
+            using var assets = new AssetService(ws);
+
+            GraphDocumentResult inspected = assets.Graph.Inspect("cluster.psg");
+            Assert.Equal(4, inspected.Nodes.Count);
+            Assert.Equal(5, inspected.Edges.Count);
+
+            // All 4 nodes in the same group must have distinct visual (X, Y) coordinates (no stacking).
+            var distinctCoords = inspected.Nodes.Select(n => (n.X, n.Y)).Distinct().ToList();
+            Assert.Equal(4, distinctCoords.Count);
+
+            // Orbit 0 is at group center (-2500, 1800); orbit 1 nodes are ~82 units away.
+            GraphNodeDto n10 = inspected.Nodes.Single(n => n.Id == "10");
+            GraphNodeDto n11 = inspected.Nodes.Single(n => n.Id == "11");
+            Assert.Equal(-2500.0, n10.X);
+            Assert.Equal(1800.0, n10.Y);
+            double dist11 = Math.Sqrt(Math.Pow(n11.X - n10.X, 2) + Math.Pow(n11.Y - n10.Y, 2));
+            Assert.InRange(dist11, 80.0, 84.0);
+
+            // Round-trip edit: add node + connect + validate PSG.
+            AssetOperationResult<GraphDocumentResult> addRes = assets.Graph.Edit("cluster.psg", new GraphEditRequest("add_node", NodeId: "14", GroupIndex: 0, Orbit: 2, OrbitIndex: 8));
+            Assert.True(addRes.Ok);
+            AssetOperationResult<GraphDocumentResult> connRes = assets.Graph.Edit("cluster.psg", new GraphEditRequest("connect_edge", NodeId: "13", TargetNodeId: "14"));
+            Assert.True(connRes.Ok);
+
+            PsgValidateResult val = assets.Psg.Validate("cluster.psg");
+            Assert.True(val.Valid);
+            Assert.Equal(5, val.NodeCount);
+            Assert.Equal(6, val.EdgeCount);
+        }
+        finally
+        {
+            try { Directory.Delete(isolatedDir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void GraphViewModel_NodeSearchByIdAndLabel_SelectsAndCentersCamera()
+    {
+        using var vm = MainWindowViewModel.CreateDefault(_workspaceDir, allowWrites: true);
+        GraphViewModel graphVm = vm.GraphEditor;
+        graphVm.UpdateViewportSize(1000, 800);
+
+        graphVm.LoadGraphByPath("zone.dgr");
+        Assert.Equal(2, graphVm.Nodes.Count);
+
+        // Search by ID
+        GraphNodeViewModel? byId = graphVm.SearchNodes("1");
+        Assert.NotNull(byId);
+        Assert.Equal("1", byId.Id);
+        Assert.Same(byId, graphVm.SelectedNode);
+        Assert.True(byId.IsSearchMatch);
+
+        // Search by label
+        string targetLabel = graphVm.Nodes[0].Label;
+        GraphNodeViewModel? byLabel = graphVm.SearchNodes(targetLabel);
+        Assert.NotNull(byLabel);
+        Assert.Equal(targetLabel, byLabel.Label);
+        Assert.Same(byLabel, graphVm.SelectedNode);
+
+        // Validate + Save to Workspace commands succeed without error
+        graphVm.ValidateGraphCommand.Execute(null);
+        Assert.Contains("VALID", graphVm.StatusMessage, StringComparison.OrdinalIgnoreCase);
+        graphVm.SaveToWorkspaceCommand.Execute(null);
+        Assert.Contains("Saved", graphVm.StatusMessage, StringComparison.OrdinalIgnoreCase);
+
+        // Workspace Explorer Open in Graph Editor jumps straight to Graph Editor with that exact file
+        vm.ActiveSection = EditorWorkspaceSection.AssetsVfs;
+        vm.SelectedAsset = vm.AssetEntries.First(a => a.VirtualPath.EndsWith(".psg", StringComparison.OrdinalIgnoreCase));
+        Assert.True(vm.CanOpenInGraphEditor);
+        vm.OpenSelectedInGraphEditorCommand.Execute(null);
+        Assert.Equal(EditorWorkspaceSection.GraphsLayouts, vm.ActiveSection);
+        Assert.Equal(vm.SelectedAsset.VirtualPath, graphVm.SelectedGraphAsset!.VirtualPath);
     }
 
     // -------------------------------------------------------------------------
