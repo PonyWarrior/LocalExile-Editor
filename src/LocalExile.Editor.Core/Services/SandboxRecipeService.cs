@@ -180,12 +180,24 @@ public sealed class SandboxRecipeService
 
             _assets.Graph.InvalidatePassiveSkillMetadataCache();
 
-            // 4. Optional server DB sync
+            // 4. Optional server DB sync (PassiveSkills row + passive_graph_* topology tables)
             string syncNote = string.Empty;
             if (serverPassiveSync is { IsConfigured: true })
             {
                 ServerPassiveSyncResult sync = serverPassiveSync.SyncPassiveSkillEffect(updateRes.Data, allowInsert: true);
-                syncNote = sync.Synced ? " Synced to server DB." : $" Server DB sync skipped: {sync.Message}";
+                byte[] updatedPsgBytes = _assets.Workspace.ReadBytes(psgPath, out _);
+                PassiveSkillGraphDocument updatedPsg = PassiveSkillGraphCodec.Instance.Parse(updatedPsgBytes, psgPath);
+                ServerPassiveGraphSyncResult graphSync = serverPassiveSync.SyncGraphToServerDb(
+                    psgPath,
+                    updatedPsg,
+                    updatedPsgBytes,
+                    id => _assets.Data.GetPassiveSkillEffect(id));
+
+                syncNote = sync.Synced && graphSync.Synced
+                    ? " Synced passive skill & graph to server client.db."
+                    : sync.Synced
+                        ? " Synced to server DB."
+                        : $" Server DB sync skipped: {sync.Message}";
             }
 
             string statLine = _assets.StatDescriptions.FormatStat(statId, request.StatValue);

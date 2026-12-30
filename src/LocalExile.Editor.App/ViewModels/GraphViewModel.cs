@@ -910,10 +910,12 @@ public sealed class GraphViewModel : ViewModelBase
     public bool CanResetToDefault =>
         SelectedGraphAsset is not null
         && (_assets.Revisions.CanResetToStock(SelectedGraphAsset.VirtualPath)
-            || (IsPsgLoaded && CanResetPassiveSkillsToDefault));
+            || (IsPsgLoaded
+                && (CanResetPassiveSkillsToDefault
+                    || (_serverPassiveSync is { IsConfigured: true } && _serverPassiveSync.HasGraphBackup(SelectedGraphAsset.VirtualPath)))));
     public bool CanResetPassiveSkillsToDefault =>
         _assets.Revisions.CanResetToStock(DataTableService.PassiveSkillsDatPath)
-        || (_serverPassiveSync is { HasBackups: true });
+        || (_serverPassiveSync is { HasPassiveRowBackups: true });
     public bool CanRestartServer => _canRestartServer?.Invoke() ?? false;
     public bool IsServerDbSyncConfigured => _serverPassiveSync is { IsConfigured: true };
 
@@ -1960,9 +1962,19 @@ public sealed class GraphViewModel : ViewModelBase
                 if (res.Ok)
                 {
                     UpdateSelectedAssetSource("workspace");
+                    ServerPassiveGraphSyncResult? graphSync = TrySyncPsgToServerDb(path, doc, bytes);
                     RefreshRevisions();
+                    NotifyPassiveSkillsResetState();
                     _onTransactionChanged();
-                    StatusMessage = $"Saved '{path}' to workspace ({res.TransactionId}).";
+                    StatusMessage = graphSync switch
+                    {
+                        { Synced: true } =>
+                            $"Saved & synced passive graph '{graphSync.GraphName}' ({graphSync.NodesWritten:N0} nodes) to server client.db — click Restart Server & Restart Client to test.",
+                        { Attempted: true, Synced: false } =>
+                            $"Saved '{path}' to workspace ({res.TransactionId}), but server client.db graph sync failed: {graphSync.Message}",
+                        _ =>
+                            $"Saved '{path}' to workspace ({res.TransactionId}).",
+                    };
                 }
                 else
                 {
@@ -2042,14 +2054,18 @@ public sealed class GraphViewModel : ViewModelBase
             RestoreRevisionResult res = _assets.Revisions.RestoreRevision(path, targetId);
             UpdateSelectedAssetSource("workspace");
             ReloadCurrentGraphPreservingView(previousNodeId);
+            ServerPassiveGraphSyncResult? graphSync = IsPsgLoaded ? TrySyncPsgToServerDb(path) : null;
+            NotifyPassiveSkillsResetState();
             _onTransactionChanged();
 
             if (IsPsgLoaded)
             {
                 bool live = _isLiveMode?.Invoke() ?? false;
-                StatusMessage = live
-                    ? $"{res.Message} Live Mode: restart client to reload .psg in-game."
-                    : $"{res.Message} Restart client if PoE is running to apply .psg changes.";
+                StatusMessage = graphSync is { Synced: true }
+                    ? $"{res.Message} Synced passive graph '{graphSync.GraphName}' to server client.db — click Restart Server & Restart Client to apply."
+                    : live
+                        ? $"{res.Message} Live Mode: restart client to reload .psg in-game."
+                        : $"{res.Message} Restart client if PoE is running to apply .psg changes.";
             }
             else
             {
@@ -2085,6 +2101,7 @@ public sealed class GraphViewModel : ViewModelBase
             ResetToStockResult res = _assets.Revisions.ResetToStockDefault(path);
             ResetToStockResult? passiveRes = null;
             ServerPassiveResetResult? serverReset = null;
+            ServerPassiveResetResult? serverGraphReset = null;
 
             if (isPsg)
             {
@@ -2093,23 +2110,34 @@ public sealed class GraphViewModel : ViewModelBase
                     passiveRes = _assets.Revisions.ResetToStockDefault(DataTableService.PassiveSkillsDatPath);
                 }
 
-                if (_serverPassiveSync is { IsConfigured: true, HasBackups: true })
+                if (_serverPassiveSync is { IsConfigured: true })
                 {
-                    serverReset = _serverPassiveSync.RestoreStockRows();
+                    if (_serverPassiveSync.HasGraphBackup(path))
+                    {
+                        serverGraphReset = _serverPassiveSync.RestoreStockGraph(path);
+                    }
+
+                    if (_serverPassiveSync.HasPassiveRowBackups)
+                    {
+                        serverReset = _serverPassiveSync.RestoreStockRows();
+                    }
                 }
             }
 
             bool psgReset = res.ResetPerformed;
             bool passiveReset = passiveRes is { ResetPerformed: true };
             bool serverRestored = serverReset is { Restored: true, RowsRestored: > 0 };
+            bool serverGraphRestored = serverGraphReset is { Restored: true, RowsRestored: > 0 };
 
-            if (!psgReset && !passiveReset && !serverRestored)
+            if (!psgReset && !passiveReset && !serverRestored && !serverGraphRestored)
             {
                 RefreshRevisions();
                 NotifyPassiveSkillsResetState();
-                StatusMessage = serverReset is { Restored: false }
-                    ? $"{res.Message} {serverReset.Message}"
-                    : res.Message;
+                StatusMessage = serverGraphReset is { Restored: false }
+                    ? $"{res.Message} {serverGraphReset.Message}"
+                    : serverReset is { Restored: false }
+                        ? $"{res.Message} {serverReset.Message}"
+                        : res.Message;
                 return;
             }
 
@@ -2118,7 +2146,7 @@ public sealed class GraphViewModel : ViewModelBase
                 UpdateSelectedAssetSource("stock");
             }
 
-            if (isPsg && (passiveReset || serverRestored))
+            if (isPsg && (passiveReset || serverRestored || serverGraphRestored))
             {
                 _assets.Graph.InvalidatePassiveSkillMetadataCache();
             }
@@ -2130,7 +2158,7 @@ public sealed class GraphViewModel : ViewModelBase
             if (isPsg)
             {
                 bool live = _isLiveMode?.Invoke() ?? false;
-                var resetParts = new List<string>(3);
+                var resetParts = new List<string>(4);
                 if (psgReset)
                 {
                     resetParts.Add($"'{path}'");
@@ -2141,24 +2169,33 @@ public sealed class GraphViewModel : ViewModelBase
                     resetParts.Add("PassiveSkills.datc64");
                 }
 
+                if (serverGraphRestored && serverGraphReset is not null)
+                {
+                    resetParts.Add($"server client.db graph ({serverGraphReset.RowsRestored:N0} nodes)");
+                }
+
                 if (serverRestored && serverReset is not null)
                 {
                     resetParts.Add($"server game.db ({serverReset.RowsRestored} row(s))");
                 }
 
-                string summary = psgReset && !passiveReset && !serverRestored
+                string summary = psgReset && !passiveReset && !serverRestored && !serverGraphRestored
                     ? res.Message
                     : $"Reset {string.Join(" + ", resetParts)} to stock default.";
 
-                string warning = serverReset is { Restored: false } ? $" Warning: {serverReset.Message}" : string.Empty;
-                string restartNote = serverRestored
+                string warning = serverGraphReset is { Restored: false }
+                    ? $" Warning: {serverGraphReset.Message}"
+                    : serverReset is { Restored: false }
+                        ? $" Warning: {serverReset.Message}"
+                        : string.Empty;
+                string restartNote = (serverRestored || serverGraphRestored)
                     ? "Restart Server + Client to apply in-game."
                     : live
                         ? "Live Mode: restart client (click Restart Client) to reload stock assets in-game."
                         : "Restart client if PoE is running to reload stock assets.";
 
                 string finalMessage = $"{summary}{warning} {restartNote}";
-                if (passiveReset || serverRestored)
+                if (passiveReset || serverRestored || serverGraphRestored)
                 {
                     SetPassiveEffectStatus(finalMessage);
                 }
@@ -2175,6 +2212,40 @@ public sealed class GraphViewModel : ViewModelBase
         catch (Exception ex)
         {
             StatusMessage = $"Reset to default error: {ex.Message}";
+        }
+    }
+
+    private ServerPassiveGraphSyncResult? TrySyncPsgToServerDb(
+        string virtualPath,
+        PassiveSkillGraphDocument? parsedDoc = null,
+        byte[]? rawBytes = null)
+    {
+        if (_serverPassiveSync is not { IsConfigured: true }
+            || string.IsNullOrWhiteSpace(virtualPath)
+            || !virtualPath.EndsWith(".psg", StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        try
+        {
+            byte[] bytes = rawBytes ?? _assets.Workspace.ReadBytes(virtualPath, out _);
+            PassiveSkillGraphDocument doc = parsedDoc ?? PassiveSkillGraphCodec.Instance.Parse(bytes, virtualPath);
+            return _serverPassiveSync.SyncGraphToServerDb(
+                virtualPath,
+                doc,
+                bytes,
+                id => _assets.Data.GetPassiveSkillEffect(id));
+        }
+        catch (Exception ex)
+        {
+            return new ServerPassiveGraphSyncResult(
+                Attempted: true,
+                Synced: false,
+                GraphName: ServerPassiveSyncService.ResolveWellKnownGraphName(virtualPath),
+                NodesWritten: 0,
+                GroupsWritten: 0,
+                Message: ex.Message);
         }
     }
 
@@ -2691,6 +2762,10 @@ public sealed class GraphViewModel : ViewModelBase
                 ApplyDocument(res.Data);
                 SelectNode(prevId);
                 UpdateSelectedAssetSource("workspace");
+                if (IsPsgLoaded)
+                {
+                    TrySyncPsgToServerDb(SelectedGraphAsset.VirtualPath);
+                }
                 RefreshRevisions();
                 _onTransactionChanged();
                 StatusMessage = IsSpatialGraphLoaded && SelectedNode is { HasRawCoords: true }
@@ -2739,6 +2814,11 @@ public sealed class GraphViewModel : ViewModelBase
             {
                 ApplyDocument(res.Data);
                 UpdateSelectedAssetSource("workspace");
+                if (IsPsgLoaded)
+                {
+                    TrySyncPsgToServerDb(SelectedGraphAsset.VirtualPath);
+                    NotifyPassiveSkillsResetState();
+                }
                 RefreshRevisions();
                 _onTransactionChanged();
                 StatusMessage = $"Added node to '{SelectedGraphAsset.VirtualPath}' ({Nodes.Count:N0} total).";
@@ -2773,6 +2853,10 @@ public sealed class GraphViewModel : ViewModelBase
             {
                 ApplyDocument(res.Data);
                 UpdateSelectedAssetSource("workspace");
+                if (IsPsgLoaded)
+                {
+                    TrySyncPsgToServerDb(SelectedGraphAsset.VirtualPath);
+                }
                 RefreshRevisions();
                 _onTransactionChanged();
                 StatusMessage = $"Removed node '{id}'.";
@@ -2891,6 +2975,10 @@ public sealed class GraphViewModel : ViewModelBase
                 ApplyDocument(lastDoc);
                 SelectNodes(selectedSnapshot);
                 UpdateSelectedAssetSource("workspace");
+                if (IsPsgLoaded)
+                {
+                    TrySyncPsgToServerDb(SelectedGraphAsset.VirtualPath);
+                }
                 RefreshRevisions();
                 _onTransactionChanged();
                 StatusMessage = $"Moved {movedCount} node(s).";
@@ -2983,6 +3071,7 @@ public sealed class GraphViewModel : ViewModelBase
                             }
                         }
 
+                        TrySyncPsgToServerDb(SelectedGraphAsset.VirtualPath);
                         NotifyPassiveSkillsResetState();
                     }
                 }
@@ -3215,6 +3304,10 @@ public sealed class GraphViewModel : ViewModelBase
                 SelectNode(srcId);
                 ConnectTargetNodeIdInput = string.Empty;
                 UpdateSelectedAssetSource("workspace");
+                if (IsPsgLoaded)
+                {
+                    TrySyncPsgToServerDb(SelectedGraphAsset.VirtualPath);
+                }
                 RefreshRevisions();
                 _onTransactionChanged();
                 StatusMessage = $"Connected '{srcId}' -> '{dstId}'.";
@@ -3251,6 +3344,10 @@ public sealed class GraphViewModel : ViewModelBase
                 ApplyDocument(res.Data);
                 SelectNode(srcId);
                 UpdateSelectedAssetSource("workspace");
+                if (IsPsgLoaded)
+                {
+                    TrySyncPsgToServerDb(SelectedGraphAsset.VirtualPath);
+                }
                 RefreshRevisions();
                 _onTransactionChanged();
                 StatusMessage = $"Disconnected '{srcId}' -x- '{dstId}'.";
@@ -3285,6 +3382,10 @@ public sealed class GraphViewModel : ViewModelBase
             {
                 ApplyDocument(res.Data);
                 UpdateSelectedAssetSource("workspace");
+                if (IsPsgLoaded)
+                {
+                    TrySyncPsgToServerDb(SelectedGraphAsset.VirtualPath);
+                }
                 RefreshRevisions();
                 _onTransactionChanged();
                 StatusMessage = $"Removed node '{id}'.";
@@ -3321,6 +3422,10 @@ public sealed class GraphViewModel : ViewModelBase
                 ApplyDocument(res.Data);
                 SelectNode(id);
                 UpdateSelectedAssetSource("workspace");
+                if (IsPsgLoaded)
+                {
+                    TrySyncPsgToServerDb(SelectedGraphAsset.VirtualPath);
+                }
                 RefreshRevisions();
                 _onTransactionChanged();
                 StatusMessage = $"Reset position of node '{id}'.";
@@ -3512,6 +3617,10 @@ public sealed class GraphViewModel : ViewModelBase
                 EditPropertyValue = updatedProp?.Value ?? propValue;
 
                 UpdateSelectedAssetSource("workspace");
+                if (IsPsgLoaded)
+                {
+                    TrySyncPsgToServerDb(SelectedGraphAsset.VirtualPath);
+                }
                 RefreshRevisions();
                 _onTransactionChanged();
                 StatusMessage = $"Updated '{propKey}' on node '{targetSelectId}'.";

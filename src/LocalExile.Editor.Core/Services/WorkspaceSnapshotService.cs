@@ -303,12 +303,24 @@ public sealed class WorkspaceSnapshotService
             }
 
             int serverRestored = 0;
-            if (serverPassiveSync is { IsConfigured: true, HasBackups: true })
+            if (serverPassiveSync is { IsConfigured: true })
             {
-                ServerPassiveResetResult srv = serverPassiveSync.RestoreStockRows();
-                if (srv.Restored)
+                if (serverPassiveSync.HasPassiveRowBackups)
                 {
-                    serverRestored = srv.RowsRestored;
+                    ServerPassiveResetResult srv = serverPassiveSync.RestoreStockRows();
+                    if (srv.Restored)
+                    {
+                        serverRestored += srv.RowsRestored;
+                    }
+                }
+
+                if (serverPassiveSync.HasGraphBackups)
+                {
+                    ServerPassiveResetResult graphSrv = serverPassiveSync.RestoreStockGraphs();
+                    if (graphSrv.Restored)
+                    {
+                        serverRestored += graphSrv.RowsRestored;
+                    }
                 }
             }
 

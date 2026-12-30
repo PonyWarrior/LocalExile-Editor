@@ -231,9 +231,16 @@ public sealed class ChangesSummaryViewModel : ViewModelBase
             if (string.Equals(virtualPath, DataTableService.PassiveSkillsDatPath, StringComparison.OrdinalIgnoreCase))
             {
                 _assets.Graph.InvalidatePassiveSkillMetadataCache();
-                if (_serverPassiveSync is { IsConfigured: true, HasBackups: true })
+                if (_serverPassiveSync is { IsConfigured: true, HasPassiveRowBackups: true })
                 {
                     _serverPassiveSync.RestoreStockRows();
+                }
+            }
+            else if (virtualPath.EndsWith(".psg", StringComparison.OrdinalIgnoreCase))
+            {
+                if (_serverPassiveSync is { IsConfigured: true } && _serverPassiveSync.HasGraphBackup(virtualPath))
+                {
+                    _serverPassiveSync.RestoreStockGraph(virtualPath);
                 }
             }
 

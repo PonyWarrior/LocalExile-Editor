@@ -461,7 +461,8 @@ public sealed partial class DataTableService
         layout.Schema.TryResolveColumn("IsAtlasSkill", out Dat64ColumnSchema? isAtlasCol);
         int templateIdx = SelectPassiveTemplateRow(table, layout, isAtlasCol, isAtlasSkill);
 
-        string customId = $"custom_passive_{passiveSkillGraphId}";
+        string idPrefix = isAtlasSkill ? "atlas_custom_passive_" : "custom_passive_";
+        string customId = $"{idPrefix}{passiveSkillGraphId}";
         if (layout.IdCol is not null)
         {
             var existingIdStrings = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -477,7 +478,7 @@ public sealed partial class DataTableService
             int suffix = 2;
             while (existingIdStrings.Contains(customId))
             {
-                customId = $"custom_passive_{passiveSkillGraphId}_{suffix++}";
+                customId = $"{idPrefix}{passiveSkillGraphId}_{suffix++}";
             }
         }
 
