@@ -118,7 +118,15 @@ public sealed class EditorWorkspace : IDisposable
             throw new EditorException(EditorErrorCodes.PathOutsideWorkspace, $"Asset path contains invalid control characters: '{virtualPath}'.");
         }
 
-        string normalized = virtualPath.Replace('\\', '/').Trim();
+        string raw = virtualPath.Replace('\\', '/');
+        if (OperatingSystem.IsWindows() && (raw.EndsWith('.') || raw.EndsWith(' ')))
+        {
+            throw new EditorException(
+                EditorErrorCodes.PathOutsideWorkspace,
+                $"Trailing dot or space in path segment is forbidden on Windows: '{virtualPath}'.");
+        }
+
+        string normalized = raw.Trim();
         if (normalized.StartsWith('/') || normalized.Contains(':') || Path.IsPathRooted(virtualPath))
         {
             throw new EditorException(EditorErrorCodes.PathOutsideWorkspace, $"Absolute or rooted path is forbidden: '{virtualPath}'.");
