@@ -164,7 +164,190 @@ public static class McpToolCatalog
 
         Tool("workspace_discard", "Discard all uncommitted staged edits in WorkspaceTransactionLog without touching disk (requires --allow-writes).", false, false,
             Props()),
+
+        Tool("dat_edit_cell", "Validate and edit a single scalar cell in a .datc64/.datcl64 binary table with round-trip verification and undo recording (requires --allow-writes).", false, false,
+            Props(("path", "string", "Virtual path to .datc64/.datcl64 file."), ("rowIndex", "integer", "Zero-based row index."), ("columnName", "string", "Target column name."), ("value", "string", "New cell value as string (null or empty where permitted)."), ("tableName", "string", "Optional table name override."), ("dryRun", "boolean", "Validate and preview diff without writing (default false).")),
+            "path", "rowIndex", "columnName"),
+
+        Tool("passive_skill_edit", "Edit a passive skill's name and up to 5 stat slots in Data/PassiveSkills.datc64 with round-trip verification and undo recording (requires --allow-writes).", false, false,
+            new JsonObject
+            {
+                ["passiveSkillGraphId"] = Prop("integer", "PassiveSkillGraphId (1..65535) identifying the passive node."),
+                ["name"] = Prop("string", "Display name for the passive skill."),
+                ["stats"] = ArrayProp("List of stat entries ({ statId, value }) to assign to the passive skill.", new JsonObject
+                {
+                    ["type"] = "object",
+                    ["properties"] = Props(("statId", "string", "Stat ID from Stats.datc64."), ("value", "integer", "Integer stat value.")),
+                    ["required"] = new JsonArray("statId", "value"),
+                }),
+                ["dryRun"] = Prop("boolean", "Validate and preview diff without writing (default false)."),
+            },
+            "passiveSkillGraphId", "name", "stats"),
+
+        Tool("workspace_batch_edit", "Atomically apply multiple file edits in a single undoable transaction, or preview combined semantic diff and reload impact in dryRun plan mode (requires --allow-writes when dryRun is false).", false, false,
+            new JsonObject
+            {
+                ["edits"] = ArrayProp("Ordered list of file edits to validate and apply atomically.", new JsonObject
+                {
+                    ["type"] = "object",
+                    ["properties"] = Props(
+                        ("path", "string", "Virtual asset path."),
+                        ("text", "string", "Full replacement text."),
+                        ("base64", "string", "Full replacement binary bytes (base64)."),
+                        ("find", "string", "Exact substring to replace in existing text."),
+                        ("replace", "string", "Replacement substring.")),
+                    ["required"] = new JsonArray("path"),
+                }),
+                ["description"] = Prop("string", "Optional transaction description."),
+                ["dryRun"] = Prop("boolean", "Plan mode: validate all edits and return combined semantic diff + reloadImpact without writing (default false)."),
+            },
+            "edits"),
+
+        Tool("workspace_snapshot_create", "Capture all current workspace override files into a named snapshot under .le-editor-snapshots/ (requires --allow-writes).", false, false,
+            Props(("name", "string", "Snapshot name."), ("description", "string", "Optional snapshot description.")),
+            "name"),
+
+        Tool("workspace_snapshot_list", "List all saved workspace snapshots.", true, false,
+            Props()),
+
+        Tool("workspace_snapshot_restore", "Restore a saved workspace snapshot after taking an automatic safety snapshot of current overrides (requires --allow-writes).", false, true,
+            Props(("snapshotIdOrName", "string", "Snapshot ID or name to restore.")),
+            "snapshotIdOrName"),
+
+        Tool("workspace_snapshot_delete", "Delete a saved workspace snapshot by ID or name (requires --allow-writes).", false, true,
+            Props(("snapshotIdOrName", "string", "Snapshot ID or name to delete.")),
+            "snapshotIdOrName"),
+
+        Tool("workspace_reset_all", "Reset all workspace override files to stock defaults (with automatic safety backup snapshot and optional server DB restore; requires --allow-writes).", false, true,
+            Props(("serverDbPath", "string", "Optional server SQLite DB path (client.db) to also restore stock passive rows/graphs."))),
+
+        Tool("workspace_changes_summary", "Build a human-readable summary of all modified workspace files vs stock Bundles2 including reload impact.", true, false,
+            Props()),
+
+        Tool("revisions_list", "List persistent per-file revision history snapshots for a virtual asset path.", true, false,
+            Props(("path", "string", "Virtual asset path.")),
+            "path"),
+
+        Tool("revisions_restore", "Restore a previous persistent revision of a virtual asset path (taking a pre-restore backup; requires --allow-writes).", false, false,
+            Props(("path", "string", "Virtual asset path."), ("revisionId", "string", "Revision ID to restore.")),
+            "path", "revisionId"),
+
+        Tool("asset_reset_to_stock", "Reset a single workspace override back to its stock Bundles2 version (recording a backup revision; requires --allow-writes).", false, true,
+            Props(("path", "string", "Virtual asset path."), ("allowDeleteWorkspaceOnly", "boolean", "Allow deleting a workspace-only file with no stock counterpart (default false).")),
+            "path"),
+
+        Tool("mod_package", "Run preflight validation and package workspace overrides into a LocalExile mod folder and optional .zip with mod.json and .datpatch.json (requires --allow-writes).", false, false,
+            Props(
+                ("id", "string", "Unique mod identifier."),
+                ("outputDirectory", "string", "Target output directory path."),
+                ("name", "string", "Optional display name (defaults to id)."),
+                ("version", "string", "Optional semver version (default 1.0.0)."),
+                ("author", "string", "Optional author name (default Modder)."),
+                ("description", "string", "Optional mod description."),
+                ("minClientVersion", "string", "Optional minimum client version (default 0.5.0)."),
+                ("createZip", "boolean", "Also emit a distributable .zip archive (default false)."),
+                ("convertDatToPatchJson", "boolean", "Convert modified .datc64 tables into minimal .datpatch.json patches (default true)."),
+                ("serverDbPath", "string", "Optional server DB path to include in preflight validation.")),
+            "id", "outputDirectory"),
+
+        Tool("dat_patch_export", "Export minimal LECE .datpatch.json diff for one modified .datc64 table (when path is set) or all modified workspace tables.", true, false,
+            Props(("path", "string", "Optional virtual path to a specific modified .datc64 table."), ("modId", "string", "Mod ID for the exported patch document (default workspace-mod)."))),
+
+        Tool("mod_conflicts", "Analyze workspace overrides for conflicts against another mod folder and/or drift against stock Bundles2.", true, false,
+            Props(("otherModFolder", "string", "Optional path to another mod folder to compare against."))),
+
+        Tool("asset_find_usages", "Search cross-references for a stat ID, passive skill ID/graph ID, base item ID, or asset path across .datc64, .psg, and text assets.", true, false,
+            Props(("query", "string", "Stat ID, passive ID, item ID, or asset path to search for."), ("includeStock", "boolean", "Also scan stock Bundles2 tables and assets (default true)."), ("maxResults", "integer", "Max usage hits to return (default 200).")),
+            "query"),
+
+        Tool("workspace_preflight", "Validate all workspace override files with their codecs, PSG<->PassiveSkills cross-checks, and optional server DB quick_check; optionally revert broken overrides.", true, false,
+            Props(("serverDbPath", "string", "Optional server SQLite DB path to verify with PRAGMA quick_check."), ("revertBroken", "boolean", "Revert broken workspace overrides to stock (requires --allow-writes, default false)."))),
+
+        Tool("server_passive_sync", "Synchronize edited passive skill effects and/or a .psg graph into a LocalExile server SQLite database (client.db) with automatic stock backup (requires --allow-writes).", false, false,
+            Props(
+                ("serverDbPath", "string", "Path to server SQLite database (client.db / game.db)."),
+                ("mode", "string", "Sync mode: passive, graph, or both (auto-detected if omitted)."),
+                ("passiveSkillGraphId", "integer", "PassiveSkillGraphId to sync from Data/PassiveSkills.datc64."),
+                ("psgPath", "string", "Virtual path to .psg graph to sync (e.g. metadata/passiveskillgraph.psg)."),
+                ("allowInsert", "boolean", "Allow inserting a new PassiveSkills row if missing in server DB (default false).")),
+            "serverDbPath"),
+
+        Tool("server_passive_restore", "Restore backed-up stock PassiveSkills rows and/or passive graphs in a server SQLite database (requires --allow-writes).", false, true,
+            Props(
+                ("serverDbPath", "string", "Path to server SQLite database (client.db / game.db)."),
+                ("scope", "string", "Restore scope: all, rows, graphs, or graph (default all)."),
+                ("psgPath", "string", "Virtual path to .psg graph when scope is 'graph'.")),
+            "serverDbPath"),
+
+        Tool("workspace_reload_impact", "Classify modified workspace files (or explicit paths) into Hot-Reloadable, Client Restart, or Server Restart impact.", true, false,
+            new JsonObject
+            {
+                ["paths"] = ArrayProp("Optional list of virtual asset paths to classify. If omitted, classifies all current workspace override files.", new JsonObject { ["type"] = "string" }),
+            }),
+
+        Tool("stat_descriptions_search", "Search PoE stats by plain-English stat description text or internal Stats.Id.", true, false,
+            Props(("query", "string", "Search query matching English stat descriptions or stat IDs."), ("limit", "integer", "Max results to return (default 50)."))),
+
+        Tool("stat_descriptions_format", "Format one or more (statId, value) pairs into authentic PoE English tooltip lines.", true, false,
+            new JsonObject
+            {
+                ["statId"] = Prop("string", "Single stat ID to format (used when 'stats' is omitted)."),
+                ["value"] = Prop("integer", "Integer value for single statId (default 0)."),
+                ["stats"] = ArrayProp("Optional array of { statId, value } pairs to format together (combines multi-stat descriptions).", new JsonObject
+                {
+                    ["type"] = "object",
+                    ["properties"] = Props(("statId", "string", "Stat ID."), ("value", "integer", "Integer stat value.")),
+                    ["required"] = new JsonArray("statId", "value"),
+                }),
+            }),
+
+        Tool("sandbox_recipe_run", "Execute a validated starter modding recipe (create_custom_keystone, buff_passive_skill, swap_loading_screen; requires --allow-writes).", false, false,
+            Props(
+                ("recipe", "string", "Recipe ID: create_custom_keystone, buff_passive_skill, or swap_loading_screen."),
+                ("name", "string", "Keystone name (create_custom_keystone)."),
+                ("statId", "string", "Stat ID from Stats.datc64 (create_custom_keystone)."),
+                ("statValue", "integer", "Stat value (create_custom_keystone)."),
+                ("psgPath", "string", "Target .psg path (default metadata/passiveskillgraph.psg)."),
+                ("groupX", "number", "Optional group X coordinate (create_custom_keystone)."),
+                ("groupY", "number", "Optional group Y coordinate (create_custom_keystone)."),
+                ("connectToNodeId", "integer", "Optional existing node ID to connect to (create_custom_keystone)."),
+                ("passiveSkillGraphId", "integer", "Target PassiveSkillGraphId (buff_passive_skill)."),
+                ("multiplier", "number", "Stat value multiplier (buff_passive_skill, default 1.0)."),
+                ("flatBonus", "integer", "Flat bonus added to each stat (buff_passive_skill, default 0)."),
+                ("extraStatId", "string", "Optional extra stat ID to append (buff_passive_skill)."),
+                ("extraStatValue", "integer", "Value for extraStatId (buff_passive_skill, default 0)."),
+                ("targetVirtualPath", "string", "Target DDS path (swap_loading_screen)."),
+                ("imageBase64", "string", "Optional replacement image bytes in base64 (swap_loading_screen)."),
+                ("modName", "string", "Optional mod name metadata (swap_loading_screen)."),
+                ("notes", "string", "Optional notes metadata (swap_loading_screen)."),
+                ("serverDbPath", "string", "Optional server DB path to sync passive/graph changes.")),
+            "recipe"),
     ];
+
+    private static readonly Lazy<Dictionary<string, McpToolDefinition>> ByName = new(
+        () => All.ToDictionary(static t => t.Name, StringComparer.Ordinal));
+
+    public static bool TryGet(string name, out McpToolDefinition definition)
+        => ByName.Value.TryGetValue(name, out definition!);
+
+    private static JsonObject Prop(string? type, string description)
+    {
+        var prop = new JsonObject();
+        if (!string.IsNullOrEmpty(type))
+        {
+            prop["type"] = type;
+        }
+
+        prop["description"] = description;
+        return prop;
+    }
+
+    private static JsonObject ArrayProp(string description, JsonObject itemSchema) => new()
+    {
+        ["type"] = "array",
+        ["description"] = description,
+        ["items"] = itemSchema,
+    };
 
     private static McpToolDefinition Tool(string name, string description, bool readOnly, bool destructive, JsonObject properties, params string[] required)
     {
