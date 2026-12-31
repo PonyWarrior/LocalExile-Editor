@@ -20,7 +20,11 @@ public sealed record DatInspectResult(
     int RowStride,
     int VariableSectionBytes,
     IReadOnlyList<DatColumnInfo> Columns,
-    IReadOnlyList<Dictionary<string, object?>> Rows);
+    IReadOnlyList<Dictionary<string, object?>> Rows,
+    int Offset = 0,
+    int? NextOffset = null,
+    bool HasMore = false,
+    int MatchedCount = 0);
 
 public sealed record DatCellEditResult(
     string VirtualPath,
@@ -29,6 +33,54 @@ public sealed record DatCellEditResult(
     string ColumnType,
     string? BeforeValue,
     string? AfterValue);
+
+public sealed record DatRowInsertResult(
+    string VirtualPath,
+    string TableName,
+    int InsertedRowIndex,
+    int NewRowCount,
+    int? TemplateRowIndex);
+
+public sealed record DatRowDeleteResult(
+    string VirtualPath,
+    string TableName,
+    int DeletedRowIndex,
+    int NewRowCount);
+
+public sealed record DatArrayCellEditResult(
+    string VirtualPath,
+    int RowIndex,
+    string ColumnName,
+    string ElementType,
+    IReadOnlyList<string> BeforeValues,
+    IReadOnlyList<string> AfterValues);
+
+public sealed record ModStatSlotValue(
+    int SlotIndex,
+    string StatId,
+    int StatRowIndex,
+    int MinValue,
+    int MaxValue,
+    string? StatText = null);
+
+public sealed record ModEffectInfo(
+    int RowIndex,
+    string Id,
+    string Name,
+    int? Level,
+    IReadOnlyList<ModStatSlotValue> Stats,
+    int MaxStatSlots);
+
+public sealed record ModStatEditItem(
+    string StatId,
+    int MinValue,
+    int MaxValue);
+
+public sealed record ModEffectUpdateRequest(
+    int RowIndex,
+    string Name,
+    int? Level,
+    IReadOnlyList<ModStatEditItem> Stats);
 
 public sealed record SqliteColumnInfo(string Name, string Type, bool NotNull, bool PrimaryKey);
 
@@ -79,8 +131,10 @@ public sealed record PassiveSkillEffectUpdateRequest(
 public sealed partial class DataTableService
 {
     public const string PassiveSkillsDatPath = "data/passiveskills.datc64";
+    public const string ModsDatPath = "data/mods.datc64";
     public const string StatsDatPath = "data/stats.datc64";
     public const int MaxPassiveStatSlots = 5;
+    public const int MaxModStatSlots = 6;
 
     private static readonly string[] PassiveStatValueColumnNames =
         ["Stat1Value", "Stat2Value", "Stat3Value", "Stat4Value", "Stat5Value"];
@@ -93,6 +147,9 @@ public sealed partial class DataTableService
     private readonly DocumentSession _session;
     private readonly object _statsCatalogLock = new();
     private StatsCatalogCache? _statsCatalogCache;
+
+    /// <summary>Optional external directory (or single JSON file) overriding/extending the built-in 3.29 DAT64 schema registry.</summary>
+    public string? DefaultSchemaDirectory { get; set; }
 
     [GeneratedRegex(@"\b(ATTACH|DETACH|VACUUM|PRAGMA|LOAD_EXTENSION|BEGIN|COMMIT|END|ROLLBACK|SAVEPOINT|RELEASE)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex DangerousSqlRegex();
@@ -754,7 +811,74 @@ public sealed partial class DataTableService
             ? "(none)"
             : string.Join(", ", stats.Select(static s => $"{s.StatId}={s.Value}"));
 
-    public DatInspectResult InspectDat(string virtualPath, string? tableName = null, int offset = 0, int limit = 50, string? filter = null)
+    public Dat64SchemaRegistry ResolveSchemaRegistry(string? schemaDir = null)
+    {
+        string? effectiveDir = !string.IsNullOrWhiteSpace(schemaDir) ? schemaDir.Trim() : DefaultSchemaDirectory;
+        Dat64SchemaRegistry baseRegistry = Dat64SchemaRegistry.LoadDefault329();
+        if (string.IsNullOrWhiteSpace(effectiveDir))
+        {
+            return baseRegistry;
+        }
+
+        var combined = new Dictionary<string, Dat64TableSchema>(baseRegistry.Tables, StringComparer.OrdinalIgnoreCase);
+
+        if (File.Exists(effectiveDir))
+        {
+            MergeSchemaFileInto(effectiveDir, combined);
+            return new Dat64SchemaRegistry(combined);
+        }
+
+        if (Directory.Exists(effectiveDir))
+        {
+            foreach (string jsonFile in Directory.EnumerateFiles(effectiveDir, "*.json", SearchOption.TopDirectoryOnly)
+                .OrderBy(static p => p, StringComparer.OrdinalIgnoreCase))
+            {
+                MergeSchemaFileInto(jsonFile, combined);
+            }
+
+            return new Dat64SchemaRegistry(combined);
+        }
+
+        throw new EditorException(EditorErrorCodes.NotFound, $"External schema path not found: '{effectiveDir}'.");
+    }
+
+    private static void MergeSchemaFileInto(string jsonFile, Dictionary<string, Dat64TableSchema> combined)
+    {
+        string raw = File.ReadAllText(jsonFile);
+        Dat64SchemaRegistry loaded;
+        try
+        {
+            loaded = Dat64SchemaRegistry.LoadFromJson(raw);
+        }
+        catch
+        {
+            // Support single-table schema JSON objects by wrapping into { "tables": [ ... ] }.
+            string trimmed = raw.Trim();
+            if (trimmed.StartsWith('{') && !trimmed.Contains("\"tables\"", StringComparison.OrdinalIgnoreCase))
+            {
+                loaded = Dat64SchemaRegistry.LoadFromJson($"{{\"tables\":[{trimmed}]}}");
+            }
+            else
+            {
+                throw;
+            }
+        }
+
+        foreach (KeyValuePair<string, Dat64TableSchema> kv in loaded.Tables)
+        {
+            combined[kv.Key] = kv.Value;
+        }
+    }
+
+    public DatInspectResult InspectDat(
+        string virtualPath,
+        string? tableName = null,
+        int offset = 0,
+        int limit = 50,
+        string? filter = null,
+        string? filterColumn = null,
+        IReadOnlyList<string>? columns = null,
+        string? schemaDir = null)
     {
         string canonical = _session.Workspace.NormalizeVirtualPath(virtualPath);
         byte[] bytes = _session.Workspace.ReadBytes(canonical, out string source);
@@ -765,48 +889,146 @@ public sealed partial class DataTableService
             ? tableName
             : Path.GetFileNameWithoutExtension(canonical);
 
-        Dat64SchemaRegistry.LoadDefault329().Tables.TryGetValue(resolvedName, out Dat64TableSchema? schema);
+        Dat64SchemaRegistry registry = ResolveSchemaRegistry(schemaDir);
+        registry.Tables.TryGetValue(resolvedName, out Dat64TableSchema? schema);
         bool schemaMatched = schema is not null && (table.RowCount == 0 || schema.RowStride == table.RowStride);
 
-        var columns = new List<DatColumnInfo>();
+        var columnInfos = new List<DatColumnInfo>();
         var rows = new List<Dictionary<string, object?>>();
         int start = Math.Max(0, offset);
         int max = Math.Clamp(limit, 1, 500);
+        int? nextOffset = null;
+        bool hasMore = false;
+        int matchedCount = 0;
 
         if (schemaMatched && schema is not null)
         {
-            foreach (Dat64ColumnSchema col in schema.Columns)
+            HashSet<string>? projectedSet = columns is { Count: > 0 }
+                ? new HashSet<string>(columns.Where(static c => !string.IsNullOrWhiteSpace(c)).Select(static c => c.Trim()), StringComparer.OrdinalIgnoreCase)
+                : null;
+
+            List<Dat64ColumnSchema> outputCols = projectedSet is null
+                ? schema.Columns.ToList()
+                : schema.Columns.Where(c => projectedSet.Contains(c.Name)).ToList();
+
+            foreach (Dat64ColumnSchema col in outputCols)
             {
-                columns.Add(new DatColumnInfo(col.Name, col.Type.ToString(), col.IsArray, col.IsUnique, col.ReferenceTable));
+                columnInfos.Add(new DatColumnInfo(col.Name, col.Type.ToString(), col.IsArray, col.IsUnique, col.ReferenceTable));
             }
 
-            for (int r = start; r < table.RowCount && rows.Count < max; r++)
+            // Support explicit filterColumn or inline "ColumnName=value" syntax when left-hand side matches a real column.
+            Dat64ColumnSchema? effectiveFilterCol = null;
+            string? effectiveFilterValue = string.IsNullOrWhiteSpace(filter) ? null : filter.Trim();
+            if (!string.IsNullOrWhiteSpace(filterColumn))
             {
-                var rowObj = new Dictionary<string, object?>(schema.Columns.Count + 1)
+                if (!schema.TryResolveColumn(filterColumn.Trim(), out effectiveFilterCol) || effectiveFilterCol is null)
                 {
-                    ["__rowIndex"] = r,
-                };
-
-                bool matches = string.IsNullOrWhiteSpace(filter);
-                foreach (Dat64ColumnSchema col in schema.Columns)
+                    throw new EditorException(EditorErrorCodes.NotFound, $"Filter column '{filterColumn}' not found in '{resolvedName}'.");
+                }
+            }
+            else if (effectiveFilterValue is not null)
+            {
+                int eqIdx = effectiveFilterValue.IndexOf('=');
+                if (eqIdx > 0)
                 {
-                    object? val = ReadCellSafe(table, r, col);
-                    rowObj[col.Name] = val;
-                    if (!matches && val is not null && val.ToString()!.Contains(filter!, StringComparison.OrdinalIgnoreCase))
+                    string lhs = effectiveFilterValue[..eqIdx].Trim();
+                    string rhs = effectiveFilterValue[(eqIdx + 1)..].Trim();
+                    if (schema.TryResolveColumn(lhs, out Dat64ColumnSchema? parsedCol) && parsedCol is not null)
                     {
-                        matches = true;
+                        effectiveFilterCol = parsedCol;
+                        effectiveFilterValue = rhs;
                     }
                 }
+            }
 
-                if (matches)
+            bool hasFilter = !string.IsNullOrEmpty(effectiveFilterValue);
+            if (!hasFilter)
+            {
+                matchedCount = table.RowCount;
+                int end = Math.Min(table.RowCount, start + max);
+                for (int r = start; r < end; r++)
                 {
+                    var rowObj = new Dictionary<string, object?>(outputCols.Count + 1)
+                    {
+                        ["__rowIndex"] = r,
+                    };
+                    foreach (Dat64ColumnSchema col in outputCols)
+                    {
+                        rowObj[col.Name] = ReadCellSafe(table, r, col);
+                    }
+
                     rows.Add(rowObj);
+                }
+
+                if (end < table.RowCount)
+                {
+                    hasMore = true;
+                    nextOffset = end;
+                }
+            }
+            else
+            {
+                for (int r = 0; r < table.RowCount; r++)
+                {
+                    bool matches = false;
+                    if (effectiveFilterCol is not null)
+                    {
+                        object? val = ReadCellSafe(table, r, effectiveFilterCol);
+                        if (val is not null && val.ToString()!.Contains(effectiveFilterValue!, StringComparison.OrdinalIgnoreCase))
+                        {
+                            matches = true;
+                        }
+                    }
+                    else
+                    {
+                        foreach (Dat64ColumnSchema col in schema.Columns)
+                        {
+                            object? val = ReadCellSafe(table, r, col);
+                            if (val is not null && val.ToString()!.Contains(effectiveFilterValue!, StringComparison.OrdinalIgnoreCase))
+                            {
+                                matches = true;
+                                break;
+                            }
+                        }
+                    }
+
+                    if (!matches)
+                    {
+                        continue;
+                    }
+
+                    matchedCount++;
+                    if (r < start)
+                    {
+                        continue;
+                    }
+
+                    if (rows.Count < max)
+                    {
+                        var rowObj = new Dictionary<string, object?>(outputCols.Count + 1)
+                        {
+                            ["__rowIndex"] = r,
+                        };
+                        foreach (Dat64ColumnSchema col in outputCols)
+                        {
+                            rowObj[col.Name] = ReadCellSafe(table, r, col);
+                        }
+
+                        rows.Add(rowObj);
+                    }
+                    else if (!hasMore)
+                    {
+                        hasMore = true;
+                        nextOffset = r;
+                    }
                 }
             }
         }
         else
         {
-            for (int r = start; r < table.RowCount && rows.Count < max; r++)
+            matchedCount = table.RowCount;
+            int end = Math.Min(table.RowCount, start + max);
+            for (int r = start; r < end; r++)
             {
                 ReadOnlySpan<byte> span = table.GetRowSpan(r);
                 int previewLen = Math.Min(span.Length, 32);
@@ -815,6 +1037,12 @@ public sealed partial class DataTableService
                     ["__rowIndex"] = r,
                     ["rawHex"] = Convert.ToHexString(span[..previewLen]),
                 });
+            }
+
+            if (end < table.RowCount)
+            {
+                hasMore = true;
+                nextOffset = end;
             }
         }
 
@@ -826,8 +1054,12 @@ public sealed partial class DataTableService
             table.RowCount,
             table.RowStride,
             table.VariableSection.Length,
-            columns,
-            rows);
+            columnInfos,
+            rows,
+            Offset: start,
+            NextOffset: nextOffset,
+            HasMore: hasMore,
+            MatchedCount: matchedCount);
     }
 
     /// <summary>
@@ -1071,7 +1303,8 @@ public sealed partial class DataTableService
         string columnName,
         string? rawValue,
         string? tableName = null,
-        bool dryRun = false)
+        bool dryRun = false,
+        string? schemaDir = null)
     {
         string canonical = _session.Workspace.NormalizeVirtualPath(virtualPath);
         if (string.IsNullOrWhiteSpace(columnName))
@@ -1117,13 +1350,14 @@ public sealed partial class DataTableService
             ? tableName.Trim()
             : Path.GetFileNameWithoutExtension(canonical);
 
-        if (!Dat64SchemaRegistry.LoadDefault329().Tables.TryGetValue(resolvedName, out Dat64TableSchema? schema)
+        Dat64SchemaRegistry registry = ResolveSchemaRegistry(schemaDir);
+        if (!registry.Tables.TryGetValue(resolvedName, out Dat64TableSchema? schema)
             || schema is null
             || (table.RowCount > 0 && schema.RowStride != table.RowStride))
         {
             return AssetOperationResult<DatCellEditResult>.Failure(
                 EditorErrorCodes.ValidationFailed,
-                $"No matching 3.29 schema found for '{canonical}' (table '{resolvedName}', stride={table.RowStride}).",
+                $"No matching schema found for '{canonical}' (table '{resolvedName}', stride={table.RowStride}).",
                 dryRun: dryRun);
         }
 
@@ -1227,6 +1461,661 @@ public sealed partial class DataTableService
             [],
             result,
             dryRun);
+    }
+
+    /// <summary>
+    /// Appends a new row to a <c>.datc64</c> / <c>.datcl64</c> table by either deep-cloning
+    /// <paramref name="templateRowIndex"/> or creating a schema-blank row, then applying optional
+    /// <paramref name="initialValues"/>, verifying round-trip integrity, and committing atomically.
+    /// </summary>
+    public AssetOperationResult<DatRowInsertResult> InsertDatRow(
+        string virtualPath,
+        int? templateRowIndex = null,
+        IReadOnlyDictionary<string, string?>? initialValues = null,
+        string? tableName = null,
+        string? schemaDir = null,
+        bool dryRun = false)
+    {
+        string canonical = _session.Workspace.NormalizeVirtualPath(virtualPath);
+        if (!_session.Workspace.TryReadBytes(canonical, out byte[] bytes, out _))
+        {
+            return AssetOperationResult<DatRowInsertResult>.Failure(
+                EditorErrorCodes.NotFound,
+                $"DAT64 asset not found: '{canonical}'.",
+                dryRun: dryRun);
+        }
+
+        bool isUtf32 = canonical.EndsWith(".datcl64", StringComparison.OrdinalIgnoreCase);
+        Dat64Table table;
+        try
+        {
+            table = Dat64Table.Parse(bytes, utf32Strings: isUtf32);
+        }
+        catch (Exception ex)
+        {
+            return AssetOperationResult<DatRowInsertResult>.Failure(
+                EditorErrorCodes.ValidationFailed,
+                $"Cannot parse '{canonical}': {ex.Message}",
+                [new EditorDiagnostic("DAT_PARSE", "error", canonical, "root", ex.Message)],
+                dryRun: dryRun);
+        }
+
+        string resolvedName = !string.IsNullOrWhiteSpace(tableName)
+            ? tableName.Trim()
+            : Path.GetFileNameWithoutExtension(canonical);
+
+        Dat64SchemaRegistry registry = ResolveSchemaRegistry(schemaDir);
+        if (!registry.Tables.TryGetValue(resolvedName, out Dat64TableSchema? schema)
+            || schema is null
+            || (table.RowCount > 0 && schema.RowStride != table.RowStride))
+        {
+            return AssetOperationResult<DatRowInsertResult>.Failure(
+                EditorErrorCodes.ValidationFailed,
+                $"No matching schema found for '{canonical}' (table '{resolvedName}', stride={table.RowStride}).",
+                dryRun: dryRun);
+        }
+
+        if (templateRowIndex.HasValue && (templateRowIndex.Value < 0 || templateRowIndex.Value >= table.RowCount))
+        {
+            return AssetOperationResult<DatRowInsertResult>.Failure(
+                EditorErrorCodes.InvalidArgument,
+                $"Template row index {templateRowIndex.Value} is out of bounds for '{canonical}' (RowCount={table.RowCount}).",
+                dryRun: dryRun);
+        }
+
+        Dat64Table baseTable = table.RowCount == 0 && table.RowStride == 0
+            ? new Dat64Table(0, schema.RowStride, [], table.VariableSection.ToArray(), isUtf32)
+            : table;
+
+        var patcher = new Dat64TablePatcher(baseTable);
+        byte[] newRow = templateRowIndex.HasValue
+            ? patcher.CloneRowDeep(templateRowIndex.Value, schema)
+            : patcher.CreateBlankRow(schema);
+
+        if (initialValues is not null)
+        {
+            foreach (KeyValuePair<string, string?> kv in initialValues)
+            {
+                if (!schema.TryResolveColumn(kv.Key.Trim(), out Dat64ColumnSchema? col) || col is null)
+                {
+                    return AssetOperationResult<DatRowInsertResult>.Failure(
+                        EditorErrorCodes.NotFound,
+                        $"Column '{kv.Key}' not found in '{resolvedName}'.",
+                        dryRun: dryRun);
+                }
+
+                int? targetCount = ResolveForeignTargetRowCount(canonical, baseTable, col);
+                if (!TryValidateDatCellValue(col, kv.Value, targetCount, out object? parsed, out string? err))
+                {
+                    return AssetOperationResult<DatRowInsertResult>.Failure(
+                        EditorErrorCodes.ValidationFailed,
+                        err ?? $"Invalid value '{kv.Value}' for column '{col.Name}'.",
+                        [new EditorDiagnostic("DAT_CELL_TYPE", "error", canonical, $"newRow.{col.Name}", err ?? "Invalid value.")],
+                        dryRun: dryRun);
+                }
+
+                WriteScalarToRow(patcher, newRow, col, parsed);
+            }
+        }
+
+        int insertedIndex = patcher.AppendRow(newRow);
+        Dat64Table verified = patcher.BuildAndVerify();
+        byte[] newBytes = verified.Serialize();
+
+        var diff = new SemanticDiff(
+            $"Inserted row #{insertedIndex} into {resolvedName} ({canonical}).",
+            [new SemanticDiffEntry("added", $"row[{insertedIndex}]", null, templateRowIndex.HasValue ? $"cloned from row[{templateRowIndex.Value}]" : "blank default row")]);
+
+        var result = new DatRowInsertResult(canonical, resolvedName, insertedIndex, verified.RowCount, templateRowIndex);
+        return _session.CommitSingleFile(
+            canonical,
+            newBytes,
+            $"dat_insert_row:{resolvedName}[{insertedIndex}]",
+            diff,
+            [],
+            result,
+            dryRun);
+    }
+
+    /// <summary>
+    /// Removes a row at <paramref name="rowIndex"/> from a <c>.datc64</c> / <c>.datcl64</c> table,
+    /// verifies round-trip integrity, and commits atomically.
+    /// </summary>
+    public AssetOperationResult<DatRowDeleteResult> DeleteDatRow(
+        string virtualPath,
+        int rowIndex,
+        string? tableName = null,
+        string? schemaDir = null,
+        bool dryRun = false)
+    {
+        string canonical = _session.Workspace.NormalizeVirtualPath(virtualPath);
+        if (!_session.Workspace.TryReadBytes(canonical, out byte[] bytes, out _))
+        {
+            return AssetOperationResult<DatRowDeleteResult>.Failure(
+                EditorErrorCodes.NotFound,
+                $"DAT64 asset not found: '{canonical}'.",
+                dryRun: dryRun);
+        }
+
+        bool isUtf32 = canonical.EndsWith(".datcl64", StringComparison.OrdinalIgnoreCase);
+        Dat64Table table;
+        try
+        {
+            table = Dat64Table.Parse(bytes, utf32Strings: isUtf32);
+        }
+        catch (Exception ex)
+        {
+            return AssetOperationResult<DatRowDeleteResult>.Failure(
+                EditorErrorCodes.ValidationFailed,
+                $"Cannot parse '{canonical}': {ex.Message}",
+                [new EditorDiagnostic("DAT_PARSE", "error", canonical, "root", ex.Message)],
+                dryRun: dryRun);
+        }
+
+        if (rowIndex < 0 || rowIndex >= table.RowCount)
+        {
+            return AssetOperationResult<DatRowDeleteResult>.Failure(
+                EditorErrorCodes.InvalidArgument,
+                $"Row index {rowIndex} is out of bounds for '{canonical}' (RowCount={table.RowCount}).",
+                dryRun: dryRun);
+        }
+
+        string resolvedName = !string.IsNullOrWhiteSpace(tableName)
+            ? tableName.Trim()
+            : Path.GetFileNameWithoutExtension(canonical);
+
+        // Validate schemaDir if caller explicitly passed one.
+        if (!string.IsNullOrWhiteSpace(schemaDir))
+        {
+            _ = ResolveSchemaRegistry(schemaDir);
+        }
+
+        int newRowCount = table.RowCount - 1;
+        int stride = table.RowStride;
+        byte[] newFixed = new byte[newRowCount * stride];
+        ReadOnlySpan<byte> oldFixed = table.FixedRows.Span;
+        int beforeBytesCount = rowIndex * stride;
+        if (beforeBytesCount > 0)
+        {
+            oldFixed[..beforeBytesCount].CopyTo(newFixed.AsSpan(0, beforeBytesCount));
+        }
+
+        int afterStart = (rowIndex + 1) * stride;
+        int afterBytesCount = oldFixed.Length - afterStart;
+        if (afterBytesCount > 0)
+        {
+            oldFixed.Slice(afterStart, afterBytesCount).CopyTo(newFixed.AsSpan(beforeBytesCount, afterBytesCount));
+        }
+
+        var rebuilt = new Dat64Table(newRowCount, newRowCount == 0 ? 0 : stride, newFixed, table.VariableSection.ToArray(), isUtf32);
+        byte[] newBytes = rebuilt.Serialize();
+        Dat64Table verified = Dat64Table.Parse(newBytes, utf32Strings: isUtf32);
+
+        var diff = new SemanticDiff(
+            $"Deleted row #{rowIndex} from {resolvedName} ({canonical}).",
+            [new SemanticDiffEntry("removed", $"row[{rowIndex}]", $"row[{rowIndex}]", null)]);
+
+        var result = new DatRowDeleteResult(canonical, resolvedName, rowIndex, verified.RowCount);
+        return _session.CommitSingleFile(
+            canonical,
+            newBytes,
+            $"dat_delete_row:{resolvedName}[{rowIndex}]",
+            diff,
+            [],
+            result,
+            dryRun);
+    }
+
+    /// <summary>
+    /// Validates and replaces an array column cell (<c>bool[]</c>, integer/float arrays, <c>string[]</c>,
+    /// <c>row[]</c>, <c>foreignrow[]</c>, <c>enumrow[]</c>) in a <c>.datc64</c> / <c>.datcl64</c> table.
+    /// </summary>
+    public AssetOperationResult<DatArrayCellEditResult> EditDatArrayCell(
+        string virtualPath,
+        int rowIndex,
+        string columnName,
+        IReadOnlyList<string> values,
+        string? tableName = null,
+        string? schemaDir = null,
+        bool dryRun = false)
+    {
+        ArgumentNullException.ThrowIfNull(values);
+        string canonical = _session.Workspace.NormalizeVirtualPath(virtualPath);
+        if (string.IsNullOrWhiteSpace(columnName))
+        {
+            return AssetOperationResult<DatArrayCellEditResult>.Failure(
+                EditorErrorCodes.InvalidArgument,
+                "Column name must not be empty.",
+                dryRun: dryRun);
+        }
+
+        if (!_session.Workspace.TryReadBytes(canonical, out byte[] bytes, out _))
+        {
+            return AssetOperationResult<DatArrayCellEditResult>.Failure(
+                EditorErrorCodes.NotFound,
+                $"DAT64 asset not found: '{canonical}'.",
+                dryRun: dryRun);
+        }
+
+        bool isUtf32 = canonical.EndsWith(".datcl64", StringComparison.OrdinalIgnoreCase);
+        Dat64Table table;
+        try
+        {
+            table = Dat64Table.Parse(bytes, utf32Strings: isUtf32);
+        }
+        catch (Exception ex)
+        {
+            return AssetOperationResult<DatArrayCellEditResult>.Failure(
+                EditorErrorCodes.ValidationFailed,
+                $"Cannot parse '{canonical}': {ex.Message}",
+                [new EditorDiagnostic("DAT_PARSE", "error", canonical, "root", ex.Message)],
+                dryRun: dryRun);
+        }
+
+        if (rowIndex < 0 || rowIndex >= table.RowCount)
+        {
+            return AssetOperationResult<DatArrayCellEditResult>.Failure(
+                EditorErrorCodes.InvalidArgument,
+                $"Row index {rowIndex} is out of bounds for '{canonical}' (RowCount={table.RowCount}).",
+                dryRun: dryRun);
+        }
+
+        string resolvedName = !string.IsNullOrWhiteSpace(tableName)
+            ? tableName.Trim()
+            : Path.GetFileNameWithoutExtension(canonical);
+
+        Dat64SchemaRegistry registry = ResolveSchemaRegistry(schemaDir);
+        if (!registry.Tables.TryGetValue(resolvedName, out Dat64TableSchema? schema)
+            || schema is null
+            || (table.RowCount > 0 && schema.RowStride != table.RowStride))
+        {
+            return AssetOperationResult<DatArrayCellEditResult>.Failure(
+                EditorErrorCodes.ValidationFailed,
+                $"No matching schema found for '{canonical}' (table '{resolvedName}', stride={table.RowStride}).",
+                dryRun: dryRun);
+        }
+
+        if (!schema.TryResolveColumn(columnName.Trim(), out Dat64ColumnSchema? col) || col is null)
+        {
+            return AssetOperationResult<DatArrayCellEditResult>.Failure(
+                EditorErrorCodes.NotFound,
+                $"Column '{columnName}' not found in '{resolvedName}'.",
+                dryRun: dryRun);
+        }
+
+        if (!col.IsArray || col.IsOpaqueArray || col.IsInterval)
+        {
+            return AssetOperationResult<DatArrayCellEditResult>.Failure(
+                EditorErrorCodes.ValidationFailed,
+                $"Column '{col.Name}' ({col.Type}) is not a supported typed array column.",
+                dryRun: dryRun);
+        }
+
+        var elementCol = col with { IsArray = false, IsInterval = false };
+        int? targetTableRowCount = ResolveForeignTargetRowCount(canonical, table, elementCol);
+        var parsedItems = new List<object?>(values.Count);
+
+        for (int i = 0; i < values.Count; i++)
+        {
+            if (!TryValidateDatCellValue(elementCol, values[i], targetTableRowCount, out object? parsed, out string? err))
+            {
+                return AssetOperationResult<DatArrayCellEditResult>.Failure(
+                    EditorErrorCodes.ValidationFailed,
+                    $"Element [{i}] of '{col.Name}': {err}",
+                    [new EditorDiagnostic("DAT_ARRAY_ELEMENT", "error", canonical, $"row[{rowIndex}].{col.Name}[{i}]", err ?? "Invalid array element.")],
+                    dryRun: dryRun);
+            }
+
+            if (col.Type is Dat64ColumnType.Row or Dat64ColumnType.ForeignRow && parsed is null)
+            {
+                return AssetOperationResult<DatArrayCellEditResult>.Failure(
+                    EditorErrorCodes.ValidationFailed,
+                    $"Element [{i}] of '{col.Name}': null row reference is not allowed in row[]/foreignrow[] arrays.",
+                    dryRun: dryRun);
+            }
+
+            if (col.Type == Dat64ColumnType.EnumRow && parsed is null)
+            {
+                return AssetOperationResult<DatArrayCellEditResult>.Failure(
+                    EditorErrorCodes.ValidationFailed,
+                    $"Element [{i}] of '{col.Name}': null enum value is not allowed in enumrow[] arrays.",
+                    dryRun: dryRun);
+            }
+
+            parsedItems.Add(parsed);
+        }
+
+        var patcher = new Dat64TablePatcher(table);
+        IReadOnlyList<string> beforeValues = ReadArrayAsStrings(patcher, rowIndex, col);
+        byte[] row = patcher.CloneRow(rowIndex);
+
+        switch (col.Type)
+        {
+            case Dat64ColumnType.Bool:
+                patcher.SetBoolArray(row, col.Offset, parsedItems.Select(static x => (bool)x!).ToArray());
+                break;
+            case Dat64ColumnType.I8:
+                patcher.SetSByteArray(row, col.Offset, parsedItems.Select(static x => (sbyte)x!).ToArray());
+                break;
+            case Dat64ColumnType.U8:
+                patcher.SetByteArray(row, col.Offset, parsedItems.Select(static x => (byte)x!).ToArray());
+                break;
+            case Dat64ColumnType.I16:
+                patcher.SetInt16Array(row, col.Offset, parsedItems.Select(static x => (short)x!).ToArray());
+                break;
+            case Dat64ColumnType.U16:
+                patcher.SetUInt16Array(row, col.Offset, parsedItems.Select(static x => (ushort)x!).ToArray());
+                break;
+            case Dat64ColumnType.I32:
+                patcher.SetInt32Array(row, col.Offset, parsedItems.Select(static x => (int)x!).ToArray());
+                break;
+            case Dat64ColumnType.U32:
+                patcher.SetUInt32Array(row, col.Offset, parsedItems.Select(static x => (uint)x!).ToArray());
+                break;
+            case Dat64ColumnType.I64:
+                patcher.SetInt64Array(row, col.Offset, parsedItems.Select(static x => (long)x!).ToArray());
+                break;
+            case Dat64ColumnType.U64:
+                patcher.SetUInt64Array(row, col.Offset, parsedItems.Select(static x => (ulong)x!).ToArray());
+                break;
+            case Dat64ColumnType.F32:
+                patcher.SetSingleArray(row, col.Offset, parsedItems.Select(static x => (float)x!).ToArray());
+                break;
+            case Dat64ColumnType.F64:
+                patcher.SetDoubleArray(row, col.Offset, parsedItems.Select(static x => (double)x!).ToArray());
+                break;
+            case Dat64ColumnType.String:
+                patcher.SetStringArray(row, col.Offset, parsedItems.Select(static x => (string)x!).ToList());
+                break;
+            case Dat64ColumnType.Row:
+                patcher.SetRowArray(row, col.Offset, parsedItems.Select(static x => ((ulong?)x)!.Value).ToArray());
+                break;
+            case Dat64ColumnType.ForeignRow:
+                patcher.SetForeignRowArray(row, col.Offset, parsedItems.Select(static x => ((ulong?)x)!.Value).ToArray());
+                break;
+            case Dat64ColumnType.EnumRow:
+                patcher.SetEnumRowArray(row, col.Offset, parsedItems.Select(static x => ((uint?)x)!.Value).ToArray());
+                break;
+            default:
+                return AssetOperationResult<DatArrayCellEditResult>.Failure(
+                    EditorErrorCodes.ValidationFailed,
+                    $"Unsupported array element type '{col.Type}' for column '{col.Name}'.",
+                    dryRun: dryRun);
+        }
+
+        patcher.UpdateRow(rowIndex, row);
+        Dat64Table verified = patcher.BuildAndVerify();
+        byte[] newBytes = verified.Serialize();
+
+        var verifyPatcher = new Dat64TablePatcher(verified);
+        IReadOnlyList<string> afterValues = ReadArrayAsStrings(verifyPatcher, rowIndex, col);
+
+        var diff = new SemanticDiff(
+            $"Updated array {resolvedName}[{rowIndex}].{col.Name} in {canonical}.",
+            [new SemanticDiffEntry("modified", $"row[{rowIndex}].{col.Name}", $"[{string.Join(", ", beforeValues)}]", $"[{string.Join(", ", afterValues)}]")]);
+
+        var result = new DatArrayCellEditResult(
+            canonical,
+            rowIndex,
+            col.Name,
+            col.Type.ToString(),
+            beforeValues,
+            afterValues);
+
+        return _session.CommitSingleFile(
+            canonical,
+            newBytes,
+            $"dat_edit_array:{resolvedName}[{rowIndex}].{col.Name}",
+            diff,
+            [],
+            result,
+            dryRun);
+    }
+
+    public ModEffectInfo? GetModEffect(int rowIndex, string? schemaDir = null)
+    {
+        if (!_session.Workspace.TryReadBytes(ModsDatPath, out byte[] bytes, out _))
+        {
+            return null;
+        }
+
+        Dat64Table table = Dat64Table.Parse(bytes, utf32Strings: false);
+        if (rowIndex < 0 || rowIndex >= table.RowCount)
+        {
+            return null;
+        }
+
+        if (!TryResolveModsLayout(table, ResolveSchemaRegistry(schemaDir), out ModsLayout? layout) || layout is null)
+        {
+            return null;
+        }
+
+        StatsCatalogCache catalog = GetStatsCatalog();
+        string id = layout.IdCol is not null ? table.ReadString(rowIndex, layout.IdCol.Offset) ?? string.Empty : string.Empty;
+        string name = layout.NameCol is not null ? table.ReadString(rowIndex, layout.NameCol.Offset) ?? string.Empty : string.Empty;
+        int? level = layout.LevelCol is not null ? table.ReadInt32(rowIndex, layout.LevelCol.Offset) : null;
+
+        var slots = new List<ModStatSlotValue>(layout.StatSlots.Count);
+        for (int i = 0; i < layout.StatSlots.Count; i++)
+        {
+            ModSlotColumns slot = layout.StatSlots[i];
+            ulong? fk = table.ReadForeignRow(rowIndex, slot.StatKeyCol.Offset);
+            if (!fk.HasValue)
+            {
+                continue;
+            }
+
+            int statRow = (int)fk.Value;
+            string statId = catalog.ByRowIndex.TryGetValue(statRow, out StatCatalogEntry? entry)
+                ? entry.Id
+                : $"Stats#{statRow}";
+            int minVal = slot.MinCol is not null ? table.ReadInt32(rowIndex, slot.MinCol.Offset) : 0;
+            int maxVal = slot.MaxCol is not null ? table.ReadInt32(rowIndex, slot.MaxCol.Offset) : minVal;
+            slots.Add(new ModStatSlotValue(i + 1, statId, statRow, minVal, maxVal, entry?.Text));
+        }
+
+        return new ModEffectInfo(rowIndex, id, name, level, slots, layout.StatSlots.Count);
+    }
+
+    public AssetOperationResult<ModEffectInfo> UpdateModEffect(
+        ModEffectUpdateRequest request,
+        bool dryRun = false,
+        string? schemaDir = null)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (!_session.Workspace.TryReadBytes(ModsDatPath, out byte[] bytes, out _))
+        {
+            return AssetOperationResult<ModEffectInfo>.Failure(
+                EditorErrorCodes.NotFound,
+                $"'{ModsDatPath}' not found in workspace or stock bundles.",
+                dryRun: dryRun);
+        }
+
+        Dat64Table table = Dat64Table.Parse(bytes, utf32Strings: false);
+        if (request.RowIndex < 0 || request.RowIndex >= table.RowCount)
+        {
+            return AssetOperationResult<ModEffectInfo>.Failure(
+                EditorErrorCodes.InvalidArgument,
+                $"Mod row index {request.RowIndex} out of bounds (RowCount={table.RowCount}).",
+                dryRun: dryRun);
+        }
+
+        if (!TryResolveModsLayout(table, ResolveSchemaRegistry(schemaDir), out ModsLayout? layout) || layout is null)
+        {
+            return AssetOperationResult<ModEffectInfo>.Failure(
+                EditorErrorCodes.ValidationFailed,
+                $"'{ModsDatPath}' does not match the Mods schema.",
+                dryRun: dryRun);
+        }
+
+        if (request.Stats.Count > layout.StatSlots.Count)
+        {
+            return AssetOperationResult<ModEffectInfo>.Failure(
+                EditorErrorCodes.ValidationFailed,
+                $"Too many mod stats ({request.Stats.Count}); maximum is {layout.StatSlots.Count}.",
+                dryRun: dryRun);
+        }
+
+        StatsCatalogCache catalog = GetStatsCatalog();
+        var resolvedStats = new List<(ulong StatRow, string StatId, int MinVal, int MaxVal)>(request.Stats.Count);
+        foreach (ModStatEditItem item in request.Stats)
+        {
+            if (string.IsNullOrWhiteSpace(item.StatId))
+            {
+                continue;
+            }
+
+            if (!catalog.ById.TryGetValue(item.StatId.Trim(), out StatCatalogEntry? entry))
+            {
+                return AssetOperationResult<ModEffectInfo>.Failure(
+                    EditorErrorCodes.NotFound,
+                    $"Stat '{item.StatId}' not found in Stats.datc64.",
+                    dryRun: dryRun);
+            }
+
+            resolvedStats.Add(((ulong)entry.RowIndex, entry.Id, item.MinValue, item.MaxValue));
+        }
+
+        var patcher = new Dat64TablePatcher(table);
+        byte[] row = patcher.CloneRow(request.RowIndex);
+
+        if (layout.NameCol is not null)
+        {
+            patcher.SetStringFresh(row, layout.NameCol.Offset, request.Name ?? string.Empty);
+        }
+
+        if (layout.LevelCol is not null && request.Level.HasValue)
+        {
+            Dat64TablePatcher.WriteInt32(row, layout.LevelCol.Offset, request.Level.Value);
+        }
+
+        for (int i = 0; i < layout.StatSlots.Count; i++)
+        {
+            ModSlotColumns slot = layout.StatSlots[i];
+            if (i < resolvedStats.Count)
+            {
+                Dat64TablePatcher.WriteForeignRow(row, slot.StatKeyCol.Offset, resolvedStats[i].StatRow);
+                if (slot.MinCol is not null) Dat64TablePatcher.WriteInt32(row, slot.MinCol.Offset, resolvedStats[i].MinVal);
+                if (slot.MaxCol is not null) Dat64TablePatcher.WriteInt32(row, slot.MaxCol.Offset, resolvedStats[i].MaxVal);
+            }
+            else
+            {
+                Dat64TablePatcher.WriteForeignRow(row, slot.StatKeyCol.Offset, null);
+                if (slot.MinCol is not null) Dat64TablePatcher.WriteInt32(row, slot.MinCol.Offset, 0);
+                if (slot.MaxCol is not null) Dat64TablePatcher.WriteInt32(row, slot.MaxCol.Offset, 0);
+            }
+        }
+
+        patcher.UpdateRow(request.RowIndex, row);
+        Dat64Table verified = patcher.BuildAndVerify();
+        byte[] newBytes = verified.Serialize();
+
+        var afterSlots = resolvedStats.Select((s, idx) => new ModStatSlotValue(idx + 1, s.StatId, (int)s.StatRow, s.MinVal, s.MaxVal)).ToList();
+        string id = layout.IdCol is not null ? verified.ReadString(request.RowIndex, layout.IdCol.Offset) ?? string.Empty : string.Empty;
+        string name = layout.NameCol is not null ? verified.ReadString(request.RowIndex, layout.NameCol.Offset) ?? string.Empty : string.Empty;
+        int? level = layout.LevelCol is not null ? verified.ReadInt32(request.RowIndex, layout.LevelCol.Offset) : null;
+        var result = new ModEffectInfo(request.RowIndex, id, name, level, afterSlots, layout.StatSlots.Count);
+
+        var diff = new SemanticDiff(
+            $"Updated Mods[{request.RowIndex}] ('{name}') with {afterSlots.Count} stat slot(s).",
+            [new SemanticDiffEntry("modified", $"Mods[{request.RowIndex}]", null, $"{name} ({afterSlots.Count} stats)")]);
+
+        return _session.CommitSingleFile(
+            ModsDatPath,
+            newBytes,
+            $"mod_edit:Mods[{request.RowIndex}]",
+            diff,
+            [],
+            result,
+            dryRun);
+    }
+
+    private sealed record ModSlotColumns(Dat64ColumnSchema StatKeyCol, Dat64ColumnSchema? MinCol, Dat64ColumnSchema? MaxCol);
+
+    private sealed record ModsLayout(
+        Dat64TableSchema Schema,
+        Dat64ColumnSchema? IdCol,
+        Dat64ColumnSchema? NameCol,
+        Dat64ColumnSchema? LevelCol,
+        IReadOnlyList<ModSlotColumns> StatSlots);
+
+    private static bool TryResolveModsLayout(Dat64Table table, Dat64SchemaRegistry registry, out ModsLayout? layout)
+    {
+        layout = null;
+        if (!registry.Tables.TryGetValue("Mods", out Dat64TableSchema? schema)
+            || schema is null
+            || (table.RowCount > 0 && schema.RowStride != table.RowStride))
+        {
+            return false;
+        }
+
+        schema.TryResolveColumn("Id", out Dat64ColumnSchema? idCol);
+        schema.TryResolveColumn("Name", out Dat64ColumnSchema? nameCol);
+        schema.TryResolveColumn("Level", out Dat64ColumnSchema? levelCol);
+
+        var slots = new List<ModSlotColumns>(MaxModStatSlots);
+        for (int i = 1; i <= MaxModStatSlots; i++)
+        {
+            if (schema.TryResolveColumn($"StatsKey{i}", out Dat64ColumnSchema? keyCol) && keyCol is not null && !keyCol.IsArray)
+            {
+                schema.TryResolveColumn($"Stat{i}Min", out Dat64ColumnSchema? minCol);
+                schema.TryResolveColumn($"Stat{i}Max", out Dat64ColumnSchema? maxCol);
+                slots.Add(new ModSlotColumns(keyCol, minCol, maxCol));
+            }
+        }
+
+        if (slots.Count == 0)
+        {
+            return false;
+        }
+
+        layout = new ModsLayout(schema, idCol, nameCol, levelCol, slots);
+        return true;
+    }
+
+    private static void WriteScalarToRow(Dat64TablePatcher patcher, Span<byte> row, Dat64ColumnSchema col, object? parsedValue)
+    {
+        switch (col.Type)
+        {
+            case Dat64ColumnType.Bool: Dat64TablePatcher.WriteBool(row, col.Offset, (bool)parsedValue!); break;
+            case Dat64ColumnType.I8: Dat64TablePatcher.WriteSByte(row, col.Offset, (sbyte)parsedValue!); break;
+            case Dat64ColumnType.U8: Dat64TablePatcher.WriteByte(row, col.Offset, (byte)parsedValue!); break;
+            case Dat64ColumnType.I16: Dat64TablePatcher.WriteInt16(row, col.Offset, (short)parsedValue!); break;
+            case Dat64ColumnType.U16: Dat64TablePatcher.WriteUInt16(row, col.Offset, (ushort)parsedValue!); break;
+            case Dat64ColumnType.I32: Dat64TablePatcher.WriteInt32(row, col.Offset, (int)parsedValue!); break;
+            case Dat64ColumnType.U32: Dat64TablePatcher.WriteUInt32(row, col.Offset, (uint)parsedValue!); break;
+            case Dat64ColumnType.I64: Dat64TablePatcher.WriteInt64(row, col.Offset, (long)parsedValue!); break;
+            case Dat64ColumnType.U64: Dat64TablePatcher.WriteUInt64(row, col.Offset, (ulong)parsedValue!); break;
+            case Dat64ColumnType.F32: Dat64TablePatcher.WriteSingle(row, col.Offset, (float)parsedValue!); break;
+            case Dat64ColumnType.F64: Dat64TablePatcher.WriteDouble(row, col.Offset, (double)parsedValue!); break;
+            case Dat64ColumnType.String: patcher.SetStringFresh(row, col.Offset, (string)parsedValue!); break;
+            case Dat64ColumnType.Row: Dat64TablePatcher.WriteRow(row, col.Offset, (ulong?)parsedValue); break;
+            case Dat64ColumnType.ForeignRow: Dat64TablePatcher.WriteForeignRow(row, col.Offset, (ulong?)parsedValue); break;
+            case Dat64ColumnType.EnumRow: Dat64TablePatcher.WriteEnumRow(row, col.Offset, (uint?)parsedValue); break;
+        }
+    }
+
+    private static IReadOnlyList<string> ReadArrayAsStrings(Dat64TablePatcher patcher, int rowIndex, Dat64ColumnSchema col)
+    {
+        return col.Type switch
+        {
+            Dat64ColumnType.Bool => patcher.ReadBoolArray(rowIndex, col.Offset).Select(static v => v.ToString(CultureInfo.InvariantCulture)).ToList(),
+            Dat64ColumnType.I8 => patcher.ReadSByteArray(rowIndex, col.Offset).Select(static v => v.ToString(CultureInfo.InvariantCulture)).ToList(),
+            Dat64ColumnType.U8 => patcher.ReadByteArray(rowIndex, col.Offset).Select(static v => v.ToString(CultureInfo.InvariantCulture)).ToList(),
+            Dat64ColumnType.I16 => patcher.ReadInt16Array(rowIndex, col.Offset).Select(static v => v.ToString(CultureInfo.InvariantCulture)).ToList(),
+            Dat64ColumnType.U16 => patcher.ReadUInt16Array(rowIndex, col.Offset).Select(static v => v.ToString(CultureInfo.InvariantCulture)).ToList(),
+            Dat64ColumnType.I32 => patcher.ReadInt32Array(rowIndex, col.Offset).Select(static v => v.ToString(CultureInfo.InvariantCulture)).ToList(),
+            Dat64ColumnType.U32 => patcher.ReadUInt32Array(rowIndex, col.Offset).Select(static v => v.ToString(CultureInfo.InvariantCulture)).ToList(),
+            Dat64ColumnType.I64 => patcher.ReadInt64Array(rowIndex, col.Offset).Select(static v => v.ToString(CultureInfo.InvariantCulture)).ToList(),
+            Dat64ColumnType.U64 => patcher.ReadUInt64Array(rowIndex, col.Offset).Select(static v => v.ToString(CultureInfo.InvariantCulture)).ToList(),
+            Dat64ColumnType.F32 => patcher.ReadSingleArray(rowIndex, col.Offset).Select(static v => v.ToString(CultureInfo.InvariantCulture)).ToList(),
+            Dat64ColumnType.F64 => patcher.ReadDoubleArray(rowIndex, col.Offset).Select(static v => v.ToString(CultureInfo.InvariantCulture)).ToList(),
+            Dat64ColumnType.String => patcher.ReadStringArray(rowIndex, col.Offset).ToList(),
+            Dat64ColumnType.Row => patcher.ReadRowArray(rowIndex, col.Offset).Select(static v => v.ToString(CultureInfo.InvariantCulture)).ToList(),
+            Dat64ColumnType.ForeignRow => patcher.ReadForeignRowArray(rowIndex, col.Offset).Select(static v => v.ToString(CultureInfo.InvariantCulture)).ToList(),
+            Dat64ColumnType.EnumRow => patcher.ReadEnumRowArray(rowIndex, col.Offset).Select(static v => v.ToString(CultureInfo.InvariantCulture)).ToList(),
+            _ => [],
+        };
     }
 
     private int? ResolveForeignTargetRowCount(string canonical, Dat64Table selfTable, Dat64ColumnSchema col)

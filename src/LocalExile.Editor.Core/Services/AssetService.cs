@@ -66,6 +66,9 @@ public interface IAssetService : IDisposable
     AssetReferenceIndexService ReferenceIndex { get; }
     ModConflictService ModConflicts { get; }
     ExternalToolRegistry ExternalTools { get; }
+    ExternalToolRunner ToolRunner { get; }
+    WorkspaceSearchService Search { get; }
+    AssetScaffoldService Scaffolds { get; }
 
     AssetReadResult ReadAsset(string virtualPath);
     AssetValidateResult ValidateAsset(string virtualPath);
@@ -97,6 +100,9 @@ public sealed class AssetService : IAssetService
     public AssetReferenceIndexService ReferenceIndex { get; }
     public ModConflictService ModConflicts { get; }
     public ExternalToolRegistry ExternalTools { get; }
+    public ExternalToolRunner ToolRunner { get; }
+    public WorkspaceSearchService Search { get; }
+    public AssetScaffoldService Scaffolds { get; }
 
     public AssetService(EditorWorkspace workspace, ExternalToolRegistry? externalTools = null)
         : this(new DocumentSession(workspace), externalTools)
@@ -122,6 +128,9 @@ public sealed class AssetService : IAssetService
         ReferenceIndex = new AssetReferenceIndexService(session.Workspace);
         ModConflicts = new ModConflictService(session.Workspace, DatPatchExport);
         ExternalTools = externalTools ?? new ExternalToolRegistry();
+        ToolRunner = new ExternalToolRunner(ExternalTools);
+        Search = new WorkspaceSearchService(session.Workspace);
+        Scaffolds = new AssetScaffoldService(session);
     }
 
     public AssetReadResult ReadAsset(string virtualPath)
@@ -158,7 +167,25 @@ public sealed class AssetService : IAssetService
             }
         }
 
-        if (ext is ".dds" or ".smd" or ".fmt" or ".ast" or ".ogg" or ".bank" or ".bk2"
+        if (ext == ".bnk")
+        {
+            WwiseBankInfo bankInfo = WwiseAudioInspector.InspectBank(bytes);
+            return new AssetReadResult(canonical, source, "bnk", bytes.Length, IsBinary: true, Base64: Convert.ToBase64String(bytes), Parsed: bankInfo);
+        }
+
+        if (ext == ".wem")
+        {
+            WwiseWemInfo wemInfo = WwiseAudioInspector.InspectWem(bytes);
+            return new AssetReadResult(canonical, source, "wem", bytes.Length, IsBinary: true, Base64: Convert.ToBase64String(bytes), Parsed: wemInfo);
+        }
+
+        if (ext == ".dds")
+        {
+            DdsDetailedInfo ddsInfo = DdsInspectionService.Inspect(bytes);
+            return new AssetReadResult(canonical, source, "dds", bytes.Length, IsBinary: true, Base64: Convert.ToBase64String(bytes), Parsed: ddsInfo);
+        }
+
+        if (ext is ".smd" or ".fmt" or ".ast" or ".ogg" or ".bank" or ".bk2"
             || canonical.EndsWith(".dds.header", StringComparison.OrdinalIgnoreCase)
             || IsLikelyBinary(bytes, ext))
         {
@@ -171,6 +198,8 @@ public sealed class AssetService : IAssetService
             ".ot" or ".otc" or ".ao" or ".aoc" or ".it" or ".itc" => Obj.Inspect(canonical),
             ".geal" => Obj.InspectGeal(canonical),
             ".ui" => Ui.Inspect(canonical),
+            ".pet" => PetParticleCodec.ParseText(text, canonical),
+            ".hlsl" => HlslValidationService.Validate(text, canonical),
             _ when TerrainService.IsTerrainExtension(ext) => Terrain.Inspect(canonical),
             ".fxgraph" => FxGraphParser.ParseText(text),
             ".ffx" => ShaderNodeMerger.ParseBlocks(text, canonical),
@@ -527,6 +556,37 @@ public sealed class AssetService : IAssetService
                 case ".json":
                     diags.AddRange(ShaderAndModValidator.ValidateJsonModAsset(bytes, canonical));
                     break;
+
+                case ".pet":
+                    diags.AddRange(PetParticleCodec.Validate(bytes, canonical));
+                    break;
+
+                case ".hlsl":
+                {
+                    string hlslText = AssetTextEncoding.NormalizeToLf(AssetTextEncoding.DecodeForPath(bytes, canonical));
+                    diags.AddRange(HlslValidationService.Validate(hlslText, canonical).Diagnostics);
+                    break;
+                }
+
+                case ".bnk":
+                {
+                    WwiseBankInfo bnk = WwiseAudioInspector.InspectBank(bytes);
+                    if (!bnk.IsValid)
+                    {
+                        diags.Add(new EditorDiagnostic("BNK001", "error", canonical, "header", bnk.Summary));
+                    }
+                    break;
+                }
+
+                case ".wem":
+                {
+                    WwiseWemInfo wem = WwiseAudioInspector.InspectWem(bytes);
+                    if (!wem.IsValid)
+                    {
+                        diags.Add(new EditorDiagnostic("WEM001", "error", canonical, "header", wem.Summary));
+                    }
+                    break;
+                }
 
                 case ".datc64":
                 case ".datcl64":

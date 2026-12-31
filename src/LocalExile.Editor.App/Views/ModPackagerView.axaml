@@ -21,6 +21,18 @@
       <Setter Property="BorderBrush" Value="{DynamicResource BorderAccent}" />
       <Setter Property="FontWeight" Value="SemiBold" />
     </Style>
+    <Style Selector="TextBlock.diff-line">
+      <Setter Property="Foreground" Value="{DynamicResource TextPrimary}" />
+    </Style>
+    <Style Selector="TextBlock.diff-line.added">
+      <Setter Property="Foreground" Value="{DynamicResource SuccessFg}" />
+    </Style>
+    <Style Selector="TextBlock.diff-line.removed">
+      <Setter Property="Foreground" Value="{DynamicResource DangerFg}" />
+    </Style>
+    <Style Selector="TextBlock.diff-line.hunk">
+      <Setter Property="Foreground" Value="{DynamicResource InfoFg}" />
+    </Style>
   </UserControl.Styles>
 
   <Grid RowDefinitions="Auto,8,*">
@@ -47,6 +59,11 @@
                 Content="Find All Usages"
                 Command="{Binding SelectSubTabCommand}"
                 CommandParameter="2" />
+        <Button Classes="subtab-btn"
+                Classes.active="{Binding IsTextSearchTabSelected}"
+                Content="Workspace Search"
+                Command="{Binding SelectSubTabCommand}"
+                CommandParameter="3" />
       </StackPanel>
     </Border>
 
@@ -248,63 +265,96 @@
         </Grid>
       </Border>
 
-      <Border Grid.Row="2"
-              Background="{DynamicResource SurfaceRaised}"
-              BorderBrush="{DynamicResource BorderSubtle}"
-              BorderThickness="1"
-              CornerRadius="4"
-              Padding="8">
-        <Grid>
-          <ListBox ItemsSource="{Binding ConflictItems}"
-                   Background="Transparent"
-                   ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+      <Grid Grid.Row="2" ColumnDefinitions="*,6,*">
+        <Border Grid.Column="0"
+                Background="{DynamicResource SurfaceRaised}"
+                BorderBrush="{DynamicResource BorderSubtle}"
+                BorderThickness="1"
+                CornerRadius="4"
+                Padding="8">
+          <Grid>
+            <ListBox ItemsSource="{Binding ConflictItems}"
+                     SelectedItem="{Binding SelectedConflictItem}"
+                     Background="Transparent"
+                     ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+              <ListBox.ItemTemplate>
+                <DataTemplate>
+                  <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10" Margin="2,4">
+                    <Border Grid.Column="0"
+                            Classes="BadgePill"
+                            Classes.danger="{Binding IsConflict}"
+                            Classes.warning="{Binding IsDrift}"
+                            Classes.success="{Binding IsClean}"
+                            MinWidth="68"
+                            VerticalAlignment="Center">
+                      <TextBlock Text="{Binding Severity}"
+                                 FontSize="10"
+                                 FontWeight="SemiBold"
+                                 HorizontalAlignment="Center"
+                                 Foreground="{DynamicResource TextPrimary}" />
+                    </Border>
+                    <StackPanel Grid.Column="1" Spacing="2">
+                      <TextBlock Classes="MonoTabular"
+                                 Text="{Binding VirtualPath}"
+                                 FontSize="12"
+                                 FontWeight="SemiBold"
+                                 Foreground="{DynamicResource TextPrimary}"
+                                 TextTrimming="CharacterEllipsis" />
+                      <TextBlock Text="{Binding Detail}"
+                                 FontSize="11"
+                                 Foreground="{DynamicResource TextSecondary}"
+                                 TextWrapping="Wrap" />
+                      <TextBlock Text="{Binding ResolutionStatus}"
+                                 IsVisible="{Binding IsResolved}"
+                                 FontSize="10"
+                                 FontWeight="SemiBold"
+                                 Foreground="{DynamicResource SuccessFg}" />
+                    </StackPanel>
+                    <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center" IsVisible="{Binding CanResolve}">
+                      <Button Classes="SubtleButton" Content="Keep Mine" Command="{Binding KeepMineCommand}" Padding="6,2" FontSize="10" />
+                      <Button Classes="SubtleButton" Content="Keep Theirs" Command="{Binding KeepTheirsCommand}" Padding="6,2" FontSize="10" />
+                    </StackPanel>
+                  </Grid>
+                </DataTemplate>
+              </ListBox.ItemTemplate>
+            </ListBox>
+
+            <TextBlock Text="No results yet. Click 'Check Conflicts &amp; Drift' to inspect workspace overrides."
+                       IsVisible="{Binding HasNoConflictItems}"
+                       Foreground="{DynamicResource TextMuted}"
+                       FontSize="12"
+                       HorizontalAlignment="Center"
+                       VerticalAlignment="Center"
+                       IsHitTestVisible="False" />
+          </Grid>
+        </Border>
+
+        <GridSplitter Grid.Column="1" Classes="PaneSplitter" AutomationProperties.Name="Resize conflict list and diff" />
+
+        <!-- Colorized Diff Panel -->
+        <Border Grid.Column="2"
+                Background="{DynamicResource SurfaceCanvas}"
+                BorderBrush="{DynamicResource BorderSubtle}"
+                BorderThickness="1"
+                CornerRadius="4"
+                Padding="8">
+          <ListBox ItemsSource="{Binding SelectedConflictDiffLines}" Background="Transparent">
             <ListBox.ItemTemplate>
               <DataTemplate>
-                <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10" Margin="2,4">
-                  <Border Grid.Column="0"
-                          Classes="BadgePill"
-                          Classes.danger="{Binding IsConflict}"
-                          Classes.warning="{Binding IsDrift}"
-                          Classes.success="{Binding IsClean}"
-                          MinWidth="68"
-                          VerticalAlignment="Center">
-                    <TextBlock Text="{Binding Severity}"
-                               FontSize="10"
-                               FontWeight="SemiBold"
-                               HorizontalAlignment="Center"
-                               Foreground="{DynamicResource TextPrimary}" />
-                  </Border>
-                  <StackPanel Grid.Column="1" Spacing="2">
-                    <TextBlock Classes="MonoTabular"
-                               Text="{Binding VirtualPath}"
-                               FontSize="12"
-                               FontWeight="SemiBold"
-                               Foreground="{DynamicResource TextPrimary}"
-                               TextTrimming="CharacterEllipsis" />
-                    <TextBlock Text="{Binding Detail}"
-                               FontSize="11"
-                               Foreground="{DynamicResource TextSecondary}"
-                               TextWrapping="Wrap" />
-                  </StackPanel>
-                  <TextBlock Grid.Column="2"
-                             Text="{Binding Category}"
-                             FontSize="11"
-                             Foreground="{DynamicResource TextMuted}"
-                             VerticalAlignment="Center" />
-                </Grid>
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                  <TextBlock Classes="MonoTabular" Text="{Binding LineNumberLabel}" FontSize="11" Foreground="{DynamicResource TextMuted}" />
+                  <TextBlock Classes="MonoTabular diff-line"
+                             Classes.added="{Binding IsAdded}"
+                             Classes.removed="{Binding IsRemoved}"
+                             Classes.hunk="{Binding IsHunk}"
+                             Text="{Binding Text}"
+                             FontSize="11" />
+                </StackPanel>
               </DataTemplate>
             </ListBox.ItemTemplate>
           </ListBox>
-
-          <TextBlock Text="No results yet. Click 'Check Conflicts &amp; Drift' to inspect workspace overrides."
-                     IsVisible="{Binding HasNoConflictItems}"
-                     Foreground="{DynamicResource TextMuted}"
-                     FontSize="12"
-                     HorizontalAlignment="Center"
-                     VerticalAlignment="Center"
-                     IsHitTestVisible="False" />
-        </Grid>
-      </Border>
+        </Border>
+      </Grid>
 
       <TextBlock Grid.Row="3"
                  Text="{Binding ConflictSummary}"
@@ -409,6 +459,71 @@
 
       <TextBlock Grid.Row="3"
                  Text="{Binding UsageStatus}"
+                 Foreground="{DynamicResource AccentFg}"
+                 FontSize="12"
+                 Margin="2,8,2,0"
+                 TextWrapping="Wrap" />
+    </Grid>
+
+    <!-- Sub-Tab 3: Workspace Text / Regex Search -->
+    <Grid Grid.Row="2" IsVisible="{Binding IsTextSearchTabSelected}" RowDefinitions="Auto,8,*,Auto">
+      <Border Grid.Row="0"
+              Background="{DynamicResource SurfaceRaised}"
+              BorderBrush="{DynamicResource BorderSubtle}"
+              BorderThickness="1"
+              CornerRadius="4"
+              Padding="10,6">
+        <Grid ColumnDefinitions="*,Auto,Auto,Auto,Auto,Auto">
+          <TextBox Grid.Column="0"
+                   Text="{Binding WorkspaceSearchQuery}"
+                   PlaceholderText="Search text or regex across UTF-8 / UTF-16LE workspace files…"
+                   FontSize="12"
+                   Margin="0,0,8,0" />
+          <CheckBox Grid.Column="1" Content="Regex" IsChecked="{Binding WorkspaceSearchUseRegex}" Foreground="{DynamicResource TextSecondary}" FontSize="12" VerticalAlignment="Center" Margin="0,0,8,0" />
+          <CheckBox Grid.Column="2" Content="Case" IsChecked="{Binding WorkspaceSearchCaseSensitive}" Foreground="{DynamicResource TextSecondary}" FontSize="12" VerticalAlignment="Center" Margin="0,0,8,0" />
+          <CheckBox Grid.Column="3" Content="Stock" IsChecked="{Binding WorkspaceSearchIncludeStock}" Foreground="{DynamicResource TextSecondary}" FontSize="12" VerticalAlignment="Center" Margin="0,0,10,0" />
+          <Button Grid.Column="4" Classes="PrimaryButton" Content="Search" Command="{Binding RunWorkspaceSearchCommand}" Margin="0,0,6,0" />
+          <Button Grid.Column="5" Classes="SubtleButton" Content="Cancel" Command="{Binding CancelWorkspaceSearchCommand}" IsVisible="{Binding IsSearchingWorkspaceText}" />
+        </Grid>
+      </Border>
+
+      <Border Grid.Row="2"
+              Background="{DynamicResource SurfaceRaised}"
+              BorderBrush="{DynamicResource BorderSubtle}"
+              BorderThickness="1"
+              CornerRadius="4"
+              Padding="8">
+        <Grid>
+          <ListBox ItemsSource="{Binding WorkspaceSearchHits}" Background="Transparent" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+            <ListBox.ItemTemplate>
+              <DataTemplate>
+                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10" Margin="2,4">
+                  <StackPanel Grid.Column="0" Spacing="2">
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                      <TextBlock Classes="MonoTabular" Text="{Binding VirtualPath}" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimary}" TextTrimming="CharacterEllipsis" />
+                      <Border Classes="BadgePill">
+                        <TextBlock Text="{Binding Location}" FontSize="10" Foreground="{DynamicResource AccentFg}" />
+                      </Border>
+                    </StackPanel>
+                    <TextBlock Classes="MonoTabular" Text="{Binding LineText}" FontSize="11" Foreground="{DynamicResource TextSecondary}" TextTrimming="CharacterEllipsis" />
+                  </StackPanel>
+                  <Button Grid.Column="1" Classes="SubtleButton" Content="Open" Command="{Binding NavigateCommand}" Padding="10,4" FontSize="11" VerticalAlignment="Center" />
+                </Grid>
+              </DataTemplate>
+            </ListBox.ItemTemplate>
+          </ListBox>
+          <TextBlock Text="No search results. Enter a query above and click Search."
+                     IsVisible="{Binding HasNoWorkspaceSearchHits}"
+                     Foreground="{DynamicResource TextMuted}"
+                     FontSize="12"
+                     HorizontalAlignment="Center"
+                     VerticalAlignment="Center"
+                     IsHitTestVisible="False" />
+        </Grid>
+      </Border>
+
+      <TextBlock Grid.Row="3"
+                 Text="{Binding WorkspaceSearchStatus}"
                  Foreground="{DynamicResource AccentFg}"
                  FontSize="12"
                  Margin="2,8,2,0"

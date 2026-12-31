@@ -12,7 +12,9 @@
       <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
         <TextBox x:Name="FieldFilterBox" Width="210" PlaceholderText="Filter fields… (Ctrl+F)" Text="{Binding FieldFilterText}" />
         <Button Classes="SubtleButton" Content="Validate" Command="{Binding ValidateAssetCommand}" />
+        <Button Classes="SubtleButton" Content="Validate GEAL" Command="{Binding ValidateGealCommand}" />
         <Button Classes="SubtleButton" Content="Refresh" Command="{Binding RefreshAssetsCommand}" />
+        <CheckBox Content="Dry Run" IsChecked="{Binding IsDryRunPreview}" Foreground="{DynamicResource TextSecondary}" FontSize="12" VerticalAlignment="Center" />
         <TextBlock Text="{Binding StatusMessage}"
                    Foreground="{DynamicResource InfoFg}"
                    VerticalAlignment="Center"
@@ -70,13 +72,31 @@
                      Foreground="{DynamicResource TextPrimary}"
                      Margin="0,0,0,6" />
           <StackPanel DockPanel.Dock="Bottom" Spacing="5" Margin="0,8,0,0">
-            <TextBox PlaceholderText="Control ID / Section / Prefix…" Text="{Binding TargetScopeInput}" />
-            <TextBox PlaceholderText="Key / JSON Path…" Text="{Binding EditKeyInput}" />
-            <TextBox PlaceholderText="Value…" Text="{Binding EditValueInput}" />
-            <Button Classes="PrimaryButton"
-                    Content="Apply Structured Edit"
-                    Command="{Binding ApplyStructuredEditCommand}"
-                    HorizontalAlignment="Stretch" />
+            <ComboBox ItemsSource="{Binding AvailableActions}" SelectedItem="{Binding SelectedAction}" HorizontalAlignment="Stretch" />
+            <TextBox PlaceholderText="Control ID / Section / Row…" Text="{Binding TargetScopeInput}" />
+            <TextBox PlaceholderText="Key / JSON Path / Col / Line…" Text="{Binding EditKeyInput}" />
+            <TextBox PlaceholderText="Value / Type / Parent…" Text="{Binding EditValueInput}" />
+            <Grid ColumnDefinitions="*,6,*">
+              <Button Grid.Column="0"
+                      Classes="SubtleButton"
+                      Content="Preview Diff"
+                      Command="{Binding PreviewStructuredEditCommand}"
+                      HorizontalAlignment="Stretch" />
+              <Button Grid.Column="2"
+                      Classes="PrimaryButton"
+                      Content="Apply Edit"
+                      Command="{Binding ApplyStructuredEditCommand}"
+                      HorizontalAlignment="Stretch" />
+            </Grid>
+            <TextBox IsVisible="{Binding HasDryRunDiffPreview}"
+                     IsReadOnly="True"
+                     AcceptsReturn="True"
+                     MaxHeight="90"
+                     FontFamily="{StaticResource MonoFont}"
+                     FontSize="11"
+                     Text="{Binding DryRunDiffPreview}"
+                     Background="{DynamicResource SurfaceCanvas}"
+                     Foreground="{DynamicResource WarningFg}" />
           </StackPanel>
           <ListBox ItemsSource="{Binding FilteredFields}"
                    SelectedItem="{Binding SelectedField}"

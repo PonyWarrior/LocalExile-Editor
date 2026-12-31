@@ -471,6 +471,109 @@ public sealed class RevisionHistoryService
         return new ManifestDocument { VirtualPath = canonical };
     }
 
+    private const int MaxPersistedTransactions = 200;
+    private const string TransactionsFileName = "transactions.json";
+
+    private sealed class PersistedTransactionEntry
+    {
+        public string Id { get; set; } = string.Empty;
+        public string Description { get; set; } = string.Empty;
+        public DateTimeOffset TimestampUtc { get; set; }
+        public List<string> MutatedPaths { get; set; } = [];
+        public string DiffSummary { get; set; } = string.Empty;
+    }
+
+    private sealed class PersistedTransactionLedger
+    {
+        public List<PersistedTransactionEntry> Entries { get; set; } = [];
+    }
+
+    public void RecordTransactionMetadata(Transactions.TransactionSummary summary)
+    {
+        ArgumentNullException.ThrowIfNull(summary);
+        if (!_workspace.AllowWrites)
+        {
+            return;
+        }
+
+        lock (_gate)
+        {
+            Directory.CreateDirectory(HistoryRoot);
+            string ledgerPath = Path.Combine(HistoryRoot, TransactionsFileName);
+            PersistedTransactionLedger ledger = LoadTransactionLedgerLocked(ledgerPath);
+            ledger.Entries.RemoveAll(e => string.Equals(e.Id, summary.Id, StringComparison.OrdinalIgnoreCase));
+            ledger.Entries.Add(new PersistedTransactionEntry
+            {
+                Id = summary.Id,
+                Description = summary.Description,
+                TimestampUtc = summary.TimestampUtc,
+                MutatedPaths = summary.MutatedPaths.ToList(),
+                DiffSummary = summary.DiffSummary,
+            });
+
+            while (ledger.Entries.Count > MaxPersistedTransactions)
+            {
+                ledger.Entries.RemoveAt(0);
+            }
+
+            byte[] jsonBytes = JsonSerializer.SerializeToUtf8Bytes(ledger, ManifestJsonOptions);
+            WriteFileAtomic(ledgerPath, jsonBytes);
+        }
+    }
+
+    public IReadOnlyList<Transactions.TransactionSummary> ListPersistedTransactions(int limit = MaxPersistedTransactions)
+    {
+        int max = Math.Clamp(limit, 1, MaxPersistedTransactions);
+        lock (_gate)
+        {
+            string ledgerPath = Path.Combine(HistoryRoot, TransactionsFileName);
+            if (!File.Exists(ledgerPath))
+            {
+                return [];
+            }
+
+            PersistedTransactionLedger ledger = LoadTransactionLedgerLocked(ledgerPath);
+            var list = new List<Transactions.TransactionSummary>(Math.Min(max, ledger.Entries.Count));
+            for (int i = ledger.Entries.Count - 1; i >= 0 && list.Count < max; i--)
+            {
+                PersistedTransactionEntry e = ledger.Entries[i];
+                list.Add(new Transactions.TransactionSummary(
+                    e.Id,
+                    e.Description,
+                    e.TimestampUtc,
+                    e.MutatedPaths,
+                    e.DiffSummary));
+            }
+
+            return list;
+        }
+    }
+
+    private static PersistedTransactionLedger LoadTransactionLedgerLocked(string ledgerPath)
+    {
+        if (!File.Exists(ledgerPath))
+        {
+            return new PersistedTransactionLedger();
+        }
+
+        try
+        {
+            string raw = File.ReadAllText(ledgerPath, Encoding.UTF8);
+            PersistedTransactionLedger? loaded = JsonSerializer.Deserialize<PersistedTransactionLedger>(raw, ManifestJsonOptions);
+            if (loaded is not null)
+            {
+                loaded.Entries ??= [];
+                return loaded;
+            }
+        }
+        catch
+        {
+            // Corrupted ledger fallback
+        }
+
+        return new PersistedTransactionLedger();
+    }
+
     private static void SaveManifestLocked(string assetDir, ManifestDocument manifest)
     {
         string manifestPath = Path.Combine(assetDir, "manifest.json");

@@ -354,6 +354,12 @@ public sealed class DocumentSession : IDisposable
                 [new FileChangeRecord(canonical, beforeBytes, newBytes, existedInWorkspace)],
                 diff);
             Transactions.Push(record);
+            Revisions.RecordTransactionMetadata(new TransactionSummary(
+                record.Id,
+                record.Description,
+                record.TimestampUtc,
+                [canonical],
+                diff.Summary));
         }
         finally
         {

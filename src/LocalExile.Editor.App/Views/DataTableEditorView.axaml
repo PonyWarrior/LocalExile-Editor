@@ -29,6 +29,14 @@
         <Border Classes="ToolbarSeparator" />
         <Button Classes="PrimaryButton" Content="Run Query" Command="{Binding RunQueryCommand}" />
         <Button Classes="SubtleButton" Content="Refresh" Command="{Binding RefreshDatabasesCommand}" />
+        <StackPanel Orientation="Horizontal" Spacing="6" IsVisible="{Binding IsDatMode}" VerticalAlignment="Center">
+          <Border Classes="ToolbarSeparator" />
+          <Button Classes="SubtleButton" Content="Prev" Command="{Binding PreviousDatPageCommand}" />
+          <TextBlock Classes="MonoTabular" Text="{Binding DatPageSummary}" Foreground="{DynamicResource TextSecondary}" FontSize="11" VerticalAlignment="Center" />
+          <Button Classes="SubtleButton" Content="Next" Command="{Binding NextDatPageCommand}" />
+          <Button Classes="SubtleButton" Content="+ Row" Command="{Binding InsertDatRowCommand}" ToolTip.Tip="Insert new DAT64 row (clones selected row)" />
+          <Button Classes="SubtleButton" Content="- Row" Command="{Binding DeleteDatRowCommand}" ToolTip.Tip="Delete selected DAT64 row" />
+        </StackPanel>
       </StackPanel>
     </Border>
 
