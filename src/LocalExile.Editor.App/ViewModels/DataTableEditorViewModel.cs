@@ -370,6 +370,7 @@ public sealed class DataTableEditorViewModel : ViewModelBase
 
     public void LoadDatTable(string virtualPath, string? filter = null)
     {
+        SelectedTable = null;
         _allRows.Clear();
         FilteredRows.Clear();
         SelectedRow = null;

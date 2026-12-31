@@ -50,10 +50,15 @@ public sealed class EditableCardStatItem : ViewModelBase
         get => _numericValue;
         set
         {
-            double rounded = Math.Round(value);
-            if (SetField(ref _numericValue, rounded))
+            if (!double.IsFinite(value))
             {
-                string nextText = ((int)Math.Clamp(rounded, int.MinValue, int.MaxValue)).ToString(CultureInfo.InvariantCulture);
+                return;
+            }
+
+            double clamped = Math.Clamp(Math.Round(value), int.MinValue, int.MaxValue);
+            if (SetField(ref _numericValue, clamped))
+            {
+                string nextText = ((int)clamped).ToString(CultureInfo.InvariantCulture);
                 if (!string.Equals(_valueText, nextText, StringComparison.Ordinal))
                 {
                     _valueText = nextText;
@@ -88,7 +93,9 @@ public sealed class EditableCardStatItem : ViewModelBase
 
     public int ParsedIntValue => int.TryParse((ValueText ?? string.Empty).Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int v)
         ? v
-        : (int)Math.Round(NumericValue);
+        : double.IsFinite(NumericValue)
+            ? (int)Math.Clamp(Math.Round(NumericValue), int.MinValue, int.MaxValue)
+            : 0;
 }
 
 /// <summary>
@@ -478,8 +485,9 @@ public sealed class ItemCardEditorViewModel : ViewModelBase
                 }
 
                 _onTransactionChanged();
-                StatusMessage = $"Saved Passive '{res.Data.Name}' (#{res.Data.PassiveSkillGraphId}){syncNote}.";
+                string savedMsg = $"Saved Passive '{res.Data.Name}' (#{res.Data.PassiveSkillGraphId}){syncNote}.";
                 RefreshEntities();
+                StatusMessage = savedMsg;
                 return;
             }
 
@@ -524,8 +532,9 @@ public sealed class ItemCardEditorViewModel : ViewModelBase
             }
 
             _onTransactionChanged();
-            StatusMessage = $"Saved {SelectedEntity.TableName}[{SelectedEntity.RowIndex}] ('{EditableName}').";
+            string savedRowMsg = $"Saved {SelectedEntity.TableName}[{SelectedEntity.RowIndex}] ('{EditableName}').";
             RefreshEntities();
+            StatusMessage = savedRowMsg;
         }
         catch (Exception ex)
         {

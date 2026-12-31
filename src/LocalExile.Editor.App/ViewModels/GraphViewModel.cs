@@ -1277,14 +1277,40 @@ public sealed class GraphViewModel : ViewModelBase
             ? $"{SelectedNode.Label} (#{SelectedNode.Id}, {SelectedNode.Kind.ToUpperInvariant()}) @ ({SelectedNode.RawX.ToString("0", CultureInfo.InvariantCulture)}, {SelectedNode.RawY.ToString("0", CultureInfo.InvariantCulture)})"
             : $"{SelectedNode.Label} (#{SelectedNode.Id}, {SelectedNode.Kind}) @ ({SelectedNode.X.ToString("0.#", CultureInfo.InvariantCulture)}, {SelectedNode.Y.ToString("0.#", CultureInfo.InvariantCulture)})";
 
-    public double PanX { get => _panX; set => SetField(ref _panX, value); }
-    public double PanY { get => _panY; set => SetField(ref _panY, value); }
+    public double PanX
+    {
+        get => _panX;
+        set
+        {
+            if (double.IsFinite(value))
+            {
+                SetField(ref _panX, value);
+            }
+        }
+    }
+
+    public double PanY
+    {
+        get => _panY;
+        set
+        {
+            if (double.IsFinite(value))
+            {
+                SetField(ref _panY, value);
+            }
+        }
+    }
 
     public double Zoom
     {
         get => _zoom;
         set
         {
+            if (!double.IsFinite(value))
+            {
+                return;
+            }
+
             double clamped = Math.Clamp(value, MinZoom, MaxZoom);
             if (SetField(ref _zoom, clamped))
             {
@@ -1594,12 +1620,22 @@ public sealed class GraphViewModel : ViewModelBase
 
     public void PanBy(double dx, double dy)
     {
+        if (!double.IsFinite(dx) || !double.IsFinite(dy))
+        {
+            return;
+        }
+
         PanX += dx;
         PanY += dy;
     }
 
     public void PanToWorldPoint(double worldX, double worldY)
     {
+        if (!double.IsFinite(worldX) || !double.IsFinite(worldY))
+        {
+            return;
+        }
+
         PanX = Math.Round((_viewportWidth / 2.0) - (worldX * Zoom), 1);
         PanY = Math.Round((_viewportHeight / 2.0) - (worldY * Zoom), 1);
         VisualChanged?.Invoke(this, EventArgs.Empty);
@@ -1675,6 +1711,11 @@ public sealed class GraphViewModel : ViewModelBase
 
     public void ZoomAt(double viewportX, double viewportY, double factor)
     {
+        if (!double.IsFinite(viewportX) || !double.IsFinite(viewportY) || !double.IsFinite(factor) || factor <= 0.0)
+        {
+            return;
+        }
+
         double oldZoom = Zoom;
         double newZoom = Math.Clamp(oldZoom * factor, MinZoom, MaxZoom);
         if (Math.Abs(newZoom - oldZoom) < 1e-9)
@@ -2695,6 +2736,11 @@ public sealed class GraphViewModel : ViewModelBase
     public void DragNodeTo(GraphNodeViewModel node, double x, double y)
     {
         ArgumentNullException.ThrowIfNull(node);
+        if (!double.IsFinite(x) || !double.IsFinite(y))
+        {
+            return;
+        }
+
         double nextX = Math.Round(x, 2);
         double nextY = Math.Round(y, 2);
         double dx = nextX - node.X;
@@ -3014,6 +3060,12 @@ public sealed class GraphViewModel : ViewModelBase
         if (IsMatLoaded)
         {
             StatusMessage = "Adding nodes is not supported for .mat graphs.";
+            return null;
+        }
+
+        if (!double.IsFinite(worldX) || !double.IsFinite(worldY))
+        {
+            StatusMessage = "Invalid node coordinates.";
             return null;
         }
 
@@ -3796,6 +3848,9 @@ public sealed class GraphViewModel : ViewModelBase
     private void ApplyDocument(GraphDocumentResult doc)
     {
         SelectedNode = null;
+        _contextMenuTargetNode = null;
+        _contextMenuTargetEdge = null;
+        SelectedEdge = null;
         LoadedFormat = doc.Format;
         Nodes.Clear();
         Edges.Clear();
