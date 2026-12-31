@@ -2,13 +2,23 @@ using System.Collections.ObjectModel;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using System.Windows.Input;
 using Avalonia;
 using Avalonia.Threading;
 using LocalExile.Editor.Core.Diagnostics;
+using LocalExile.Editor.Core.Services;
 using LocalExile.Editor.LiveMcp;
 
 namespace LocalExile.Editor.App.ViewModels;
+
+public sealed record LivePlayerEntry(string EntityId, string Name, string WorldAreaId, string LifeSummary);
+
+public sealed record LiveEntityEntry(string EntityId, string MetadataPath, string Kind, string Details);
+
+public sealed record LiveBuffEntry(string Instance, string Row, string Stacks, string Details);
+
+public sealed record LiveStatEntry(string Group, string StatKey, string Value);
 
 public sealed record HotReloadOutcome(
     bool Ok,
@@ -22,9 +32,12 @@ public sealed record HotReloadOutcome(
 /// Connects to LECE <c>OverlayControlServer</c> and <c>GameServer.Gateway</c> <c>LiveEditorRpcServer</c>
 /// over loopback HTTP/1.1 + SSE using <see cref="LiveBridgeClient"/>.
 /// </summary>
-public sealed class LiveBridgeViewModel : ViewModelBase, IDisposable
+public sealed partial class LiveBridgeViewModel : ViewModelBase, IDisposable
 {
     public const int MaxEventLogEntries = 500;
+
+    [GeneratedRegex(@"^[A-Za-z0-9_-]+$", RegexOptions.CultureInvariant)]
+    private static partial Regex ValidEntityIdRegex();
 
     private static readonly JsonSerializerOptions PrettyJson = new()
     {
@@ -63,6 +76,15 @@ public sealed class LiveBridgeViewModel : ViewModelBase, IDisposable
     private string _hotReloadPathsText = "Art/Materials/live_override.mat";
     private string _liveDetailsText = "Configure loopback LECE and Gateway URLs, then click Connect.";
     private string _statusMessage = "Disconnected";
+    private string _inspectorPlayerFilter = string.Empty;
+    private string _inspectorAreaFilter = string.Empty;
+    private string _inspectorEntityId = string.Empty;
+    private LivePlayerEntry? _selectedLivePlayer;
+    private LiveEntityEntry? _selectedLiveEntity;
+    private string _selectedEntityDetailsJson = "Select or enter an Entity ID, then click Inspect Entity.";
+    private string _stageSqlText = string.Empty;
+    private bool _stageSqlReloadAfterApply = true;
+    private string _stageSqlResultText = "Enter SQL statements to dry-run or apply against live world.db.";
 
     public LiveBridgeViewModel(
         LiveMcpOptions? liveOptions = null,
@@ -110,6 +132,11 @@ public sealed class LiveBridgeViewModel : ViewModelBase, IDisposable
         ReloadCoreWorldCommand = new AsyncRelayCommand(() => TriggerCoreReloadAsync("/world/reload", "world.db"), () => AllowWrites, reportError);
         ReloadCoreModsCommand = new AsyncRelayCommand(() => TriggerCoreReloadAsync("/mods/reload", "mods"), () => AllowWrites, reportError);
         ReloadCoreModulesCommand = new AsyncRelayCommand(() => TriggerCoreReloadAsync("/modules/reload", "modules"), () => AllowWrites, reportError);
+        RefreshPlayersCommand = new AsyncRelayCommand(() => RefreshPlayersAsync(), onError: reportError);
+        RefreshEntitiesCommand = new AsyncRelayCommand(() => RefreshEntitiesAsync(), onError: reportError);
+        InspectEntityCommand = new AsyncRelayCommand(() => InspectEntityAsync(), onError: reportError);
+        DryRunStageSqlCommand = new AsyncRelayCommand(() => StageSqlAsync(dryRun: true), onError: reportError);
+        ApplyStageSqlCommand = new AsyncRelayCommand(() => StageSqlAsync(dryRun: false), () => AllowWrites, reportError);
     }
 
     public bool AllowWrites { get; }
@@ -150,6 +177,10 @@ public sealed class LiveBridgeViewModel : ViewModelBase, IDisposable
         !string.IsNullOrWhiteSpace(ClientUrlText) || !string.IsNullOrWhiteSpace(ServerUrlText);
 
     public ObservableCollection<string> SseEventLog { get; } = [];
+    public ObservableCollection<LivePlayerEntry> LivePlayers { get; } = [];
+    public ObservableCollection<LiveEntityEntry> LiveEntities { get; } = [];
+    public ObservableCollection<LiveBuffEntry> SelectedEntityBuffs { get; } = [];
+    public ObservableCollection<LiveStatEntry> SelectedEntityStats { get; } = [];
 
     public string ClientUrlText { get => _clientUrlText; set => SetField(ref _clientUrlText, value); }
     public string ClientTokenText { get => _clientTokenText; set => SetField(ref _clientTokenText, value); }
@@ -168,6 +199,50 @@ public sealed class LiveBridgeViewModel : ViewModelBase, IDisposable
     public string HotReloadPathsText { get => _hotReloadPathsText; set => SetField(ref _hotReloadPathsText, value); }
     public string LiveDetailsText { get => _liveDetailsText; private set => SetField(ref _liveDetailsText, value); }
     public string StatusMessage { get => _statusMessage; private set => SetField(ref _statusMessage, value); }
+    public string InspectorPlayerFilter { get => _inspectorPlayerFilter; set => SetField(ref _inspectorPlayerFilter, value); }
+    public string InspectorAreaFilter { get => _inspectorAreaFilter; set => SetField(ref _inspectorAreaFilter, value); }
+    public string InspectorEntityId { get => _inspectorEntityId; set => SetField(ref _inspectorEntityId, value); }
+    public string SelectedEntityDetailsJson { get => _selectedEntityDetailsJson; private set => SetField(ref _selectedEntityDetailsJson, value); }
+    public string StageSqlText { get => _stageSqlText; set => SetField(ref _stageSqlText, value); }
+    public bool StageSqlReloadAfterApply { get => _stageSqlReloadAfterApply; set => SetField(ref _stageSqlReloadAfterApply, value); }
+    public string StageSqlResultText { get => _stageSqlResultText; private set => SetField(ref _stageSqlResultText, value); }
+
+    public LivePlayerEntry? SelectedLivePlayer
+    {
+        get => _selectedLivePlayer;
+        set
+        {
+            if (SetField(ref _selectedLivePlayer, value) && value is not null)
+            {
+                if (!string.IsNullOrWhiteSpace(value.Name))
+                {
+                    InspectorPlayerFilter = value.Name;
+                }
+
+                if (!string.IsNullOrWhiteSpace(value.WorldAreaId))
+                {
+                    InspectorAreaFilter = value.WorldAreaId;
+                }
+
+                if (!string.IsNullOrWhiteSpace(value.EntityId))
+                {
+                    InspectorEntityId = value.EntityId;
+                }
+            }
+        }
+    }
+
+    public LiveEntityEntry? SelectedLiveEntity
+    {
+        get => _selectedLiveEntity;
+        set
+        {
+            if (SetField(ref _selectedLiveEntity, value) && value is not null && !string.IsNullOrWhiteSpace(value.EntityId))
+            {
+                InspectorEntityId = value.EntityId;
+            }
+        }
+    }
 
     public ICommand ConnectCommand { get; }
     public ICommand DisconnectCommand { get; }
@@ -183,6 +258,11 @@ public sealed class LiveBridgeViewModel : ViewModelBase, IDisposable
     public ICommand ReloadCoreWorldCommand { get; }
     public ICommand ReloadCoreModsCommand { get; }
     public ICommand ReloadCoreModulesCommand { get; }
+    public ICommand RefreshPlayersCommand { get; }
+    public ICommand RefreshEntitiesCommand { get; }
+    public ICommand InspectEntityCommand { get; }
+    public ICommand DryRunStageSqlCommand { get; }
+    public ICommand ApplyStageSqlCommand { get; }
 
     public async Task ConnectAsync(CancellationToken ct = default)
     {
@@ -1618,6 +1698,452 @@ public sealed class LiveBridgeViewModel : ViewModelBase, IDisposable
             using var bridge = new LiveBridgeClient(null, serverEp);
             return await bridge.TailServerSseAsync("/packets/stream", limit, timeoutMs, linkedCts.Token).ConfigureAwait(false);
         }
+    }
+
+    public async Task RefreshPlayersAsync(CancellationToken ct = default)
+    {
+        (CancellationTokenSource linkedCts, long generation) = BeginOperation(ct);
+        using (linkedCts)
+        {
+            CancellationToken token = linkedCts.Token;
+            if (token.IsCancellationRequested)
+            {
+                return;
+            }
+
+            (_, LiveEndpointConfig? serverEp, _, _, _) = ResolveCurrentEndpoints();
+            if (serverEp is null)
+            {
+                RunOnUiThread(() => StatusMessage = "Configure Core RPC endpoint before refreshing players.");
+                return;
+            }
+
+            try
+            {
+                using var bridge = new LiveBridgeClient(null, serverEp);
+                JsonNode? areasResp = await bridge.GetServerJsonAsync("/areas", token).ConfigureAwait(false);
+                if (!IsCurrentGeneration(generation) || token.IsCancellationRequested)
+                {
+                    return;
+                }
+
+                var players = new List<LivePlayerEntry>();
+                if (areasResp?["areas"] is JsonArray areasArr)
+                {
+                    foreach (JsonNode? areaNode in areasArr)
+                    {
+                        string worldAreaId = areaNode?["worldAreaId"]?.ToString()
+                            ?? areaNode?["area"]?.ToString()
+                            ?? string.Empty;
+                        if (areaNode?["players"] is JsonArray pArr)
+                        {
+                            foreach (JsonNode? p in pArr)
+                            {
+                                if (p is null)
+                                {
+                                    continue;
+                                }
+
+                                string id = p["id"]?.ToString() ?? string.Empty;
+                                string name = p["name"]?.ToString() ?? "(unnamed)";
+                                string hp = p["hp"]?.ToString() ?? "?";
+                                string maxHp = p["maxHp"]?.ToString() ?? "?";
+                                players.Add(new LivePlayerEntry(id, name, worldAreaId, $"{hp}/{maxHp}"));
+                            }
+                        }
+                    }
+                }
+
+                string json = areasResp?.ToJsonString(PrettyJson) ?? "{}";
+                RunOnUiThread(() =>
+                {
+                    if (!IsCurrentGeneration(generation))
+                    {
+                        return;
+                    }
+
+                    LivePlayers.Clear();
+                    foreach (LivePlayerEntry entry in players)
+                    {
+                        LivePlayers.Add(entry);
+                    }
+
+                    LiveDetailsText = json;
+                    StatusMessage = $"Loaded {players.Count} live player(s) from Core RPC.";
+                });
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+                // Cancelled.
+            }
+            catch (Exception ex)
+            {
+                if (IsCurrentGeneration(generation))
+                {
+                    RunOnUiThread(() => StatusMessage = $"Refresh players failed: {ex.Message}");
+                }
+            }
+        }
+    }
+
+    public async Task RefreshEntitiesAsync(CancellationToken ct = default)
+    {
+        (CancellationTokenSource linkedCts, long generation) = BeginOperation(ct);
+        using (linkedCts)
+        {
+            CancellationToken token = linkedCts.Token;
+            if (token.IsCancellationRequested)
+            {
+                return;
+            }
+
+            (_, LiveEndpointConfig? serverEp, _, _, _) = ResolveCurrentEndpoints();
+            if (serverEp is null)
+            {
+                RunOnUiThread(() => StatusMessage = "Configure Core RPC endpoint before refreshing entities.");
+                return;
+            }
+
+            try
+            {
+                using var bridge = new LiveBridgeClient(null, serverEp);
+                string path = BuildInspectorEntityQueryPath("/entities");
+                JsonNode? resp = await bridge.GetServerJsonAsync(path, token).ConfigureAwait(false);
+                if (!IsCurrentGeneration(generation) || token.IsCancellationRequested)
+                {
+                    return;
+                }
+
+                var entities = new List<LiveEntityEntry>();
+                if (resp?["entities"] is JsonArray arr)
+                {
+                    foreach (JsonNode? e in arr)
+                    {
+                        if (e is null)
+                        {
+                            continue;
+                        }
+
+                        string id = e["id"]?.ToString() ?? string.Empty;
+                        string meta = e["metadataPath"]?.ToString() ?? e["path"]?.ToString() ?? string.Empty;
+                        bool isPlayer = e["isPlayer"]?.GetValue<bool>() ?? false;
+                        bool isMonster = e["isMonster"]?.GetValue<bool>() ?? false;
+                        string kind = e["kind"]?.ToString()
+                            ?? (isPlayer ? "Player" : isMonster ? "Monster" : "Entity");
+                        string hp = e["hp"]?.ToString() ?? string.Empty;
+                        string maxHp = e["maxHp"]?.ToString() ?? string.Empty;
+                        string details = !string.IsNullOrEmpty(hp) && !string.IsNullOrEmpty(maxHp)
+                            ? $"HP {hp}/{maxHp}"
+                            : resp["area"]?.ToString() ?? string.Empty;
+                        entities.Add(new LiveEntityEntry(id, meta, kind, details));
+                    }
+                }
+
+                string json = resp?.ToJsonString(PrettyJson) ?? "{}";
+                RunOnUiThread(() =>
+                {
+                    if (!IsCurrentGeneration(generation))
+                    {
+                        return;
+                    }
+
+                    LiveEntities.Clear();
+                    foreach (LiveEntityEntry entry in entities)
+                    {
+                        LiveEntities.Add(entry);
+                    }
+
+                    LiveDetailsText = json;
+                    StatusMessage = $"Loaded {entities.Count} live entit(ies) from Core RPC.";
+                });
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+                // Cancelled.
+            }
+            catch (Exception ex)
+            {
+                if (IsCurrentGeneration(generation))
+                {
+                    RunOnUiThread(() => StatusMessage = $"Refresh entities failed: {ex.Message}");
+                }
+            }
+        }
+    }
+
+    public async Task InspectEntityAsync(string? entityIdOverride = null, CancellationToken ct = default)
+    {
+        string entityId = (entityIdOverride ?? InspectorEntityId ?? string.Empty).Trim();
+        if (string.IsNullOrEmpty(entityId) || !ValidEntityIdRegex().IsMatch(entityId))
+        {
+            RunOnUiThread(() => StatusMessage = "Enter a valid Entity ID (alphanumeric, '_' or '-').");
+            return;
+        }
+
+        (CancellationTokenSource linkedCts, long generation) = BeginOperation(ct);
+        using (linkedCts)
+        {
+            CancellationToken token = linkedCts.Token;
+            if (token.IsCancellationRequested)
+            {
+                return;
+            }
+
+            (_, LiveEndpointConfig? serverEp, _, _, _) = ResolveCurrentEndpoints();
+            if (serverEp is null)
+            {
+                RunOnUiThread(() => StatusMessage = "Configure Core RPC endpoint before inspecting an entity.");
+                return;
+            }
+
+            try
+            {
+                using var bridge = new LiveBridgeClient(null, serverEp);
+                string path = BuildInspectorEntityQueryPath($"/entities/{Uri.EscapeDataString(entityId)}");
+                JsonNode? detail = await bridge.GetServerJsonAsync(path, token).ConfigureAwait(false);
+                if (!IsCurrentGeneration(generation) || token.IsCancellationRequested)
+                {
+                    return;
+                }
+
+                var buffs = ParseEntityBuffs(detail?["buffs"]);
+                var stats = ParseEntityStats(detail?["stats"]);
+                string json = detail?.ToJsonString(PrettyJson) ?? "{}";
+
+                RunOnUiThread(() =>
+                {
+                    if (!IsCurrentGeneration(generation))
+                    {
+                        return;
+                    }
+
+                    SelectedEntityBuffs.Clear();
+                    foreach (LiveBuffEntry b in buffs)
+                    {
+                        SelectedEntityBuffs.Add(b);
+                    }
+
+                    SelectedEntityStats.Clear();
+                    foreach (LiveStatEntry s in stats)
+                    {
+                        SelectedEntityStats.Add(s);
+                    }
+
+                    SelectedEntityDetailsJson = json;
+                    LiveDetailsText = json;
+                    StatusMessage = $"Inspected entity {entityId}: {buffs.Count} buff(s), {stats.Count} stat(s).";
+                });
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+                // Cancelled.
+            }
+            catch (Exception ex)
+            {
+                if (IsCurrentGeneration(generation))
+                {
+                    RunOnUiThread(() => StatusMessage = $"Inspect entity '{entityId}' failed: {ex.Message}");
+                }
+            }
+        }
+    }
+
+    public async Task<HotReloadOutcome> StageSqlAsync(bool dryRun, CancellationToken ct = default)
+    {
+        if (!dryRun && !AllowWrites)
+        {
+            string msg = $"Write blocked ({EditorErrorCodes.ReadOnlyMode}): launch with --allow-writes to apply staged SQL.";
+            RunOnUiThread(() =>
+            {
+                StageSqlResultText = msg;
+                StatusMessage = msg;
+            });
+            return new HotReloadOutcome(false, false, "E-CORE-01", msg);
+        }
+
+        string sql = (StageSqlText ?? string.Empty).Trim();
+        if (string.IsNullOrEmpty(sql))
+        {
+            string msg = "Enter SQL statements to dry-run or apply.";
+            RunOnUiThread(() =>
+            {
+                StageSqlResultText = msg;
+                StatusMessage = msg;
+            });
+            return new HotReloadOutcome(false, false, "E-CORE-01", msg);
+        }
+
+        if (!DataTableService.IsSafeStageSql(sql))
+        {
+            string msg = $"SQL blocked ({EditorErrorCodes.SqlUnsafe}): statement violates safety denylist (ATTACH/DETACH/VACUUM/PRAGMA/load_extension/DROP/transaction-control forbidden).";
+            RunOnUiThread(() =>
+            {
+                StageSqlResultText = msg;
+                StatusMessage = msg;
+            });
+            return new HotReloadOutcome(false, false, "E-CORE-01", msg);
+        }
+
+        (CancellationTokenSource linkedCts, long generation) = BeginOperation(ct);
+        using (linkedCts)
+        {
+            CancellationToken token = linkedCts.Token;
+            if (token.IsCancellationRequested)
+            {
+                return new HotReloadOutcome(false, false, "E-CORE-01", "SQL staging cancelled.");
+            }
+
+            (_, LiveEndpointConfig? serverEp, _, _, _) = ResolveCurrentEndpoints();
+            if (serverEp is null)
+            {
+                string msg = "Core RPC endpoint is not configured — cannot stage SQL.";
+                RunOnUiThread(() =>
+                {
+                    StageSqlResultText = msg;
+                    StatusMessage = msg;
+                });
+                return new HotReloadOutcome(false, false, "E-CORE-01", msg);
+            }
+
+            try
+            {
+                bool reload = !dryRun && StageSqlReloadAfterApply;
+                using var bridge = new LiveBridgeClient(null, serverEp);
+                var body = new JsonObject
+                {
+                    ["sql"] = sql,
+                    ["dryRun"] = dryRun,
+                    ["reload"] = reload,
+                };
+                JsonNode? resp = await bridge.PostServerJsonAsync("/world-db/stage-sql", body, token).ConfigureAwait(false);
+                if (!IsCurrentGeneration(generation) || token.IsCancellationRequested)
+                {
+                    return new HotReloadOutcome(false, false, "E-CORE-01", "SQL staging cancelled.");
+                }
+
+                bool ok = resp?["ok"]?.GetValue<bool>() ?? true;
+                bool reloaded = resp?["reloaded"]?.GetValue<bool>() ?? false;
+                string json = resp?.ToJsonString(PrettyJson) ?? "{}";
+                string modeLabel = dryRun ? "Dry-run" : "Apply";
+                string msg = dryRun
+                    ? (ok ? "Dry-run SQL succeeded (rolled back)." : "Dry-run SQL reported ok=false.")
+                    : (ok && reloaded
+                        ? "Applied SQL to live world.db and reloaded Core server."
+                        : ok
+                            ? "Applied SQL to live world.db (without server reload)."
+                            : "Apply SQL reported ok=false.");
+
+                RunOnUiThread(() =>
+                {
+                    if (!IsCurrentGeneration(generation))
+                    {
+                        return;
+                    }
+
+                    StageSqlResultText = json;
+                    LiveDetailsText = json;
+                    AppendEventLogCore($"[SQL {modeLabel.ToUpperInvariant()}] ok={ok} reloaded={reloaded}");
+                    StatusMessage = msg;
+                });
+
+                return new HotReloadOutcome(ok, !dryRun && ok && reloaded, "E-CORE-01", msg);
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+                return new HotReloadOutcome(false, false, "E-CORE-01", "SQL staging cancelled.");
+            }
+            catch (Exception ex)
+            {
+                string msg = $"Stage SQL failed: {ex.Message}";
+                if (IsCurrentGeneration(generation))
+                {
+                    RunOnUiThread(() =>
+                    {
+                        StageSqlResultText = msg;
+                        StatusMessage = msg;
+                    });
+                }
+
+                return new HotReloadOutcome(false, false, "E-CORE-01", msg);
+            }
+        }
+    }
+
+    private string BuildInspectorEntityQueryPath(string basePath)
+    {
+        var qp = new List<string>();
+        if (!string.IsNullOrWhiteSpace(InspectorPlayerFilter))
+        {
+            qp.Add($"player={Uri.EscapeDataString(InspectorPlayerFilter.Trim())}");
+        }
+
+        if (!string.IsNullOrWhiteSpace(InspectorAreaFilter))
+        {
+            qp.Add($"area={Uri.EscapeDataString(InspectorAreaFilter.Trim())}");
+        }
+
+        return qp.Count > 0 ? $"{basePath}?{string.Join('&', qp)}" : basePath;
+    }
+
+    private static List<LiveBuffEntry> ParseEntityBuffs(JsonNode? buffsNode)
+    {
+        var result = new List<LiveBuffEntry>();
+        if (buffsNode is JsonArray arr)
+        {
+            foreach (JsonNode? item in arr)
+            {
+                if (item is JsonObject obj)
+                {
+                    string instance = obj["instance"]?.ToString() ?? obj["id"]?.ToString() ?? string.Empty;
+                    string row = obj["row"]?.ToString() ?? obj["name"]?.ToString() ?? "(buff)";
+                    string stacks = obj["stacks"]?.ToString() ?? "1";
+                    string details = obj.ToJsonString();
+                    result.Add(new LiveBuffEntry(instance, row, stacks, details));
+                }
+                else if (item is not null)
+                {
+                    result.Add(new LiveBuffEntry(string.Empty, item.ToString(), string.Empty, item.ToJsonString()));
+                }
+            }
+        }
+
+        return result;
+    }
+
+    private static List<LiveStatEntry> ParseEntityStats(JsonNode? statsNode)
+    {
+        var result = new List<LiveStatEntry>();
+        if (statsNode is JsonObject obj)
+        {
+            foreach (KeyValuePair<string, JsonNode?> kv in obj)
+            {
+                if (kv.Value is JsonObject groupObj)
+                {
+                    foreach (KeyValuePair<string, JsonNode?> statKv in groupObj)
+                    {
+                        result.Add(new LiveStatEntry(kv.Key, statKv.Key, statKv.Value?.ToString() ?? string.Empty));
+                    }
+                }
+                else
+                {
+                    result.Add(new LiveStatEntry("stats", kv.Key, kv.Value?.ToString() ?? string.Empty));
+                }
+            }
+        }
+        else if (statsNode is JsonArray arr)
+        {
+            foreach (JsonNode? item in arr)
+            {
+                if (item is JsonObject statObj)
+                {
+                    string key = statObj["id"]?.ToString() ?? statObj["key"]?.ToString() ?? string.Empty;
+                    string val = statObj["value"]?.ToString() ?? string.Empty;
+                    result.Add(new LiveStatEntry("stats", key, val));
+                }
+            }
+        }
+
+        return result;
     }
 
     /// <summary>

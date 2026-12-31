@@ -30,98 +30,286 @@
       </StackPanel>
     </Border>
 
-    <!-- Resizable Split: Live SSE Event Log | Overlay & Hot-Reload Controls -->
-    <Grid Grid.Row="2">
-      <Grid.ColumnDefinitions>
-        <ColumnDefinition Width="*" MinWidth="260" />
-        <ColumnDefinition Width="6" />
-        <ColumnDefinition Width="*" MinWidth="280" />
-      </Grid.ColumnDefinitions>
+    <!-- Tabbed Live Bridge Workspace: Controls/Logs | Players & Entities | Entity Inspector | SQL Staging -->
+    <TabControl Grid.Row="2">
+      <!-- Tab 1: Live Controls & SSE Logs -->
+      <TabItem Header="Controls &amp; Logs">
+        <Grid Margin="0,8,0,0">
+          <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="*" MinWidth="260" />
+            <ColumnDefinition Width="6" />
+            <ColumnDefinition Width="*" MinWidth="280" />
+          </Grid.ColumnDefinitions>
 
-      <!-- Left: Live SSE Event Log -->
-      <Border Grid.Column="0"
-              Background="{DynamicResource SurfaceRaised}"
-              BorderBrush="{DynamicResource BorderSubtle}"
-              BorderThickness="1"
-              CornerRadius="4"
-              Padding="8">
-        <DockPanel>
-          <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Spacing="6" Margin="0,0,0,8" VerticalAlignment="Center">
-            <TextBlock Text="Live SSE Log"
-                       FontWeight="SemiBold"
-                       Foreground="{DynamicResource TextPrimary}"
-                       VerticalAlignment="Center" />
-            <TextBox Width="130" PlaceholderText="shader,reload…" Text="{Binding SseTopicsFilter}" />
-            <Button Classes="SubtleButton" Content="Tail LECE SSE" Command="{Binding TailClientSseCommand}" />
-            <Button Classes="SubtleButton" Content="Tail Core Packets" Command="{Binding TailServerPacketsCommand}" />
-            <Button Classes="SubtleButton" Content="Clear" Command="{Binding ClearEventLogCommand}" />
-          </StackPanel>
-          <ListBox ItemsSource="{Binding SseEventLog}" Background="{DynamicResource SurfaceCanvas}" CornerRadius="3">
-            <ListBox.ItemTemplate>
-              <DataTemplate>
-                <TextBlock Text="{Binding}"
-                           FontFamily="{StaticResource MonoFont}"
-                           FontSize="11"
+          <!-- Left: Live SSE Event Log -->
+          <Border Grid.Column="0"
+                  Background="{DynamicResource SurfaceRaised}"
+                  BorderBrush="{DynamicResource BorderSubtle}"
+                  BorderThickness="1"
+                  CornerRadius="4"
+                  Padding="8">
+            <DockPanel>
+              <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Spacing="6" Margin="0,0,0,8" VerticalAlignment="Center">
+                <TextBlock Text="Live SSE Log"
+                           FontWeight="SemiBold"
                            Foreground="{DynamicResource TextPrimary}"
-                           TextWrapping="Wrap" />
-              </DataTemplate>
-            </ListBox.ItemTemplate>
-          </ListBox>
-        </DockPanel>
-      </Border>
+                           VerticalAlignment="Center" />
+                <TextBox Width="130" PlaceholderText="shader,reload…" Text="{Binding SseTopicsFilter}" />
+                <Button Classes="SubtleButton" Content="Tail LECE SSE" Command="{Binding TailClientSseCommand}" />
+                <Button Classes="SubtleButton" Content="Tail Core Packets" Command="{Binding TailServerPacketsCommand}" />
+                <Button Classes="SubtleButton" Content="Clear" Command="{Binding ClearEventLogCommand}" />
+              </StackPanel>
+              <ListBox ItemsSource="{Binding SseEventLog}" Background="{DynamicResource SurfaceCanvas}" CornerRadius="3">
+                <ListBox.ItemTemplate>
+                  <DataTemplate>
+                    <TextBlock Text="{Binding}"
+                               FontFamily="{StaticResource MonoFont}"
+                               FontSize="11"
+                               Foreground="{DynamicResource TextPrimary}"
+                               TextWrapping="Wrap" />
+                  </DataTemplate>
+                </ListBox.ItemTemplate>
+              </ListBox>
+            </DockPanel>
+          </Border>
 
-      <GridSplitter Grid.Column="1" Classes="PaneSplitter" AutomationProperties.Name="Resize live bridge panels" />
+          <GridSplitter Grid.Column="1" Classes="PaneSplitter" AutomationProperties.Name="Resize live bridge panels" />
 
-      <!-- Right: Memory-File Overlay Push & Hot-Reload Controls -->
-      <Grid Grid.Column="2" RowDefinitions="Auto,10,*">
-        <Border Grid.Row="0"
-                Background="{DynamicResource SurfaceRaised}"
-                BorderBrush="{DynamicResource BorderSubtle}"
-                BorderThickness="1"
-                CornerRadius="4"
-                Padding="10">
-          <StackPanel Spacing="6">
-            <TextBlock Text="Memory-File Overlay &amp; Hot-Reload" FontWeight="SemiBold" Foreground="{DynamicResource WarningFg}" />
-            <TextBox PlaceholderText="Virtual Path (e.g. Art/Materials/foo.mat)…" Text="{Binding OverlayVirtualPath}" />
-            <TextBox Height="84"
+          <!-- Right: Memory-File Overlay Push & Hot-Reload Controls -->
+          <Grid Grid.Column="2" RowDefinitions="Auto,10,*">
+            <Border Grid.Row="0"
+                    Background="{DynamicResource SurfaceRaised}"
+                    BorderBrush="{DynamicResource BorderSubtle}"
+                    BorderThickness="1"
+                    CornerRadius="4"
+                    Padding="10">
+              <StackPanel Spacing="6">
+                <TextBlock Text="Memory-File Overlay &amp; Hot-Reload" FontWeight="SemiBold" Foreground="{DynamicResource WarningFg}" />
+                <TextBox PlaceholderText="Virtual Path (e.g. Art/Materials/foo.mat)…" Text="{Binding OverlayVirtualPath}" />
+                <TextBox Height="84"
+                         AcceptsReturn="True"
+                         FontFamily="{StaticResource MonoFont}"
+                         PlaceholderText="Overlay file content…"
+                         Text="{Binding OverlayContentText}"
+                         Background="{DynamicResource SurfaceCanvas}"
+                         Foreground="{DynamicResource TextPrimary}" />
+                <StackPanel Orientation="Horizontal" Spacing="6">
+                  <Button Classes="PrimaryButton" Content="Push Memory File" Command="{Binding PushMemoryFileCommand}" />
+                  <Button Classes="DangerButton" Content="Clear Memory File" Command="{Binding DeleteMemoryFileCommand}" />
+                </StackPanel>
+
+                <Border Classes="SectionDivider" />
+
+                <TextBox PlaceholderText="Hot-reload paths (comma-separated)…" Text="{Binding HotReloadPathsText}" />
+                <StackPanel Orientation="Horizontal" Spacing="6">
+                  <Button Classes="SubtleButton" Content="Hot-Reload (scope: paths)" Command="{Binding HotReloadPathsCommand}" />
+                  <Button Classes="SubtleButton" Content="Hot-Reload (scope: all)" Command="{Binding HotReloadAllCommand}" />
+                </StackPanel>
+
+                <Border Classes="SectionDivider" />
+
+                <TextBlock Text="Core Server Live Reload (E-CORE-01)" FontWeight="SemiBold" Foreground="{DynamicResource SuccessFg}" />
+                <StackPanel Orientation="Horizontal" Spacing="6">
+                  <Button Classes="SubtleButton" Content="Reload World DB" Command="{Binding ReloadCoreWorldCommand}" />
+                  <Button Classes="SubtleButton" Content="Reload Mods" Command="{Binding ReloadCoreModsCommand}" />
+                  <Button Classes="SubtleButton" Content="Reload Modules" Command="{Binding ReloadCoreModulesCommand}" />
+                </StackPanel>
+              </StackPanel>
+            </Border>
+
+            <TextBox Grid.Row="2"
+                     IsReadOnly="True"
                      AcceptsReturn="True"
                      FontFamily="{StaticResource MonoFont}"
-                     PlaceholderText="Overlay file content…"
-                     Text="{Binding OverlayContentText}"
+                     Text="{Binding LiveDetailsText}"
                      Background="{DynamicResource SurfaceCanvas}"
                      Foreground="{DynamicResource TextPrimary}" />
-            <StackPanel Orientation="Horizontal" Spacing="6">
-              <Button Classes="PrimaryButton" Content="Push Memory File" Command="{Binding PushMemoryFileCommand}" />
-              <Button Classes="DangerButton" Content="Clear Memory File" Command="{Binding DeleteMemoryFileCommand}" />
-            </StackPanel>
+          </Grid>
+        </Grid>
+      </TabItem>
 
-            <Border Classes="SectionDivider" />
+      <!-- Tab 2: Live Players & Entities Inspector -->
+      <TabItem Header="Players &amp; Entities">
+        <Grid Margin="0,8,0,0">
+          <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="*" MinWidth="260" />
+            <ColumnDefinition Width="6" />
+            <ColumnDefinition Width="*" MinWidth="300" />
+          </Grid.ColumnDefinitions>
 
-            <TextBox PlaceholderText="Hot-reload paths (comma-separated)…" Text="{Binding HotReloadPathsText}" />
-            <StackPanel Orientation="Horizontal" Spacing="6">
-              <Button Classes="SubtleButton" Content="Hot-Reload (scope: paths)" Command="{Binding HotReloadPathsCommand}" />
-              <Button Classes="SubtleButton" Content="Hot-Reload (scope: all)" Command="{Binding HotReloadAllCommand}" />
-            </StackPanel>
+          <!-- Players List -->
+          <Border Grid.Column="0"
+                  Background="{DynamicResource SurfaceRaised}"
+                  BorderBrush="{DynamicResource BorderSubtle}"
+                  BorderThickness="1"
+                  CornerRadius="4"
+                  Padding="8">
+            <DockPanel>
+              <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Spacing="8" Margin="0,0,0,8" VerticalAlignment="Center">
+                <TextBlock Text="Online Players (GET /areas)"
+                           FontWeight="SemiBold"
+                           Foreground="{DynamicResource TextPrimary}"
+                           VerticalAlignment="Center" />
+                <Button Classes="PrimaryButton" Content="Refresh Players" Command="{Binding RefreshPlayersCommand}" />
+              </StackPanel>
+              <ListBox ItemsSource="{Binding LivePlayers}"
+                       SelectedItem="{Binding SelectedLivePlayer}"
+                       Background="{DynamicResource SurfaceCanvas}"
+                       CornerRadius="3">
+                <ListBox.ItemTemplate>
+                  <DataTemplate>
+                    <StackPanel Orientation="Horizontal" Spacing="10">
+                      <TextBlock Text="{Binding EntityId, StringFormat='#{0}'}" FontFamily="{StaticResource MonoFont}" Foreground="{DynamicResource AccentFg}" />
+                      <TextBlock Text="{Binding Name}" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimary}" />
+                      <TextBlock Text="{Binding WorldAreaId}" Foreground="{DynamicResource TextSecondary}" />
+                      <TextBlock Text="{Binding LifeSummary, StringFormat='HP {0}'}" Foreground="{DynamicResource SuccessFg}" />
+                    </StackPanel>
+                  </DataTemplate>
+                </ListBox.ItemTemplate>
+              </ListBox>
+            </DockPanel>
+          </Border>
 
-            <Border Classes="SectionDivider" />
+          <GridSplitter Grid.Column="1" Classes="PaneSplitter" AutomationProperties.Name="Resize players and entities panes" />
 
-            <TextBlock Text="Core Server Live Reload (E-CORE-01)" FontWeight="SemiBold" Foreground="{DynamicResource SuccessFg}" />
-            <StackPanel Orientation="Horizontal" Spacing="6">
-              <Button Classes="SubtleButton" Content="Reload World DB" Command="{Binding ReloadCoreWorldCommand}" />
-              <Button Classes="SubtleButton" Content="Reload Mods" Command="{Binding ReloadCoreModsCommand}" />
-              <Button Classes="SubtleButton" Content="Reload Modules" Command="{Binding ReloadCoreModulesCommand}" />
-            </StackPanel>
+          <!-- Entities List -->
+          <Border Grid.Column="2"
+                  Background="{DynamicResource SurfaceRaised}"
+                  BorderBrush="{DynamicResource BorderSubtle}"
+                  BorderThickness="1"
+                  CornerRadius="4"
+                  Padding="8">
+            <DockPanel>
+              <WrapPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="0,0,0,8">
+                <TextBox Width="130" Margin="0,0,6,4" PlaceholderText="Player filter…" Text="{Binding InspectorPlayerFilter}" />
+                <TextBox Width="130" Margin="0,0,6,4" PlaceholderText="Area filter…" Text="{Binding InspectorAreaFilter}" />
+                <Button Classes="PrimaryButton" Margin="0,0,6,4" Content="Refresh Entities" Command="{Binding RefreshEntitiesCommand}" />
+                <Button Classes="SubtleButton" Margin="0,0,0,4" Content="Inspect Selected" Command="{Binding InspectEntityCommand}" />
+              </WrapPanel>
+              <ListBox ItemsSource="{Binding LiveEntities}"
+                       SelectedItem="{Binding SelectedLiveEntity}"
+                       Background="{DynamicResource SurfaceCanvas}"
+                       CornerRadius="3">
+                <ListBox.ItemTemplate>
+                  <DataTemplate>
+                    <StackPanel Orientation="Horizontal" Spacing="10">
+                      <TextBlock Text="{Binding EntityId, StringFormat='#{0}'}" FontFamily="{StaticResource MonoFont}" Foreground="{DynamicResource AccentFg}" />
+                      <TextBlock Text="{Binding Kind}" FontWeight="SemiBold" Foreground="{DynamicResource WarningFg}" />
+                      <TextBlock Text="{Binding MetadataPath}" FontFamily="{StaticResource MonoFont}" FontSize="11" Foreground="{DynamicResource TextPrimary}" />
+                      <TextBlock Text="{Binding Details}" Foreground="{DynamicResource TextSecondary}" FontSize="11" />
+                    </StackPanel>
+                  </DataTemplate>
+                </ListBox.ItemTemplate>
+              </ListBox>
+            </DockPanel>
+          </Border>
+        </Grid>
+      </TabItem>
+
+      <!-- Tab 3: Entity Buffs & Stats Inspector -->
+      <TabItem Header="Buffs &amp; Stats">
+        <Grid Margin="0,8,0,0" RowDefinitions="Auto,8,*">
+          <Border Grid.Row="0"
+                  Background="{DynamicResource SurfaceRaised}"
+                  BorderBrush="{DynamicResource BorderSubtle}"
+                  BorderThickness="1"
+                  CornerRadius="4"
+                  Padding="8">
+            <WrapPanel Orientation="Horizontal">
+              <TextBox Width="140" Margin="0,0,8,4" PlaceholderText="Entity ID (e.g. 1)…" Text="{Binding InspectorEntityId}" />
+              <TextBox Width="140" Margin="0,0,8,4" PlaceholderText="Player context…" Text="{Binding InspectorPlayerFilter}" />
+              <TextBox Width="140" Margin="0,0,8,4" PlaceholderText="Area context…" Text="{Binding InspectorAreaFilter}" />
+              <Button Classes="PrimaryButton" Margin="0,0,0,4" Content="Inspect Entity" Command="{Binding InspectEntityCommand}" />
+            </WrapPanel>
+          </Border>
+
+          <TabControl Grid.Row="2">
+            <TabItem Header="Buffs">
+              <ListBox ItemsSource="{Binding SelectedEntityBuffs}"
+                       Background="{DynamicResource SurfaceCanvas}"
+                       CornerRadius="3"
+                       Margin="0,6,0,0">
+                <ListBox.ItemTemplate>
+                  <DataTemplate>
+                    <StackPanel Orientation="Horizontal" Spacing="10">
+                      <TextBlock Text="{Binding Instance, StringFormat='#{0}'}" FontFamily="{StaticResource MonoFont}" Foreground="{DynamicResource AccentFg}" />
+                      <TextBlock Text="{Binding Row}" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimary}" />
+                      <TextBlock Text="{Binding Stacks, StringFormat='x{0}'}" Foreground="{DynamicResource SuccessFg}" />
+                    </StackPanel>
+                  </DataTemplate>
+                </ListBox.ItemTemplate>
+              </ListBox>
+            </TabItem>
+
+            <TabItem Header="Stats">
+              <ListBox ItemsSource="{Binding SelectedEntityStats}"
+                       Background="{DynamicResource SurfaceCanvas}"
+                       CornerRadius="3"
+                       Margin="0,6,0,0">
+                <ListBox.ItemTemplate>
+                  <DataTemplate>
+                    <StackPanel Orientation="Horizontal" Spacing="10">
+                      <TextBlock Text="{Binding Group}" Foreground="{DynamicResource TextMuted}" FontSize="11" />
+                      <TextBlock Text="{Binding StatKey}" FontFamily="{StaticResource MonoFont}" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimary}" />
+                      <TextBlock Text="{Binding Value}" FontFamily="{StaticResource MonoFont}" Foreground="{DynamicResource SuccessFg}" />
+                    </StackPanel>
+                  </DataTemplate>
+                </ListBox.ItemTemplate>
+              </ListBox>
+            </TabItem>
+
+            <TabItem Header="Raw JSON">
+              <TextBox IsReadOnly="True"
+                       AcceptsReturn="True"
+                       FontFamily="{StaticResource MonoFont}"
+                       Text="{Binding SelectedEntityDetailsJson}"
+                       Background="{DynamicResource SurfaceCanvas}"
+                       Foreground="{DynamicResource TextPrimary}"
+                       Margin="0,6,0,0" />
+            </TabItem>
+          </TabControl>
+        </Grid>
+      </TabItem>
+
+      <!-- Tab 4: SQL Staging (world.db) -->
+      <TabItem Header="SQL Staging (world.db)">
+        <Grid Margin="0,8,0,0" RowDefinitions="*,8,Auto,8,*">
+          <Border Grid.Row="0"
+                  Background="{DynamicResource SurfaceRaised}"
+                  BorderBrush="{DynamicResource BorderSubtle}"
+                  BorderThickness="1"
+                  CornerRadius="4"
+                  Padding="8">
+            <DockPanel>
+              <TextBlock DockPanel.Dock="Top"
+                         Text="Staged SQL (POST /world-db/stage-sql)"
+                         FontWeight="SemiBold"
+                         Foreground="{DynamicResource WarningFg}"
+                         Margin="0,0,0,6" />
+              <TextBox AcceptsReturn="True"
+                       FontFamily="{StaticResource MonoFont}"
+                       PlaceholderText="UPDATE items SET name='...' WHERE id=1;"
+                       Text="{Binding StageSqlText}"
+                       Background="{DynamicResource SurfaceCanvas}"
+                       Foreground="{DynamicResource TextPrimary}" />
+            </DockPanel>
+          </Border>
+
+          <StackPanel Grid.Row="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+            <Button Classes="SubtleButton" Content="Dry-Run SQL (Read-Only)" Command="{Binding DryRunStageSqlCommand}" />
+            <Button Classes="DangerButton" Content="Apply SQL" Command="{Binding ApplyStageSqlCommand}" />
+            <CheckBox Content="Atomic /world/reload after apply" IsChecked="{Binding StageSqlReloadAfterApply}" VerticalAlignment="Center" />
           </StackPanel>
-        </Border>
 
-        <TextBox Grid.Row="2"
-                 IsReadOnly="True"
-                 AcceptsReturn="True"
-                 FontFamily="{StaticResource MonoFont}"
-                 Text="{Binding LiveDetailsText}"
-                 Background="{DynamicResource SurfaceCanvas}"
-                 Foreground="{DynamicResource TextPrimary}" />
-      </Grid>
-    </Grid>
+          <TextBox Grid.Row="4"
+                   IsReadOnly="True"
+                   AcceptsReturn="True"
+                   FontFamily="{StaticResource MonoFont}"
+                   Text="{Binding StageSqlResultText}"
+                   Background="{DynamicResource SurfaceCanvas}"
+                   Foreground="{DynamicResource TextPrimary}" />
+        </Grid>
+      </TabItem>
+    </TabControl>
   </Grid>
 </UserControl>

@@ -148,7 +148,61 @@ public sealed class LiveMcpTests : IDisposable
         Assert.True(dryRunSql["dryRun"]!.GetValue<bool>());
         Assert.True(dryRunSql["data"]!["dryRun"]!.GetValue<bool>());
 
-        // All 5 mutating tools refused with ERR_READ_ONLY_MODE BEFORE sending HTTP requests
+        // All 11 LECE read/inspect tools succeed in read-only mode
+        JsonObject leceState = await CallInProcessAsync(server, "live_lece_state", new JsonObject());
+        Assert.True(leceState["ok"]!.GetValue<bool>());
+        Assert.Equal("3.29.3d", leceState["data"]!["buildVersion"]!.GetValue<string>());
+
+        JsonObject leceStats = await CallInProcessAsync(server, "live_lece_stats", new JsonObject());
+        Assert.True(leceStats["ok"]!.GetValue<bool>());
+        Assert.Equal(1, leceStats["data"]!["count"]!.GetValue<int>());
+
+        JsonObject leceEntities = await CallInProcessAsync(server, "live_lece_entities", new JsonObject());
+        Assert.True(leceEntities["ok"]!.GetValue<bool>());
+        Assert.Equal(2, leceEntities["data"]!["entities"]!.AsArray().Count);
+
+        JsonObject lecePanels = await CallInProcessAsync(server, "live_lece_panels", new JsonObject());
+        Assert.True(lecePanels["ok"]!.GetValue<bool>());
+        Assert.True(lecePanels["data"]!["inGame"]!.GetValue<bool>());
+
+        JsonObject leceTabs = await CallInProcessAsync(server, "live_lece_tabs", new JsonObject());
+        Assert.True(leceTabs["ok"]!.GetValue<bool>());
+        Assert.Equal(1, leceTabs["data"]!["count"]!.GetValue<int>());
+
+        JsonObject leceLogs = await CallInProcessAsync(server, "live_lece_logs", new JsonObject { ["limit"] = 25 });
+        Assert.True(leceLogs["ok"]!.GetValue<bool>());
+        Assert.Equal(25, leceLogs["data"]!["limit"]!.GetValue<int>());
+
+        JsonObject leceResults = await CallInProcessAsync(server, "live_lece_results", new JsonObject());
+        Assert.True(leceResults["ok"]!.GetValue<bool>());
+        Assert.True(leceResults["data"]!["available"]!.GetValue<bool>());
+
+        JsonObject lecePackets = await CallInProcessAsync(server, "live_lece_packets", new JsonObject());
+        Assert.True(lecePackets["ok"]!.GetValue<bool>());
+        Assert.Equal(4, lecePackets["data"]!["count"]!.GetValue<int>());
+
+        JsonObject leceDrift = await CallInProcessAsync(server, "live_lece_drift", new JsonObject());
+        Assert.True(leceDrift["ok"]!.GetValue<bool>());
+        Assert.Equal(0, leceDrift["data"]!["driftCount"]!.GetValue<int>());
+
+        JsonObject leceShot = await CallInProcessAsync(server, "live_lece_screenshot", new JsonObject
+        {
+            ["includeOverlay"] = false,
+            ["timeoutMs"] = 1500,
+            ["path"] = "shot.png",
+        });
+        Assert.True(leceShot["ok"]!.GetValue<bool>());
+        Assert.Equal("shot.png", leceShot["data"]!["path"]!.GetValue<string>());
+
+        JsonObject leceWait = await CallInProcessAsync(server, "live_lece_wait", new JsonObject
+        {
+            ["condition"] = "in_game",
+            ["timeoutMs"] = 500,
+        });
+        Assert.True(leceWait["ok"]!.GetValue<bool>());
+        Assert.True(leceWait["data"]!["matched"]!.GetValue<bool>());
+
+        // All 13 mutating tools refused with ERR_READ_ONLY_MODE BEFORE sending HTTP requests
         int clientReqsBefore = _clientServer.Requests.Count;
         int gatewayReqsBefore = _gatewayServer.Requests.Count;
 
@@ -157,8 +211,16 @@ public sealed class LiveMcpTests : IDisposable
             ("live_client_memory_file_put", new JsonObject { ["virtualPath"] = "Art/test.mat", ["text"] = "{}" }),
             ("live_client_memory_file_delete", new JsonObject { ["virtualPath"] = "Art/test.mat" }),
             ("live_client_hot_reload", new JsonObject { ["scope"] = "all" }),
+            ("live_lece_cmd", new JsonObject { ["command"] = "/oos" }),
+            ("live_lece_overlay", new JsonObject { ["visible"] = true }),
+            ("live_lece_input", new JsonObject { ["kind"] = "keypress", ["code"] = 65 }),
+            ("live_lece_window", new JsonObject { ["mode"] = "focus" }),
+            ("live_lece_action", new JsonObject { ["name"] = "run_probe" }),
             ("live_server_cmd", new JsonObject { ["command"] = "/reload" }),
             ("live_server_stage_sql_apply", new JsonObject { ["sql"] = "UPDATE items SET name='Y';" }),
+            ("live_server_reload_world", new JsonObject()),
+            ("live_server_reload_mods", new JsonObject()),
+            ("live_server_reload_modules", new JsonObject()),
         })
         {
             JsonObject refused = await CallInProcessAsync(server, toolName, args, expectError: true);
@@ -221,6 +283,85 @@ public sealed class LiveMcpTests : IDisposable
         Assert.True(applySql["ok"]!.GetValue<bool>());
         Assert.False(applySql["data"]!["dryRun"]!.GetValue<bool>());
         Assert.True(applySql["data"]!["reloaded"]!.GetValue<bool>());
+
+        // New LECE write-gated control tools
+        JsonObject leceCmd = await CallInProcessAsync(server, "live_lece_cmd", new JsonObject { ["command"] = "/oos" });
+        Assert.True(leceCmd["ok"]!.GetValue<bool>());
+        Assert.Contains("Executed: /oos", leceCmd["data"]!["lines"]![0]!.GetValue<string>());
+
+        JsonObject leceOverlay = await CallInProcessAsync(server, "live_lece_overlay", new JsonObject
+        {
+            ["visible"] = true,
+            ["scale"] = 1.25,
+            ["page"] = "logs",
+        });
+        Assert.True(leceOverlay["ok"]!.GetValue<bool>());
+        Assert.True(leceOverlay["data"]!["visible"]!.GetValue<bool>());
+
+        JsonObject leceInput = await CallInProcessAsync(server, "live_lece_input", new JsonObject
+        {
+            ["kind"] = "mouseclick",
+            ["code"] = 1,
+            ["x"] = 320,
+            ["y"] = 240,
+        });
+        Assert.True(leceInput["ok"]!.GetValue<bool>());
+        Assert.Equal("mouseclick", leceInput["data"]!["kind"]!.GetValue<string>());
+
+        JsonObject leceWindow = await CallInProcessAsync(server, "live_lece_window", new JsonObject
+        {
+            ["mode"] = "windowed",
+            ["width"] = 1280,
+            ["height"] = 720,
+        });
+        Assert.True(leceWindow["ok"]!.GetValue<bool>());
+        Assert.Equal("windowed", leceWindow["data"]!["mode"]!.GetValue<string>());
+
+        JsonObject leceAction = await CallInProcessAsync(server, "live_lece_action", new JsonObject
+        {
+            ["name"] = "run_probe",
+            ["payload"] = new JsonObject { ["target"] = "player" },
+        });
+        Assert.True(leceAction["ok"]!.GetValue<bool>());
+        Assert.Equal("run_probe", leceAction["data"]!["action"]!.GetValue<string>());
+
+        // New Core server hot-reload tools
+        JsonObject reloadWorld = await CallInProcessAsync(server, "live_server_reload_world", new JsonObject());
+        Assert.True(reloadWorld["ok"]!.GetValue<bool>());
+        Assert.Equal("world", reloadWorld["data"]!["reloaded"]!.GetValue<string>());
+
+        JsonObject reloadMods = await CallInProcessAsync(server, "live_server_reload_mods", new JsonObject());
+        Assert.True(reloadMods["ok"]!.GetValue<bool>());
+        Assert.Equal("mods", reloadMods["data"]!["reloaded"]!.GetValue<string>());
+
+        JsonObject reloadModules = await CallInProcessAsync(server, "live_server_reload_modules", new JsonObject());
+        Assert.True(reloadModules["ok"]!.GetValue<bool>());
+        Assert.Equal("modules", reloadModules["data"]!["reloaded"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task LiveMcp_NewLeceTools_ValidateArgumentsBeforeDispatch()
+    {
+        using var bridge = new LiveBridgeClient(
+            new LiveEndpointConfig(new Uri(_clientServer.BaseUrl), _clientServer.BearerToken),
+            new LiveEndpointConfig(new Uri(_gatewayServer.BaseUrl), _gatewayServer.BearerToken));
+        var server = new LiveMcpServer(bridge, allowWrites: true);
+
+        int reqsBefore = _clientServer.Requests.Count;
+
+        JsonObject badAction = await CallInProcessAsync(server, "live_lece_action", new JsonObject { ["name"] = "../state" }, expectError: true);
+        Assert.Equal(EditorErrorCodes.InvalidArgument, badAction["errorCode"]!.GetValue<string>());
+
+        JsonObject badLimit = await CallInProcessAsync(server, "live_lece_logs", new JsonObject { ["limit"] = 0 }, expectError: true);
+        Assert.Equal(EditorErrorCodes.InvalidArgument, badLimit["errorCode"]!.GetValue<string>());
+
+        JsonObject badCode = await CallInProcessAsync(server, "live_lece_input", new JsonObject { ["kind"] = "keydown", ["code"] = -1 }, expectError: true);
+        Assert.Equal(EditorErrorCodes.InvalidArgument, badCode["errorCode"]!.GetValue<string>());
+
+        JsonObject badPayload = await CallInProcessAsync(server, "live_lece_action", new JsonObject { ["name"] = "ok_name", ["payload"] = "not-an-object" }, expectError: true);
+        Assert.Equal(EditorErrorCodes.InvalidArgument, badPayload["errorCode"]!.GetValue<string>());
+
+        Assert.Equal(reqsBefore, _clientServer.Requests.Count);
     }
 
     [Fact]
@@ -263,7 +404,7 @@ public sealed class LiveMcpTests : IDisposable
             await proc.StandardInput.WriteLineAsync("""{"jsonrpc":"2.0","method":"notifications/initialized","params":{}}""");
             await proc.StandardInput.FlushAsync();
 
-            // 3. tools/list -> all 15 tools exposed
+            // 3. tools/list -> all 34 tools exposed
             JsonObject listResp = await SendStdioAsync(proc, 2, "tools/list", new JsonObject());
             var toolNames = listResp["result"]!["tools"]!.AsArray()
                 .Select(t => t!["name"]!.GetValue<string>())
@@ -275,10 +416,16 @@ public sealed class LiveMcpTests : IDisposable
                 "live_server_status", "live_server_players", "live_server_entities",
                 "live_server_buffs", "live_server_stats", "live_server_packets_tail",
                 "live_server_stage_sql_dryrun",
+                "live_lece_state", "live_lece_stats", "live_lece_entities", "live_lece_panels",
+                "live_lece_tabs", "live_lece_logs", "live_lece_results", "live_lece_packets",
+                "live_lece_drift", "live_lece_screenshot", "live_lece_wait",
                 "live_client_memory_file_put", "live_client_memory_file_delete",
-                "live_client_hot_reload", "live_server_cmd", "live_server_stage_sql_apply",
+                "live_client_hot_reload", "live_lece_cmd", "live_lece_overlay",
+                "live_lece_input", "live_lece_window", "live_lece_action",
+                "live_server_cmd", "live_server_stage_sql_apply",
+                "live_server_reload_world", "live_server_reload_mods", "live_server_reload_modules",
             ];
-            Assert.Equal(15, toolNames.Count);
+            Assert.Equal(34, toolNames.Count);
             foreach (string expected in expectedTools)
             {
                 Assert.Contains(expected, toolNames);
@@ -518,6 +665,13 @@ internal sealed class MockLoopbackLiveServer : IDisposable
             {
                 "/health" => (200, "OK", """{"ok":true,"pid":4242,"sdkVersion":"0.12.0","version":"1.0.0","mutationsEnabled":true}"""),
                 "/state" => (200, "OK", """{"buildVersion":"3.29.3d","frameCount":120}"""),
+                "/stats" => (200, "OK", """{"count":1,"stats":[{"id":1,"value":100}]}"""),
+                "/panels" => (200, "OK", """{"screen":"InGame","inGame":true,"activePanels":"Inventory","overlayVisible":true}"""),
+                "/tabs" => (200, "OK", """{"count":1,"tabs":[{"id":"console","label":"Console","group":"Core","order":0,"ownerModId":""}]}"""),
+                "/logs" => (200, "OK", JsonSerializer.Serialize(new { count = 1, limit = int.TryParse(GetQueryParam(query, "limit"), out int lim) ? lim : 200, logs = new[] { new { seq = 1, source = "ctl", level = "INFO", message = "ready" } } })),
+                "/results" => (200, "OK", """{"available":true,"results":[]}"""),
+                "/packets" => (200, "OK", """{"available":true,"count":4,"packets":[]}"""),
+                "/drift" => (200, "OK", """{"available":true,"driftCount":0}"""),
                 "/areas" => (200, "OK", """{"areas":[{"worldAreaId":"1_1_town","seed":123,"players":[{"id":1,"name":"ExileHero","hp":100,"maxHp":100}]}]}"""),
                 "/entities" => (200, "OK", """{"area":"1_1_town","seed":123,"entities":[{"id":1,"metadataPath":"Player/ExileHero","isPlayer":true},{"id":99,"metadataPath":"Metadata/Monsters/Zombie","isMonster":true}]}"""),
                 "/entities/1" => (200, "OK", """{"id":1,"metadataPath":"Player/ExileHero","stats":{"areaWritten":{"maximum_life":100}},"buffs":[{"instance":1,"row":"flask_effect_life","stacks":1}]}"""),
@@ -528,6 +682,12 @@ internal sealed class MockLoopbackLiveServer : IDisposable
         if (method is "POST" or "PUT")
         {
             JsonObject doc = string.IsNullOrWhiteSpace(body) ? new JsonObject() : JsonNode.Parse(body)!.AsObject();
+            if (path.StartsWith("/action/", StringComparison.Ordinal) && path.Length > 8)
+            {
+                string actionName = Uri.UnescapeDataString(path[8..]);
+                return (200, "OK", JsonSerializer.Serialize(new { ok = true, action = actionName, receivedKeys = doc.Select(static kv => kv.Key).ToArray() }));
+            }
+
             switch (path)
             {
                 case "/overlay/memory-file":
@@ -555,6 +715,39 @@ internal sealed class MockLoopbackLiveServer : IDisposable
                     string command = doc["command"]!.GetValue<string>();
                     return (200, "OK", JsonSerializer.Serialize(new { ok = true, handled = true, lines = new[] { $"Executed: {command}" } }));
                 }
+                case "/screenshot":
+                {
+                    string? outPath = doc["path"]?.GetValue<string>();
+                    return outPath is not null
+                        ? (200, "OK", JsonSerializer.Serialize(new { ok = true, path = outPath, bytes = 64 }))
+                        : (200, "OK", JsonSerializer.Serialize(new { ok = true, bytes = 4, pngBase64 = Convert.ToBase64String(new byte[] { 137, 80, 78, 71 }) }));
+                }
+                case "/wait":
+                {
+                    string cond = doc["condition"]?.GetValue<string>() ?? string.Empty;
+                    return (200, "OK", JsonSerializer.Serialize(new { ok = true, matched = true, condition = cond }));
+                }
+                case "/overlay":
+                {
+                    bool visible = doc["visible"]?.GetValue<bool>() ?? true;
+                    return (200, "OK", JsonSerializer.Serialize(new { ok = true, visible }));
+                }
+                case "/input":
+                {
+                    string kind = doc["kind"]?.GetValue<string>() ?? string.Empty;
+                    return (200, "OK", JsonSerializer.Serialize(new { ok = true, kind }));
+                }
+                case "/window":
+                {
+                    string mode = doc["mode"]?.GetValue<string>() ?? string.Empty;
+                    return (200, "OK", JsonSerializer.Serialize(new { ok = true, mode }));
+                }
+                case "/world/reload":
+                    return (200, "OK", """{"ok":true,"reloaded":"world"}""");
+                case "/mods/reload":
+                    return (200, "OK", """{"ok":true,"reloaded":"mods"}""");
+                case "/modules/reload":
+                    return (200, "OK", """{"ok":true,"reloaded":"modules"}""");
             }
         }
 
