@@ -78,35 +78,42 @@
         <ColumnDefinition Width="*" MinWidth="420" />
       </Grid.ColumnDefinitions>
 
-      <!-- Left Entity List -->
+      <!-- Left Entity List + Pagination -->
       <Border Grid.Column="0"
               Background="{DynamicResource SurfaceRaised}"
               BorderBrush="{DynamicResource BorderSubtle}"
               BorderThickness="1"
               CornerRadius="4"
               Padding="6">
-        <ListBox ItemsSource="{Binding Entities}"
-                 SelectedItem="{Binding SelectedEntity}"
-                 Background="{DynamicResource SurfaceCanvas}"
-                 CornerRadius="3"
-                 ScrollViewer.HorizontalScrollBarVisibility="Disabled">
-          <ListBox.ItemTemplate>
-            <DataTemplate>
-              <StackPanel Spacing="1" Margin="2,2">
-                <TextBlock Text="{Binding DisplayName}"
-                           Foreground="{DynamicResource TextPrimary}"
-                           FontWeight="SemiBold"
-                           FontSize="12"
-                           TextTrimming="CharacterEllipsis" />
-                <TextBlock Classes="MonoTabular"
-                           Text="{Binding Subtitle}"
-                           Foreground="{DynamicResource TextMuted}"
-                           FontSize="10"
-                           TextTrimming="CharacterEllipsis" />
-              </StackPanel>
-            </DataTemplate>
-          </ListBox.ItemTemplate>
-        </ListBox>
+        <DockPanel>
+          <Grid DockPanel.Dock="Bottom" ColumnDefinitions="Auto,*,Auto" Margin="0,6,0,0">
+            <Button Grid.Column="0" Classes="SubtleButton" Content="Prev" Command="{Binding PreviousPageCommand}" Padding="8,2" FontSize="11" />
+            <TextBlock Grid.Column="1" Classes="MonoTabular" Text="{Binding PageStatusText}" Foreground="{DynamicResource TextMuted}" FontSize="10" HorizontalAlignment="Center" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+            <Button Grid.Column="2" Classes="SubtleButton" Content="Next" Command="{Binding NextPageCommand}" Padding="8,2" FontSize="11" />
+          </Grid>
+          <ListBox ItemsSource="{Binding Entities}"
+                   SelectedItem="{Binding SelectedEntity}"
+                   Background="{DynamicResource SurfaceCanvas}"
+                   CornerRadius="3"
+                   ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+            <ListBox.ItemTemplate>
+              <DataTemplate>
+                <StackPanel Spacing="1" Margin="2,2">
+                  <TextBlock Text="{Binding DisplayName}"
+                             Foreground="{DynamicResource TextPrimary}"
+                             FontWeight="SemiBold"
+                             FontSize="12"
+                             TextTrimming="CharacterEllipsis" />
+                  <TextBlock Classes="MonoTabular"
+                             Text="{Binding Subtitle}"
+                             Foreground="{DynamicResource TextMuted}"
+                             FontSize="10"
+                             TextTrimming="CharacterEllipsis" />
+                </StackPanel>
+              </DataTemplate>
+            </ListBox.ItemTemplate>
+          </ListBox>
+        </DockPanel>
       </Border>
 
       <GridSplitter Grid.Column="1" Classes="PaneSplitter" AutomationProperties.Name="Resize entity list" />
@@ -177,7 +184,7 @@
                                           Data="M19,6.41 L17.59,5 L12,10.59 L6.41,5 L5,6.41 L10.59,12 L5,17.59 L6.41,19 L12,13.41 L17.59,19 L19,17.59 L13.41,12 Z" />
                               </Button>
                             </Grid>
-                            <Grid ColumnDefinitions="*,8,76">
+                            <Grid ColumnDefinitions="*,8,76,Auto">
                               <Slider Grid.Column="0"
                                       Minimum="-100"
                                       Maximum="500"
@@ -185,6 +192,15 @@
                                       VerticalAlignment="Center" />
                               <TextBox Grid.Column="2"
                                        Text="{Binding ValueText}"
+                                       FontFamily="{StaticResource MonoFont}"
+                                       FontSize="12"
+                                       HorizontalContentAlignment="Right" />
+                              <TextBox Grid.Column="3"
+                                       Width="72"
+                                       Margin="6,0,0,0"
+                                       IsVisible="{Binding HasRange}"
+                                       Text="{Binding MaxValueText}"
+                                       PlaceholderText="Max"
                                        FontFamily="{StaticResource MonoFont}"
                                        FontSize="12"
                                        HorizontalContentAlignment="Right" />

@@ -20,6 +20,8 @@ public sealed class EditableCardStatItem : ViewModelBase
 {
     private double _numericValue;
     private string _valueText;
+    private double _maxNumericValue;
+    private string _maxValueText;
     private readonly Action _onChanged;
 
     public EditableCardStatItem(
@@ -27,18 +29,25 @@ public sealed class EditableCardStatItem : ViewModelBase
         string descriptionPreview,
         int value,
         Action onChanged,
-        Action<EditableCardStatItem> onRemove)
+        Action<EditableCardStatItem> onRemove,
+        int? maxValue = null,
+        bool hasRange = false)
     {
         StatId = statId;
         DescriptionPreview = descriptionPreview;
         _numericValue = value;
         _valueText = value.ToString(CultureInfo.InvariantCulture);
+        int effectiveMax = maxValue ?? value;
+        _maxNumericValue = effectiveMax;
+        _maxValueText = effectiveMax.ToString(CultureInfo.InvariantCulture);
+        HasRange = hasRange;
         _onChanged = onChanged;
         RemoveCommand = new RelayCommand(() => onRemove(this));
     }
 
     public string StatId { get; }
     public string DescriptionPreview { get; }
+    public bool HasRange { get; }
     public ICommand RemoveCommand { get; }
 
     public string DisplayLabel => string.IsNullOrWhiteSpace(DescriptionPreview)
@@ -91,11 +100,63 @@ public sealed class EditableCardStatItem : ViewModelBase
         }
     }
 
+    public double MaxNumericValue
+    {
+        get => _maxNumericValue;
+        set
+        {
+            if (!double.IsFinite(value))
+            {
+                return;
+            }
+
+            double clamped = Math.Clamp(Math.Round(value), int.MinValue, int.MaxValue);
+            if (SetField(ref _maxNumericValue, clamped))
+            {
+                string nextText = ((int)clamped).ToString(CultureInfo.InvariantCulture);
+                if (!string.Equals(_maxValueText, nextText, StringComparison.Ordinal))
+                {
+                    _maxValueText = nextText;
+                    OnPropertyChanged(nameof(MaxValueText));
+                }
+
+                _onChanged();
+            }
+        }
+    }
+
+    public string MaxValueText
+    {
+        get => _maxValueText;
+        set
+        {
+            if (SetField(ref _maxValueText, value))
+            {
+                if (int.TryParse((value ?? string.Empty).Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsed))
+                {
+                    if (Math.Abs(_maxNumericValue - parsed) > 0.5)
+                    {
+                        _maxNumericValue = parsed;
+                        OnPropertyChanged(nameof(MaxNumericValue));
+                    }
+                }
+
+                _onChanged();
+            }
+        }
+    }
+
     public int ParsedIntValue => int.TryParse((ValueText ?? string.Empty).Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int v)
         ? v
         : double.IsFinite(NumericValue)
             ? (int)Math.Clamp(Math.Round(NumericValue), int.MinValue, int.MaxValue)
             : 0;
+
+    public int ParsedMaxIntValue => int.TryParse((MaxValueText ?? string.Empty).Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int v)
+        ? v
+        : double.IsFinite(MaxNumericValue)
+            ? (int)Math.Clamp(Math.Round(MaxNumericValue), int.MinValue, int.MaxValue)
+            : ParsedIntValue;
 }
 
 /// <summary>
@@ -105,14 +166,24 @@ public sealed class EditableCardStatItem : ViewModelBase
 /// </summary>
 public sealed class ItemCardEditorViewModel : ViewModelBase
 {
-    private const int MaxBrowseRows = 250;
+    public const int DefaultPageSize = 100;
 
     private readonly IAssetService _assets;
     private readonly Action _onTransactionChanged;
     private readonly ServerPassiveSyncService? _serverPassiveSync;
+    private readonly Stack<int> _pageOffsetHistory = new();
+    private readonly RelayCommand _nextPageCommand;
+    private readonly RelayCommand _previousPageCommand;
 
     private string _activeCategory = "PassiveSkills";
     private string _searchQuery = string.Empty;
+    private int _pageSize = DefaultPageSize;
+    private int _currentPageOffset;
+    private int? _nextPageOffset;
+    private bool _hasMorePages;
+    private int _totalMatchedCount;
+    private int _totalTableRowCount;
+    private string _pageStatusText = string.Empty;
     private CardEntityListItem? _selectedEntity;
     private string _editableName = string.Empty;
     private string _editableSecondaryField = string.Empty;
@@ -122,6 +193,7 @@ public sealed class ItemCardEditorViewModel : ViewModelBase
     private string _statSearchQuery = string.Empty;
     private StatSearchResult? _selectedStatSearchResult;
     private string _newStatValueInput = "10";
+    private string _newStatMaxValueInput = "10";
     private string _statusMessage = "Select a category and entry to edit with live PoE tooltip preview.";
     private bool _hasLoadedInitial;
 
@@ -141,9 +213,13 @@ public sealed class ItemCardEditorViewModel : ViewModelBase
                 ActiveCategory = cat;
             }
         });
-        RefreshCommand = new RelayCommand(RefreshEntities);
+        RefreshCommand = new RelayCommand(() => RefreshEntities(resetPagination: true));
         AddStatCommand = new RelayCommand(AddSelectedStat);
         SaveCommand = new RelayCommand(SaveSelectedEntity);
+        _nextPageCommand = new RelayCommand(NextPage, () => HasMorePages && NextPageOffset.HasValue);
+        _previousPageCommand = new RelayCommand(PreviousPage, () => _pageOffsetHistory.Count > 0);
+        NextPageCommand = _nextPageCommand;
+        PreviousPageCommand = _previousPageCommand;
     }
 
     public PoeTooltipViewModel LiveTooltip { get; } = new();
@@ -155,6 +231,29 @@ public sealed class ItemCardEditorViewModel : ViewModelBase
     public ICommand RefreshCommand { get; }
     public ICommand AddStatCommand { get; }
     public ICommand SaveCommand { get; }
+    public ICommand NextPageCommand { get; }
+    public ICommand PreviousPageCommand { get; }
+
+    public int PageSize
+    {
+        get => _pageSize;
+        set
+        {
+            int clamped = Math.Clamp(value, 1, 500);
+            if (SetField(ref _pageSize, clamped))
+            {
+                RefreshEntities(resetPagination: true);
+            }
+        }
+    }
+
+    public int CurrentPageOffset { get => _currentPageOffset; private set => SetField(ref _currentPageOffset, value); }
+    public int? NextPageOffset { get => _nextPageOffset; private set => SetField(ref _nextPageOffset, value); }
+    public bool HasMorePages { get => _hasMorePages; private set => SetField(ref _hasMorePages, value); }
+    public bool CanGoPreviousPage => _pageOffsetHistory.Count > 0;
+    public int TotalMatchedCount { get => _totalMatchedCount; private set => SetField(ref _totalMatchedCount, value); }
+    public int TotalTableRowCount { get => _totalTableRowCount; private set => SetField(ref _totalTableRowCount, value); }
+    public string PageStatusText { get => _pageStatusText; private set => SetField(ref _pageStatusText, value); }
 
     public string ActiveCategory
     {
@@ -168,7 +267,7 @@ public sealed class ItemCardEditorViewModel : ViewModelBase
                 OnPropertyChanged(nameof(IsModsCategory));
                 OnPropertyChanged(nameof(IsWordsCategory));
                 OnPropertyChanged(nameof(SupportsStatListEditing));
-                RefreshEntities();
+                RefreshEntities(resetPagination: true);
             }
         }
     }
@@ -177,7 +276,7 @@ public sealed class ItemCardEditorViewModel : ViewModelBase
     public bool IsBaseItemTypesCategory => string.Equals(ActiveCategory, "BaseItemTypes", StringComparison.OrdinalIgnoreCase);
     public bool IsModsCategory => string.Equals(ActiveCategory, "Mods", StringComparison.OrdinalIgnoreCase);
     public bool IsWordsCategory => string.Equals(ActiveCategory, "Words", StringComparison.OrdinalIgnoreCase);
-    public bool SupportsStatListEditing => IsPassiveSkillsCategory;
+    public bool SupportsStatListEditing => IsPassiveSkillsCategory || IsModsCategory;
 
     public string SearchQuery
     {
@@ -186,7 +285,7 @@ public sealed class ItemCardEditorViewModel : ViewModelBase
         {
             if (SetField(ref _searchQuery, value))
             {
-                RefreshEntities();
+                RefreshEntities(resetPagination: true);
             }
         }
     }
@@ -282,6 +381,12 @@ public sealed class ItemCardEditorViewModel : ViewModelBase
         set => SetField(ref _newStatValueInput, value);
     }
 
+    public string NewStatMaxValueInput
+    {
+        get => _newStatMaxValueInput;
+        set => SetField(ref _newStatMaxValueInput, value);
+    }
+
     public string StatusMessage
     {
         get => _statusMessage;
@@ -318,8 +423,39 @@ public sealed class ItemCardEditorViewModel : ViewModelBase
         }
     }
 
-    public void RefreshEntities()
+    public void NextPage()
     {
+        if (!HasMorePages || !NextPageOffset.HasValue)
+        {
+            return;
+        }
+
+        _pageOffsetHistory.Push(CurrentPageOffset);
+        CurrentPageOffset = NextPageOffset.Value;
+        RefreshEntities(resetPagination: false);
+    }
+
+    public void PreviousPage()
+    {
+        if (_pageOffsetHistory.Count == 0)
+        {
+            return;
+        }
+
+        CurrentPageOffset = _pageOffsetHistory.Pop();
+        RefreshEntities(resetPagination: false);
+    }
+
+    public void RefreshEntities() => RefreshEntities(resetPagination: true);
+
+    public void RefreshEntities(bool resetPagination)
+    {
+        if (resetPagination)
+        {
+            _pageOffsetHistory.Clear();
+            CurrentPageOffset = 0;
+        }
+
         Entities.Clear();
         (string virtualPath, string tableName) = ResolveCategoryTarget(ActiveCategory);
 
@@ -328,15 +464,24 @@ public sealed class ItemCardEditorViewModel : ViewModelBase
             if (!_assets.Workspace.TryReadBytes(virtualPath, out byte[] bytes, out _))
             {
                 StatusMessage = $"'{virtualPath}' not found in workspace or stock bundles.";
+                NextPageOffset = null;
+                HasMorePages = false;
+                TotalMatchedCount = 0;
+                TotalTableRowCount = 0;
+                PageStatusText = "0 / 0";
+                RaisePaginationChanged();
                 return;
             }
 
             Dat64Table table = Dat64Table.Parse(bytes, utf32Strings: false);
-            if (!Dat64SchemaRegistry.LoadDefault329().Tables.TryGetValue(tableName, out Dat64TableSchema? schema)
+            if (!_assets.Data.ResolveSchemaRegistry().Tables.TryGetValue(tableName, out Dat64TableSchema? schema)
                 || schema is null
                 || (table.RowCount > 0 && schema.RowStride != table.RowStride))
             {
                 StatusMessage = $"Schema mismatch for '{tableName}'.";
+                NextPageOffset = null;
+                HasMorePages = false;
+                RaisePaginationChanged();
                 return;
             }
 
@@ -349,7 +494,11 @@ public sealed class ItemCardEditorViewModel : ViewModelBase
             Dat64ColumnSchema? primaryLabelCol = nameCol ?? textCol ?? text2Col ?? idCol;
             string q = (_searchQuery ?? string.Empty).Trim();
 
-            for (int r = 0; r < table.RowCount && Entities.Count < MaxBrowseRows; r++)
+            int matchedCount = 0;
+            int? nextOffset = null;
+            bool hasMore = false;
+
+            for (int r = 0; r < table.RowCount; r++)
             {
                 string display = primaryLabelCol is not null ? table.ReadString(r, primaryLabelCol.Offset) ?? string.Empty : string.Empty;
                 string id = idCol is not null ? table.ReadString(r, idCol.Offset) ?? string.Empty : string.Empty;
@@ -369,16 +518,37 @@ public sealed class ItemCardEditorViewModel : ViewModelBase
                     continue;
                 }
 
-                string subtitle = gid > 0
-                    ? $"GraphId #{gid} · Row #{r}"
-                    : string.IsNullOrWhiteSpace(id) || string.Equals(id, label, StringComparison.OrdinalIgnoreCase)
-                        ? $"{tableName} · Row #{r}"
-                        : $"{id} · Row #{r}";
+                matchedCount++;
+                if (r < CurrentPageOffset)
+                {
+                    continue;
+                }
 
-                Entities.Add(new CardEntityListItem(r, tableName, virtualPath, label, id, subtitle, gid));
+                if (Entities.Count < PageSize)
+                {
+                    string subtitle = gid > 0
+                        ? $"GraphId #{gid} · Row #{r}"
+                        : string.IsNullOrWhiteSpace(id) || string.Equals(id, label, StringComparison.OrdinalIgnoreCase)
+                            ? $"{tableName} · Row #{r}"
+                            : $"{id} · Row #{r}";
+
+                    Entities.Add(new CardEntityListItem(r, tableName, virtualPath, label, id, subtitle, gid));
+                }
+                else if (!hasMore)
+                {
+                    hasMore = true;
+                    nextOffset = r;
+                }
             }
 
-            StatusMessage = $"Showing {Entities.Count} {tableName} entry(ies).";
+            TotalTableRowCount = table.RowCount;
+            TotalMatchedCount = matchedCount;
+            NextPageOffset = nextOffset;
+            HasMorePages = hasMore;
+            PageStatusText = $"Showing {Entities.Count} · Matched {matchedCount:N0} / {table.RowCount:N0}";
+            RaisePaginationChanged();
+
+            StatusMessage = $"Showing {Entities.Count} of {matchedCount:N0} matching {tableName} entry(ies) (offset {CurrentPageOffset}).";
             if (SelectedEntity is null || !Entities.Any(e => e.RowIndex == SelectedEntity.RowIndex && e.TableName == SelectedEntity.TableName))
             {
                 SelectedEntity = Entities.FirstOrDefault();
@@ -387,7 +557,15 @@ public sealed class ItemCardEditorViewModel : ViewModelBase
         catch (Exception ex)
         {
             StatusMessage = $"Failed to load {tableName}: {ex.Message}";
+            RaisePaginationChanged();
         }
+    }
+
+    private void RaisePaginationChanged()
+    {
+        OnPropertyChanged(nameof(CanGoPreviousPage));
+        _nextPageCommand.RaiseCanExecuteChanged();
+        _previousPageCommand.RaiseCanExecuteChanged();
     }
 
     public void RefreshFilteredStats()
@@ -410,9 +588,10 @@ public sealed class ItemCardEditorViewModel : ViewModelBase
             return;
         }
 
-        if (EditableStats.Count >= DataTableService.MaxPassiveStatSlots)
+        int maxSlots = IsModsCategory ? DataTableService.MaxModStatSlots : DataTableService.MaxPassiveStatSlots;
+        if (EditableStats.Count >= maxSlots)
         {
-            StatusMessage = $"Maximum {DataTableService.MaxPassiveStatSlots} stats reached.";
+            StatusMessage = $"Maximum {maxSlots} stats reached.";
             return;
         }
 
@@ -429,14 +608,27 @@ public sealed class ItemCardEditorViewModel : ViewModelBase
             return;
         }
 
+        int maxVal = val;
+        if (IsModsCategory && !string.IsNullOrWhiteSpace(NewStatMaxValueInput))
+        {
+            if (!int.TryParse(NewStatMaxValueInput.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out maxVal))
+            {
+                maxVal = val;
+            }
+        }
+
         EditableStats.Add(new EditableCardStatItem(
             pick.StatId,
             pick.DescriptionPreview,
             val,
             RefreshLiveTooltip,
-            RemoveEditableStat));
+            RemoveEditableStat,
+            maxValue: maxVal,
+            hasRange: IsModsCategory));
         RefreshLiveTooltip();
-        StatusMessage = $"Added '{pick.DescriptionPreview}' ({val}) — click Save Card to persist.";
+        StatusMessage = IsModsCategory
+            ? $"Added '{pick.DescriptionPreview}' ({val}..{maxVal}) — click Save Card to persist."
+            : $"Added '{pick.DescriptionPreview}' ({val}) — click Save Card to persist.";
     }
 
     private void RemoveEditableStat(EditableCardStatItem item)
@@ -486,8 +678,32 @@ public sealed class ItemCardEditorViewModel : ViewModelBase
 
                 _onTransactionChanged();
                 string savedMsg = $"Saved Passive '{res.Data.Name}' (#{res.Data.PassiveSkillGraphId}){syncNote}.";
-                RefreshEntities();
+                RefreshEntities(resetPagination: false);
                 StatusMessage = savedMsg;
+                return;
+            }
+
+            if (IsModsCategory)
+            {
+                int? parsedLevel = int.TryParse((EditableSecondaryField ?? string.Empty).Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int lvl)
+                    ? lvl
+                    : null;
+                var modStats = EditableStats
+                    .Select(static s => new ModStatEditItem(s.StatId, s.ParsedIntValue, s.ParsedMaxIntValue))
+                    .ToList();
+
+                AssetOperationResult<ModEffectInfo> modRes = _assets.Data.UpdateModEffect(
+                    new ModEffectUpdateRequest(SelectedEntity.RowIndex, EditableName, parsedLevel, modStats));
+                if (!modRes.Ok || modRes.Data is null)
+                {
+                    StatusMessage = $"Save failed: {modRes.ErrorMessage}";
+                    return;
+                }
+
+                _onTransactionChanged();
+                string savedModMsg = $"Saved Mods '{modRes.Data.Name}' (Row #{modRes.Data.RowIndex}, {modRes.Data.Stats.Count} stat slot(s)).";
+                RefreshEntities(resetPagination: false);
+                StatusMessage = savedModMsg;
                 return;
             }
 
@@ -585,6 +801,22 @@ public sealed class ItemCardEditorViewModel : ViewModelBase
         else if (IsModsCategory)
         {
             LoadScalarSecondaryField("Level", "Required Level");
+            ModEffectInfo? modInfo = _assets.Data.GetModEffect(SelectedEntity.RowIndex);
+            if (modInfo is not null)
+            {
+                foreach (ModStatSlotValue slot in modInfo.Stats)
+                {
+                    string preview = _assets.StatDescriptions.GetTemplatePreview(slot.StatId);
+                    EditableStats.Add(new EditableCardStatItem(
+                        slot.StatId,
+                        preview,
+                        slot.MinValue,
+                        RefreshLiveTooltip,
+                        RemoveEditableStat,
+                        maxValue: slot.MaxValue,
+                        hasRange: true));
+                }
+            }
         }
 
         OnPropertyChanged(nameof(EditableSecondaryField));
@@ -674,6 +906,17 @@ public sealed class ItemCardEditorViewModel : ViewModelBase
             if (!string.IsNullOrWhiteSpace(EditableSecondaryField))
             {
                 lines.Add($"Modifier Level {EditableSecondaryField}");
+            }
+
+            if (EditableStats.Count > 0)
+            {
+                foreach (EditableCardStatItem st in EditableStats)
+                {
+                    string range = st.ParsedIntValue == st.ParsedMaxIntValue
+                        ? st.ParsedIntValue.ToString(CultureInfo.InvariantCulture)
+                        : $"({st.ParsedIntValue}-{st.ParsedMaxIntValue})";
+                    lines.Add($"{st.DisplayLabel}: {range}");
+                }
             }
 
             if (!string.IsNullOrWhiteSpace(SelectedEntity.Id))

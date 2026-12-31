@@ -72,15 +72,26 @@ public sealed class DataTableEditorViewModel : ViewModelBase
         ".db", ".sqlite", ".sqlite3",
     };
 
+    private static readonly HashSet<string> DatExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".datc64", ".datcl64",
+    };
+
     private readonly IAssetService _assets;
     private readonly Action _onTransactionChanged;
     private readonly Action<string>? _onFindUsages;
     private readonly List<SqliteTableInfo> _allTables = [];
     private readonly List<DataTableRowItem> _allRows = [];
+    private readonly Stack<int> _datOffsetHistory = new();
+    private readonly Dictionary<string, DatColumnInfo> _datColumnsByName = new(StringComparer.OrdinalIgnoreCase);
     private readonly RelayCommand _applyRowChangesCommand;
     private readonly RelayCommand _stageRowEditCommand;
     private readonly RelayCommand _resetRowEditsCommand;
     private readonly RelayCommand _findRowUsagesCommand;
+    private readonly RelayCommand _nextDatPageCommand;
+    private readonly RelayCommand _previousDatPageCommand;
+    private readonly RelayCommand _insertDatRowCommand;
+    private readonly RelayCommand _deleteDatRowCommand;
 
     private string? _selectedDatabase;
     private SqliteTableInfo? _selectedTable;
@@ -88,9 +99,18 @@ public sealed class DataTableEditorViewModel : ViewModelBase
     private string _rowFilterText = string.Empty;
     private DataTableRowItem? _selectedRow;
     private string _sqlQueryText = string.Empty;
-    private string _sqlResultText = "Select a SQLite database (.db) and table to inspect, filter, or stage edits.";
+    private string _sqlResultText = "Select a SQLite database (.db) or DAT64 table (.datc64/.datcl64) to inspect, filter, or edit.";
     private string _stagedSqlText = string.Empty;
     private string _statusMessage = "Ready";
+    private string? _activeDatPath;
+    private bool _datSchemaMatched;
+    private int _datPageOffset;
+    private int _datPageSize = 100;
+    private int? _datNextOffset;
+    private bool _datHasMore;
+    private int _datMatchedCount;
+    private int _datTotalRowCount;
+    private string _datPageSummary = string.Empty;
 
     public DataTableEditorViewModel(IAssetService assets, Action onTransactionChanged, Func<Task>? onSaveAndHotReload = null, Action<string>? onFindUsages = null)
     {
@@ -99,21 +119,39 @@ public sealed class DataTableEditorViewModel : ViewModelBase
         _onFindUsages = onFindUsages;
 
         RefreshDatabasesCommand = new RelayCommand(RefreshDatabases);
-        RunQueryCommand = new RelayCommand(ExecuteSqlQuery);
+        RunQueryCommand = new RelayCommand(() =>
+        {
+            if (IsDatMode && !string.IsNullOrWhiteSpace(_activeDatPath))
+            {
+                LoadDatPage(_activeDatPath, offset: 0, filter: RowFilterText, resetHistory: true);
+            }
+            else
+            {
+                ExecuteSqlQuery();
+            }
+        });
         StageSqlDryRunCommand = new RelayCommand(() => ExecuteStageSql(dryRun: true));
         StageSqlApplyCommand = new RelayCommand(() => ExecuteStageSql(dryRun: false));
         ApplySqlAndHotReloadCommand = new AsyncRelayCommand(
             () => onSaveAndHotReload is not null ? onSaveAndHotReload() : Task.Run(() => ExecuteStageSql(dryRun: false)),
             onError: ex => StatusMessage = $"Hot-reload error: {ex.Message}");
         _applyRowChangesCommand = new RelayCommand(ApplyRowChanges, () => HasModifiedRowFields);
-        _stageRowEditCommand = new RelayCommand(StageSelectedRowEdit, () => HasModifiedRowFields);
+        _stageRowEditCommand = new RelayCommand(StageSelectedRowEdit, () => HasModifiedRowFields && !IsDatMode);
         _resetRowEditsCommand = new RelayCommand(ResetRowEdits, () => HasModifiedRowFields);
         _findRowUsagesCommand = new RelayCommand(FindSelectedRowUsages, () => SelectedRow is not null);
+        _nextDatPageCommand = new RelayCommand(NextDatPage, () => IsDatMode && DatHasMore && DatNextOffset.HasValue);
+        _previousDatPageCommand = new RelayCommand(PreviousDatPage, () => IsDatMode && _datOffsetHistory.Count > 0);
+        _insertDatRowCommand = new RelayCommand(InsertDatRowFromSelection, () => IsDatMode && _datSchemaMatched);
+        _deleteDatRowCommand = new RelayCommand(DeleteSelectedDatRow, () => IsDatMode && SelectedRow is not null);
 
         ApplyRowChangesCommand = _applyRowChangesCommand;
         StageRowEditCommand = _stageRowEditCommand;
         ResetRowEditsCommand = _resetRowEditsCommand;
         FindRowUsagesCommand = _findRowUsagesCommand;
+        NextDatPageCommand = _nextDatPageCommand;
+        PreviousDatPageCommand = _previousDatPageCommand;
+        InsertDatRowCommand = _insertDatRowCommand;
+        DeleteDatRowCommand = _deleteDatRowCommand;
 
         RefreshDatabases();
     }
@@ -125,6 +163,27 @@ public sealed class DataTableEditorViewModel : ViewModelBase
 
     public bool HasNoDatabases => Databases.Count == 0;
     public bool HasModifiedRowFields => SelectedRowFields.Any(static f => f.IsModified);
+    public bool IsDatMode => !string.IsNullOrWhiteSpace(_activeDatPath) || IsDatPath(_selectedDatabase);
+    public bool IsSqliteMode => !IsDatMode;
+    public int DatPageOffset { get => _datPageOffset; private set => SetField(ref _datPageOffset, value); }
+    public int DatPageSize
+    {
+        get => _datPageSize;
+        set
+        {
+            int clamped = Math.Clamp(value, 1, 500);
+            if (SetField(ref _datPageSize, clamped) && IsDatMode && !string.IsNullOrWhiteSpace(_activeDatPath))
+            {
+                LoadDatPage(_activeDatPath, offset: 0, filter: RowFilterText, resetHistory: true);
+            }
+        }
+    }
+
+    public int? DatNextOffset { get => _datNextOffset; private set => SetField(ref _datNextOffset, value); }
+    public bool DatHasMore { get => _datHasMore; private set => SetField(ref _datHasMore, value); }
+    public int DatMatchedCount { get => _datMatchedCount; private set => SetField(ref _datMatchedCount, value); }
+    public int DatTotalRowCount { get => _datTotalRowCount; private set => SetField(ref _datTotalRowCount, value); }
+    public string DatPageSummary { get => _datPageSummary; private set => SetField(ref _datPageSummary, value); }
 
     public string? SelectedDatabase
     {
@@ -133,7 +192,24 @@ public sealed class DataTableEditorViewModel : ViewModelBase
         {
             if (SetField(ref _selectedDatabase, value))
             {
-                LoadSchema();
+                _rowFilterText = string.Empty;
+                OnPropertyChanged(nameof(RowFilterText));
+                if (IsDatPath(value))
+                {
+                    _activeDatPath = value;
+                    NotifyModeChanged();
+                    LoadDatPage(value!, offset: 0, filter: null, resetHistory: true);
+                }
+                else
+                {
+                    _activeDatPath = null;
+                    _datColumnsByName.Clear();
+                    _datOffsetHistory.Clear();
+                    _datSchemaMatched = false;
+                    DatPageSummary = string.Empty;
+                    NotifyModeChanged();
+                    LoadSchema();
+                }
             }
         }
     }
@@ -170,7 +246,14 @@ public sealed class DataTableEditorViewModel : ViewModelBase
         {
             if (SetField(ref _rowFilterText, value))
             {
-                ApplyRowFilter();
+                if (IsDatMode && !string.IsNullOrWhiteSpace(_activeDatPath))
+                {
+                    LoadDatPage(_activeDatPath, offset: 0, filter: value, resetHistory: true);
+                }
+                else
+                {
+                    ApplyRowFilter();
+                }
             }
         }
     }
@@ -185,16 +268,19 @@ public sealed class DataTableEditorViewModel : ViewModelBase
                 SelectedRowFields.Clear();
                 if (value is not null)
                 {
-                    SqliteColumnInfo? whereKeyCol = ResolveWhereKeyColumn();
+                    SqliteColumnInfo? whereKeyCol = IsDatMode ? null : ResolveWhereKeyColumn();
                     foreach (KeyValuePair<string, string> kv in value.Values)
                     {
-                        bool isReadOnly = IsReadOnlyColumn(kv.Key, whereKeyCol);
+                        bool isReadOnly = IsDatMode
+                            ? IsDatColumnReadOnly(kv.Key)
+                            : IsReadOnlyColumn(kv.Key, whereKeyCol);
                         SelectedRowFields.Add(new DataTableRowField(kv.Key, kv.Value, isReadOnly, OnRowFieldChanged));
                     }
                 }
 
                 OnRowFieldChanged();
                 _findRowUsagesCommand.RaiseCanExecuteChanged();
+                _deleteDatRowCommand.RaiseCanExecuteChanged();
             }
         }
     }
@@ -232,6 +318,10 @@ public sealed class DataTableEditorViewModel : ViewModelBase
     public ICommand StageRowEditCommand { get; }
     public ICommand ResetRowEditsCommand { get; }
     public ICommand FindRowUsagesCommand { get; }
+    public ICommand NextDatPageCommand { get; }
+    public ICommand PreviousDatPageCommand { get; }
+    public ICommand InsertDatRowCommand { get; }
+    public ICommand DeleteDatRowCommand { get; }
 
     public void FindSelectedRowUsages()
     {
@@ -272,6 +362,14 @@ public sealed class DataTableEditorViewModel : ViewModelBase
             Databases.Add(entry.VirtualPath);
         }
 
+        foreach (WorkspaceFileEntry entry in _assets.Workspace.ListFilesByExtensions(DatExtensions, limit: 500, includeStock: true))
+        {
+            if (!Databases.Contains(entry.VirtualPath, StringComparer.OrdinalIgnoreCase))
+            {
+                Databases.Add(entry.VirtualPath);
+            }
+        }
+
         OnPropertyChanged(nameof(HasNoDatabases));
         if (Databases.Count > 0 && (SelectedDatabase is null || !Databases.Contains(SelectedDatabase)))
         {
@@ -280,8 +378,8 @@ public sealed class DataTableEditorViewModel : ViewModelBase
         else if (Databases.Count == 0)
         {
             SelectedDatabase = null;
-            SqlResultText = "No SQLite database (.db) found in this workspace.\nAdd or copy a .db file (e.g. world.db) into the workspace, run editor-suite-hand.ps1 -Live to clone server DBs, or switch to Workspace Explorer to inspect .datc64 tables.";
-            StatusMessage = "No .db files in workspace — add a .db or use Workspace Explorer for .datc64.";
+            SqlResultText = "No SQLite database (.db) or DAT64 table (.datc64/.datcl64) found in this workspace.\nAdd a .db/.datc64 file or configure a Bundles2 stock directory.";
+            StatusMessage = "No .db or .datc64 files found in workspace.";
         }
     }
 
@@ -368,21 +466,131 @@ public sealed class DataTableEditorViewModel : ViewModelBase
         }
     }
 
-    public void LoadDatTable(string virtualPath, string? filter = null)
+    public void LoadDatTable(string virtualPath, string? filter = null, int offset = 0)
     {
+        string normalized = _assets.Workspace.NormalizeVirtualPath(virtualPath);
+        if (!Databases.Contains(normalized, StringComparer.OrdinalIgnoreCase))
+        {
+            Databases.Add(normalized);
+            OnPropertyChanged(nameof(HasNoDatabases));
+        }
+
+        _selectedDatabase = normalized;
+        _activeDatPath = normalized;
+        _rowFilterText = filter ?? string.Empty;
+        OnPropertyChanged(nameof(SelectedDatabase));
+        OnPropertyChanged(nameof(RowFilterText));
+        NotifyModeChanged();
+
+        LoadDatPage(normalized, offset: offset, filter: filter, resetHistory: offset == 0);
+    }
+
+    public void NextDatPage()
+    {
+        if (!IsDatMode || string.IsNullOrWhiteSpace(_activeDatPath) || !DatHasMore || !DatNextOffset.HasValue)
+        {
+            return;
+        }
+
+        _datOffsetHistory.Push(DatPageOffset);
+        LoadDatPage(_activeDatPath, offset: DatNextOffset.Value, filter: RowFilterText, resetHistory: false);
+    }
+
+    public void PreviousDatPage()
+    {
+        if (!IsDatMode || string.IsNullOrWhiteSpace(_activeDatPath) || _datOffsetHistory.Count == 0)
+        {
+            return;
+        }
+
+        int prevOffset = _datOffsetHistory.Pop();
+        LoadDatPage(_activeDatPath, offset: prevOffset, filter: RowFilterText, resetHistory: false);
+    }
+
+    public void InsertDatRowFromSelection()
+    {
+        if (!IsDatMode || string.IsNullOrWhiteSpace(_activeDatPath))
+        {
+            StatusMessage = "Open a .datc64/.datcl64 table first.";
+            return;
+        }
+
+        int? templateRow = SelectedRow?.RowIndex;
+        AssetOperationResult<DatRowInsertResult> res = _assets.Data.InsertDatRow(_activeDatPath, templateRowIndex: templateRow);
+        if (!res.Ok || res.Data is null)
+        {
+            StatusMessage = $"Insert row failed ({res.ErrorCode}): {res.ErrorMessage}";
+            return;
+        }
+
+        _onTransactionChanged();
+        int insertedIndex = res.Data.InsertedRowIndex;
+        LoadDatPage(_activeDatPath, offset: Math.Max(0, insertedIndex - (DatPageSize / 2)), filter: null, resetHistory: true);
+        SelectedRow = FilteredRows.FirstOrDefault(r => r.RowIndex == insertedIndex) ?? FilteredRows.LastOrDefault();
+        StatusMessage = $"Inserted row #{insertedIndex} into '{res.Data.TableName}' (total {res.Data.NewRowCount:N0} rows).";
+    }
+
+    public void DeleteSelectedDatRow()
+    {
+        if (!IsDatMode || string.IsNullOrWhiteSpace(_activeDatPath) || SelectedRow is null)
+        {
+            StatusMessage = "Select a DAT64 row to delete.";
+            return;
+        }
+
+        int targetRow = SelectedRow.RowIndex;
+        AssetOperationResult<DatRowDeleteResult> res = _assets.Data.DeleteDatRow(_activeDatPath, targetRow);
+        if (!res.Ok || res.Data is null)
+        {
+            StatusMessage = $"Delete row failed ({res.ErrorCode}): {res.ErrorMessage}";
+            return;
+        }
+
+        _onTransactionChanged();
+        LoadDatPage(_activeDatPath, offset: Math.Min(DatPageOffset, Math.Max(0, res.Data.NewRowCount - 1)), filter: RowFilterText, resetHistory: false);
+        StatusMessage = $"Deleted row #{targetRow} from '{res.Data.TableName}' (total {res.Data.NewRowCount:N0} rows).";
+    }
+
+    private void LoadDatPage(string virtualPath, int offset, string? filter, bool resetHistory)
+    {
+        if (resetHistory)
+        {
+            _datOffsetHistory.Clear();
+        }
+
         SelectedTable = null;
+        _allTables.Clear();
+        FilteredTables.Clear();
         _allRows.Clear();
         FilteredRows.Clear();
         SelectedRow = null;
+        _datColumnsByName.Clear();
 
         try
         {
-            DatInspectResult dat = _assets.Data.InspectDat(virtualPath, offset: 0, limit: 200, filter: filter);
+            DatInspectResult dat = _assets.Data.InspectDat(
+                virtualPath,
+                offset: Math.Max(0, offset),
+                limit: DatPageSize,
+                filter: string.IsNullOrWhiteSpace(filter) ? null : filter);
+
+            _datSchemaMatched = dat.SchemaMatched;
+            DatPageOffset = dat.Offset;
+            DatNextOffset = dat.NextOffset;
+            DatHasMore = dat.HasMore;
+            DatMatchedCount = dat.MatchedCount;
+            DatTotalRowCount = dat.RowCount;
+
+            foreach (DatColumnInfo col in dat.Columns)
+            {
+                _datColumnsByName[col.Name] = col;
+            }
+
             var sb = new StringBuilder();
             sb.AppendLine($"DAT64 Table: {dat.TableName} ({dat.VirtualPath})  •  {dat.RowCount:N0} total row(s), stride={dat.RowStride}B, schemaMatched={dat.SchemaMatched}");
             if (!string.IsNullOrWhiteSpace(filter))
             {
-                sb.AppendLine($"Filter: '{filter}' -> {dat.Rows.Count} matching row(s)");
+                sb.AppendLine($"Filter: '{filter}' -> {dat.MatchedCount:N0} matching row(s) (showing {dat.Rows.Count} from offset {dat.Offset})");
             }
 
             sb.AppendLine(new string('-', 60));
@@ -390,6 +598,7 @@ public sealed class DataTableEditorViewModel : ViewModelBase
             for (int i = 0; i < dat.Rows.Count; i++)
             {
                 Dictionary<string, object?> row = dat.Rows[i];
+                int actualRowIndex = row.TryGetValue("__rowIndex", out object? idxObj) && idxObj is int rIdx ? rIdx : i;
                 var dict = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
                 var summaryParts = new List<string>();
                 foreach (KeyValuePair<string, object?> kv in row)
@@ -404,17 +613,22 @@ public sealed class DataTableEditorViewModel : ViewModelBase
 
                 string summary = string.Join(" | ", summaryParts);
                 sb.AppendLine(summary);
-                _allRows.Add(new DataTableRowItem(i, summary, dict));
+                var item = new DataTableRowItem(actualRowIndex, summary, dict);
+                _allRows.Add(item);
+                FilteredRows.Add(item);
             }
 
             SqlResultText = sb.ToString().TrimEnd();
-            ApplyRowFilter();
-            StatusMessage = $"Loaded '{dat.VirtualPath}' ({dat.Rows.Count} visible of {dat.RowCount:N0} row(s)).";
+            SelectedRow = FilteredRows.FirstOrDefault();
+            DatPageSummary = $"Showing {dat.Rows.Count} (offset {dat.Offset}) · Matched {dat.MatchedCount:N0} / {dat.RowCount:N0}";
+            StatusMessage = $"Loaded '{dat.VirtualPath}' ({dat.Rows.Count} visible of {dat.MatchedCount:N0} matched / {dat.RowCount:N0} total row(s)).";
+            RaiseDatCommands();
         }
         catch (Exception ex)
         {
             SqlResultText = $"DAT64 load error for '{virtualPath}': {ex.Message}";
             StatusMessage = SqlResultText;
+            RaiseDatCommands();
         }
     }
 
@@ -445,6 +659,12 @@ public sealed class DataTableEditorViewModel : ViewModelBase
 
     public void ApplyRowChanges()
     {
+        if (IsDatMode)
+        {
+            ApplyDatRowChanges();
+            return;
+        }
+
         if (string.IsNullOrWhiteSpace(SelectedDatabase))
         {
             StatusMessage = "Select a database before applying row changes.";
@@ -501,6 +721,113 @@ public sealed class DataTableEditorViewModel : ViewModelBase
         {
             StatusMessage = "Reverted unsaved row edits.";
         }
+    }
+
+    private void ApplyDatRowChanges()
+    {
+        if (string.IsNullOrWhiteSpace(_activeDatPath) || SelectedRow is null)
+        {
+            StatusMessage = "Select a DAT64 table and row before editing.";
+            return;
+        }
+
+        List<DataTableRowField> modifiedFields = SelectedRowFields.Where(static f => f.IsModified).ToList();
+        if (modifiedFields.Count == 0)
+        {
+            StatusMessage = "No modified fields in the selected row.";
+            return;
+        }
+
+        int rowIndex = SelectedRow.RowIndex;
+        int applied = 0;
+
+        foreach (DataTableRowField field in modifiedFields)
+        {
+            bool isArray = _datColumnsByName.TryGetValue(field.Column, out DatColumnInfo? colInfo) && colInfo.IsArray;
+            if (isArray)
+            {
+                string trimmed = (field.Value ?? string.Empty).Trim().Trim('[', ']');
+                IReadOnlyList<string> elements = string.IsNullOrWhiteSpace(trimmed)
+                    ? []
+                    : trimmed.Split(',', StringSplitOptions.TrimEntries);
+
+                AssetOperationResult<DatArrayCellEditResult> arrRes = _assets.Data.EditDatArrayCell(
+                    _activeDatPath,
+                    rowIndex,
+                    field.Column,
+                    elements);
+
+                if (!arrRes.Ok)
+                {
+                    StatusMessage = $"DAT64 array edit failed on '{field.Column}' ({arrRes.ErrorCode}): {arrRes.ErrorMessage}";
+                    return;
+                }
+            }
+            else
+            {
+                AssetOperationResult<DatCellEditResult> res = _assets.Data.EditDatCell(
+                    _activeDatPath,
+                    rowIndex,
+                    field.Column,
+                    field.Value);
+
+                if (!res.Ok)
+                {
+                    StatusMessage = $"DAT64 edit failed on '{field.Column}' ({res.ErrorCode}): {res.ErrorMessage}";
+                    return;
+                }
+            }
+
+            applied++;
+        }
+
+        LoadDatPage(_activeDatPath, offset: DatPageOffset, filter: RowFilterText, resetHistory: false);
+        SelectedRow = FilteredRows.FirstOrDefault(r => r.RowIndex == rowIndex) ?? FilteredRows.FirstOrDefault();
+        _onTransactionChanged();
+        StatusMessage = $"Updated {applied} DAT64 cell(s) in row #{rowIndex} of '{_activeDatPath}'.";
+    }
+
+    private static bool IsDatPath(string? path)
+        => !string.IsNullOrWhiteSpace(path)
+           && (path.EndsWith(".datc64", StringComparison.OrdinalIgnoreCase)
+               || path.EndsWith(".datcl64", StringComparison.OrdinalIgnoreCase));
+
+    private bool IsDatColumnReadOnly(string columnName)
+    {
+        if (string.Equals(columnName, "__rowIndex", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(columnName, "rawHex", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        if (!_datSchemaMatched)
+        {
+            return true;
+        }
+
+        if (_datColumnsByName.TryGetValue(columnName, out DatColumnInfo? info)
+            && string.Equals(info.Type, "Array", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        return false;
+    }
+
+    private void NotifyModeChanged()
+    {
+        OnPropertyChanged(nameof(IsDatMode));
+        OnPropertyChanged(nameof(IsSqliteMode));
+        RaiseDatCommands();
+        _stageRowEditCommand.RaiseCanExecuteChanged();
+    }
+
+    private void RaiseDatCommands()
+    {
+        _nextDatPageCommand.RaiseCanExecuteChanged();
+        _previousDatPageCommand.RaiseCanExecuteChanged();
+        _insertDatRowCommand.RaiseCanExecuteChanged();
+        _deleteDatRowCommand.RaiseCanExecuteChanged();
     }
 
     private void OnRowFieldChanged()

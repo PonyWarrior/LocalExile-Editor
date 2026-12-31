@@ -26,6 +26,7 @@ public sealed class StructuredAssetInspectorViewModel : ViewModelBase
     private static readonly HashSet<string> SupportedExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
         ".ui", ".env", ".ot", ".otc", ".ao", ".aoc", ".it", ".itc", ".geal", ".mat", ".fxgraph", ".ffx",
+        ".arm", ".tsi", ".tgt", ".tdt",
     };
 
     private readonly IAssetService _assets;
@@ -35,10 +36,13 @@ public sealed class StructuredAssetInspectorViewModel : ViewModelBase
     private WorkspaceFileEntry? _selectedAsset;
     private string _fieldFilterText = string.Empty;
     private StructuredFieldItem? _selectedField;
+    private string _selectedAction = "set_key";
     private string _targetScopeInput = string.Empty;
     private string _editKeyInput = string.Empty;
     private string _editValueInput = string.Empty;
-    private string _structuredJsonText = "Select a .ui, .env, .ot/.ao/.it, .geal, .mat, .fxgraph, or .ffx asset.";
+    private bool _isDryRunPreview;
+    private string _dryRunDiffPreview = string.Empty;
+    private string _structuredJsonText = "Select a .ui, .env, .ot/.ao/.it, .geal, .mat, .fxgraph, .ffx, .arm, .tsi, or .tgt asset.";
     private string _statusMessage = "Ready";
 
     public StructuredAssetInspectorViewModel(IAssetService assets, Action onTransactionChanged, Func<Task>? onSaveAndHotReload = null)
@@ -48,6 +52,8 @@ public sealed class StructuredAssetInspectorViewModel : ViewModelBase
 
         RefreshAssetsCommand = new RelayCommand(RefreshAssets);
         ValidateAssetCommand = new RelayCommand(ValidateSelectedAsset);
+        ValidateGealCommand = new RelayCommand(ValidateSelectedGeal);
+        PreviewStructuredEditCommand = new RelayCommand(() => ExecuteStructuredEdit(dryRunOverride: true));
         ApplyStructuredEditCommand = new RelayCommand(ApplyStructuredEdit);
         SaveAndHotReloadCommand = new AsyncRelayCommand(
             () => onSaveAndHotReload is not null ? onSaveAndHotReload() : Task.Run(ApplyStructuredEdit),
@@ -59,6 +65,7 @@ public sealed class StructuredAssetInspectorViewModel : ViewModelBase
     public ObservableCollection<WorkspaceFileEntry> Assets { get; } = [];
     public ObservableCollection<StructuredFieldItem> FilteredFields { get; } = [];
     public ObservableCollection<EditorDiagnostic> Diagnostics { get; } = [];
+    public ObservableCollection<string> AvailableActions { get; } = [];
 
     public WorkspaceFileEntry? SelectedAsset
     {
@@ -108,14 +115,20 @@ public sealed class StructuredAssetInspectorViewModel : ViewModelBase
         }
     }
 
+    public string SelectedAction { get => _selectedAction; set => SetField(ref _selectedAction, value); }
     public string TargetScopeInput { get => _targetScopeInput; set => SetField(ref _targetScopeInput, value); }
     public string EditKeyInput { get => _editKeyInput; set => SetField(ref _editKeyInput, value); }
     public string EditValueInput { get => _editValueInput; set => SetField(ref _editValueInput, value); }
+    public bool IsDryRunPreview { get => _isDryRunPreview; set => SetField(ref _isDryRunPreview, value); }
+    public string DryRunDiffPreview { get => _dryRunDiffPreview; private set => SetField(ref _dryRunDiffPreview, value); }
+    public bool HasDryRunDiffPreview => !string.IsNullOrWhiteSpace(_dryRunDiffPreview);
     public string StructuredJsonText { get => _structuredJsonText; private set => SetField(ref _structuredJsonText, value); }
     public string StatusMessage { get => _statusMessage; private set => SetField(ref _statusMessage, value); }
 
     public ICommand RefreshAssetsCommand { get; }
     public ICommand ValidateAssetCommand { get; }
+    public ICommand ValidateGealCommand { get; }
+    public ICommand PreviewStructuredEditCommand { get; }
     public ICommand ApplyStructuredEditCommand { get; }
     public ICommand SaveAndHotReloadCommand { get; }
 
@@ -237,11 +250,25 @@ public sealed class StructuredAssetInspectorViewModel : ViewModelBase
                     break;
                 }
 
+                case ".arm":
+                case ".tsi":
+                case ".tgt":
+                case ".tdt":
+                {
+                    TerrainInspectResult terrain = _assets.Terrain.Inspect(path);
+                    inspected = terrain;
+                    JsonNode? modelNode = JsonSerializer.SerializeToNode(terrain.Model, PrettyJson);
+                    CollectJsonFields(modelNode, string.Empty);
+                    AddDiagnostics(terrain.Diagnostics);
+                    break;
+                }
+
                 default:
                     inspected = _assets.ReadAsset(path);
                     break;
             }
 
+            UpdateAvailableActions(ext);
             StructuredJsonText = JsonSerializer.Serialize(inspected, PrettyJson);
             ApplyFieldFilter();
             StatusMessage = $"Inspected '{path}' ({_allFields.Count} field(s), {Diagnostics.Count} diagnostic(s)).";
@@ -276,7 +303,34 @@ public sealed class StructuredAssetInspectorViewModel : ViewModelBase
         }
     }
 
-    public void ApplyStructuredEdit()
+    public void ValidateSelectedGeal()
+    {
+        if (SelectedAsset is null)
+        {
+            StatusMessage = "No asset selected.";
+            return;
+        }
+
+        try
+        {
+            GealInspectResult geal = _assets.Obj.InspectGeal(SelectedAsset.VirtualPath);
+            Diagnostics.Clear();
+            AddDiagnostics(geal.Diagnostics);
+            StructuredJsonText = JsonSerializer.Serialize(geal, PrettyJson);
+            int errorCount = geal.Diagnostics.Count(static d => string.Equals(d.Severity, "error", StringComparison.OrdinalIgnoreCase));
+            StatusMessage = errorCount == 0
+                ? $"GEAL VALID — {geal.Scripts.Count} script(s), 0 error(s)."
+                : $"GEAL INVALID — {geal.Scripts.Count} script(s), {errorCount} error(s).";
+        }
+        catch (Exception ex)
+        {
+            StatusMessage = $"GEAL validation error: {ex.Message}";
+        }
+    }
+
+    public void ApplyStructuredEdit() => ExecuteStructuredEdit(dryRunOverride: null);
+
+    public void ExecuteStructuredEdit(bool? dryRunOverride = null)
     {
         if (SelectedAsset is null)
         {
@@ -284,34 +338,47 @@ public sealed class StructuredAssetInspectorViewModel : ViewModelBase
             return;
         }
 
-        if (string.IsNullOrWhiteSpace(EditKeyInput))
-        {
-            StatusMessage = "Enter a key / JSON path to update.";
-            return;
-        }
-
         string path = SelectedAsset.VirtualPath;
         string ext = Path.GetExtension(path).ToLowerInvariant();
-        string key = EditKeyInput.Trim();
-        string scope = TargetScopeInput.Trim();
+        string action = string.IsNullOrWhiteSpace(SelectedAction)
+            ? GetDefaultActionForExtension(ext)
+            : SelectedAction.Trim().ToLowerInvariant();
+        string key = (EditKeyInput ?? string.Empty).Trim();
+        string scope = (TargetScopeInput ?? string.Empty).Trim();
+        bool dryRun = dryRunOverride ?? IsDryRunPreview;
 
         try
         {
-            (bool ok, string? txId, string? errorCode, string? errorMessage) = ext switch
+            (bool ok, string? txId, string? errorCode, string? errorMessage, SemanticDiff? diff) = ext switch
             {
-                ".ui" => Unpack(_assets.Ui.Edit(path, new UiEditRequest("set_property", ControlId: scope, Key: key, Value: EditValueInput))),
-                ".env" => PatchEnvField(path, string.IsNullOrEmpty(scope) ? key : $"{scope}.{key}", EditValueInput),
-                ".mat" => PatchMatField(path, string.IsNullOrEmpty(scope) ? key : $"{scope}.{key}", EditValueInput),
-                ".ot" or ".otc" or ".ao" or ".aoc" or ".it" or ".itc" =>
-                    Unpack(_assets.Obj.Edit(path, new ObjEditRequest("set_key", Section: string.IsNullOrEmpty(scope) ? null : scope, Key: key, Value: EditValueInput))),
+                ".ui" => ExecuteUiEdit(path, action, scope, key, EditValueInput, dryRun),
+                ".env" => ExecuteEnvEdit(path, action, scope, key, EditValueInput, dryRun),
+                ".mat" => ExecuteMatEdit(path, action, scope, key, EditValueInput, dryRun),
+                ".ot" or ".otc" or ".ao" or ".aoc" or ".it" or ".itc" => ExecuteObjEdit(path, action, scope, key, EditValueInput, dryRun),
+                ".arm" => ExecuteArmEdit(path, action, scope, key, EditValueInput, dryRun),
+                ".tsi" => ExecuteTsiEdit(path, action, key, EditValueInput, dryRun),
+                ".tgt" or ".tdt" => ExecuteTerrainLineEdit(path, action, key, EditValueInput, dryRun),
                 _ => throw new EditorException(EditorErrorCodes.UnsupportedFormat, $"Inline structured edit is not supported for '{ext}'."),
             };
 
             if (ok)
             {
-                InspectSelected();
-                _onTransactionChanged();
-                StatusMessage = $"Updated '{key}' in '{path}' ({txId}).";
+                if (dryRun)
+                {
+                    DryRunDiffPreview = FormatDiffPreview(diff);
+                    OnPropertyChanged(nameof(HasDryRunDiffPreview));
+                    StatusMessage = $"Dry-run preview OK ({action} on '{path}'): {diff?.Summary ?? "no changes"}";
+                }
+                else
+                {
+                    DryRunDiffPreview = string.Empty;
+                    OnPropertyChanged(nameof(HasDryRunDiffPreview));
+                    InspectSelected();
+                    _onTransactionChanged();
+                    StatusMessage = action is "set_key" or "set_property"
+                        ? $"Updated '{key}' in '{path}' ({txId})."
+                        : $"Applied '{action}' on '{path}' ({txId}).";
+                }
             }
             else
             {
@@ -324,25 +391,196 @@ public sealed class StructuredAssetInspectorViewModel : ViewModelBase
         }
     }
 
-    private (bool Ok, string? TransactionId, string? ErrorCode, string? ErrorMessage) PatchEnvField(string path, string jsonPath, string rawValue)
+    private (bool Ok, string? TransactionId, string? ErrorCode, string? ErrorMessage, SemanticDiff? Diff) ExecuteUiEdit(
+        string path, string action, string scope, string key, string rawValue, bool dryRun)
     {
-        JsonElement? parsed = TryParseJsonLiteral(rawValue);
-        return parsed.HasValue
-            ? Unpack(_assets.ShaderEnv.PatchEnv(path, jsonPath, value: parsed.Value))
-            : Unpack(_assets.ShaderEnv.PatchEnv(path, jsonPath, stringValue: rawValue));
+        UiEditRequest req = action switch
+        {
+            "set_property" => new UiEditRequest("set_property", ControlId: scope, Key: RequireInput(key, "key"), Value: rawValue),
+            "remove_property" or "remove_key" => new UiEditRequest("remove_property", ControlId: scope, Key: RequireInput(key, "key")),
+            "add_control" => new UiEditRequest("add_control", ControlId: key, ControlType: string.IsNullOrWhiteSpace(rawValue) ? "Control" : rawValue.Trim(), ParentControlId: string.IsNullOrWhiteSpace(scope) ? null : scope),
+            "remove_control" => new UiEditRequest("remove_control", ControlId: string.IsNullOrWhiteSpace(scope) ? RequireInput(key, "controlId") : scope),
+            "set_const" => new UiEditRequest("set_const", ConstName: RequireInput(key, "constName"), Value: rawValue),
+            _ => throw new EditorException(EditorErrorCodes.InvalidArgument, $"Unsupported .ui action '{action}'."),
+        };
+
+        return Unpack(_assets.Ui.Edit(path, req, dryRun));
     }
 
-    private (bool Ok, string? TransactionId, string? ErrorCode, string? ErrorMessage) PatchMatField(string path, string jsonPath, string rawValue)
+    private (bool Ok, string? TransactionId, string? ErrorCode, string? ErrorMessage, SemanticDiff? Diff) ExecuteObjEdit(
+        string path, string action, string scope, string key, string rawValue, bool dryRun)
     {
-        JsonElement? parsed = TryParseJsonLiteral(rawValue);
-        return parsed.HasValue
-            ? Unpack(_assets.ShaderEnv.EditMaterial(path, "set_property", jsonPath: jsonPath, value: parsed.Value))
-            : Unpack(_assets.ShaderEnv.EditMaterial(path, "set_property", jsonPath: jsonPath, stringValue: rawValue));
+        ObjEditRequest req = action switch
+        {
+            "set_key" or "set_property" => new ObjEditRequest("set_key", Section: string.IsNullOrEmpty(scope) ? null : scope, Key: RequireInput(key, "key"), Value: rawValue),
+            "remove_key" or "remove_property" => new ObjEditRequest("remove_key", Section: string.IsNullOrEmpty(scope) ? null : scope, Key: RequireInput(key, "key")),
+            "add_section" => new ObjEditRequest("add_section", Section: string.IsNullOrEmpty(scope) ? RequireInput(key, "section") : scope),
+            "set_extends" or "add_extends" => new ObjEditRequest("add_extends", ParentPath: string.IsNullOrWhiteSpace(rawValue) ? RequireInput(key, "parentPath") : rawValue.Trim()),
+            "remove_extends" => new ObjEditRequest("remove_extends", ParentPath: string.IsNullOrWhiteSpace(rawValue) ? RequireInput(key, "parentPath") : rawValue.Trim()),
+            "set_script" => new ObjEditRequest("set_script", Section: string.IsNullOrEmpty(scope) ? null : scope, Key: RequireInput(key, "key"), ScriptSource: rawValue),
+            _ => throw new EditorException(EditorErrorCodes.InvalidArgument, $"Unsupported object action '{action}'."),
+        };
+
+        return Unpack(_assets.Obj.Edit(path, req, dryRun));
     }
 
-    private static (bool Ok, string? TransactionId, string? ErrorCode, string? ErrorMessage) Unpack<T>(AssetOperationResult<T> result)
+    private (bool Ok, string? TransactionId, string? ErrorCode, string? ErrorMessage, SemanticDiff? Diff) ExecuteEnvEdit(
+        string path, string action, string scope, string key, string rawValue, bool dryRun)
     {
-        return (result.Ok, result.TransactionId, result.ErrorCode, result.ErrorMessage);
+        string jsonPath = string.IsNullOrEmpty(scope) ? RequireInput(key, "jsonPath") : $"{scope}.{RequireInput(key, "key")}";
+        if (action is "remove_property" or "remove_key" or "remove_json_path")
+        {
+            return Unpack(_assets.Terrain.Edit(path, new TerrainEditRequest("remove_json_path", JsonPath: jsonPath), dryRun));
+        }
+
+        JsonElement? parsed = TryParseJsonLiteral(rawValue);
+        return parsed.HasValue
+            ? Unpack(_assets.ShaderEnv.PatchEnv(path, jsonPath, value: parsed.Value, dryRun: dryRun))
+            : Unpack(_assets.ShaderEnv.PatchEnv(path, jsonPath, stringValue: rawValue, dryRun: dryRun));
+    }
+
+    private (bool Ok, string? TransactionId, string? ErrorCode, string? ErrorMessage, SemanticDiff? Diff) ExecuteMatEdit(
+        string path, string action, string scope, string key, string rawValue, bool dryRun)
+    {
+        string jsonPath = string.IsNullOrEmpty(scope) ? RequireInput(key, "jsonPath") : $"{scope}.{RequireInput(key, "key")}";
+        if (action is "remove_property" or "remove_key")
+        {
+            return Unpack(_assets.ShaderEnv.EditMaterial(path, "remove_property", jsonPath: jsonPath, dryRun: dryRun));
+        }
+
+        JsonElement? parsed = TryParseJsonLiteral(rawValue);
+        return parsed.HasValue
+            ? Unpack(_assets.ShaderEnv.EditMaterial(path, "set_property", jsonPath: jsonPath, value: parsed.Value, dryRun: dryRun))
+            : Unpack(_assets.ShaderEnv.EditMaterial(path, "set_property", jsonPath: jsonPath, stringValue: rawValue, dryRun: dryRun));
+    }
+
+    private (bool Ok, string? TransactionId, string? ErrorCode, string? ErrorMessage, SemanticDiff? Diff) ExecuteArmEdit(
+        string path, string action, string scope, string key, string rawValue, bool dryRun)
+    {
+        if (action == "add_dictionary_entry")
+        {
+            return Unpack(_assets.Terrain.Edit(path, new TerrainEditRequest("add_dictionary_entry", StringValue: rawValue), dryRun));
+        }
+
+        if (action == "set_cell")
+        {
+            // Scope/Key accepts "row,col" or scope=row, key=col; value accepts "n"|"s"|"o"|"f:tagIndex".
+            int row = 0;
+            int col = 0;
+            if (int.TryParse(scope, out int rVal) && int.TryParse(key, out int cVal))
+            {
+                row = rVal;
+                col = cVal;
+            }
+            else if (key.Contains(','))
+            {
+                string[] parts = key.Split(',', StringSplitOptions.TrimEntries);
+                if (parts.Length >= 2)
+                {
+                    int.TryParse(parts[0], out row);
+                    int.TryParse(parts[1], out col);
+                }
+            }
+
+            string cellKind = rawValue.Trim();
+            int? tagIdx = null;
+            if (cellKind.StartsWith("f:", StringComparison.OrdinalIgnoreCase))
+            {
+                int.TryParse(cellKind[2..], out int t);
+                tagIdx = t;
+                cellKind = "f";
+            }
+
+            return Unpack(_assets.Terrain.Edit(path, new TerrainEditRequest("set_cell", Row: row, Col: col, CellKind: cellKind, TagIndex: tagIdx), dryRun));
+        }
+
+        throw new EditorException(EditorErrorCodes.InvalidArgument, $"Unsupported .arm action '{action}'.");
+    }
+
+    private (bool Ok, string? TransactionId, string? ErrorCode, string? ErrorMessage, SemanticDiff? Diff) ExecuteTsiEdit(
+        string path, string action, string key, string rawValue, bool dryRun)
+    {
+        string normalized = action is "remove_entry" or "remove_key" ? "remove_entry" : "set_entry";
+        return Unpack(_assets.Terrain.Edit(path, new TerrainEditRequest(normalized, Key: RequireInput(key, "key"), StringValue: rawValue), dryRun));
+    }
+
+    private (bool Ok, string? TransactionId, string? ErrorCode, string? ErrorMessage, SemanticDiff? Diff) ExecuteTerrainLineEdit(
+        string path, string action, string key, string rawValue, bool dryRun)
+    {
+        if (action == "append_line")
+        {
+            return Unpack(_assets.Terrain.Edit(path, new TerrainEditRequest("append_line", StringValue: rawValue), dryRun));
+        }
+
+        if (!int.TryParse(key, out int lineIdx))
+        {
+            throw new EditorException(EditorErrorCodes.InvalidArgument, $"Enter a numeric line index in Key for '{action}'.");
+        }
+
+        string normalized = action == "remove_line" ? "remove_line" : "set_line";
+        return Unpack(_assets.Terrain.Edit(path, new TerrainEditRequest(normalized, LineIndex: lineIdx, StringValue: rawValue), dryRun));
+    }
+
+    private void UpdateAvailableActions(string ext)
+    {
+        string[] actions = ext switch
+        {
+            ".ui" => ["set_property", "remove_property", "add_control", "remove_control", "set_const"],
+            ".env" or ".mat" => ["set_property", "remove_property"],
+            ".ot" or ".otc" or ".ao" or ".aoc" or ".it" or ".itc" => ["set_key", "remove_key", "add_section", "set_extends", "remove_extends", "set_script"],
+            ".arm" => ["add_dictionary_entry", "set_cell"],
+            ".tsi" => ["set_entry", "remove_entry"],
+            ".tgt" or ".tdt" => ["append_line", "set_line", "remove_line"],
+            _ => [],
+        };
+
+        AvailableActions.Clear();
+        foreach (string a in actions)
+        {
+            AvailableActions.Add(a);
+        }
+
+        SelectedAction = actions.Length > 0 ? actions[0] : string.Empty;
+    }
+
+    private static string GetDefaultActionForExtension(string ext) => ext switch
+    {
+        ".ui" or ".env" or ".mat" => "set_property",
+        ".arm" => "add_dictionary_entry",
+        ".tsi" => "set_entry",
+        ".tgt" or ".tdt" => "append_line",
+        _ => "set_key",
+    };
+
+    private static string RequireInput(string value, string name)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            throw new EditorException(EditorErrorCodes.InvalidArgument, $"Enter a non-empty {name} first.");
+        }
+
+        return value;
+    }
+
+    private static string FormatDiffPreview(SemanticDiff? diff)
+    {
+        if (diff is null)
+        {
+            return "No diff available.";
+        }
+
+        var lines = new List<string> { diff.Summary };
+        foreach (SemanticDiffEntry change in diff.Changes)
+        {
+            lines.Add($"[{change.Kind}] {change.Path}: {change.Before ?? "(null)"} -> {change.After ?? "(null)"}");
+        }
+
+        return string.Join("\n", lines);
+    }
+
+    private static (bool Ok, string? TransactionId, string? ErrorCode, string? ErrorMessage, SemanticDiff? Diff) Unpack<T>(AssetOperationResult<T> result)
+    {
+        return (result.Ok, result.TransactionId, result.ErrorCode, result.ErrorMessage, result.Diff);
     }
 
     private void CollectUiFields(IReadOnlyList<UiNodeDto> items, string currentControlId)

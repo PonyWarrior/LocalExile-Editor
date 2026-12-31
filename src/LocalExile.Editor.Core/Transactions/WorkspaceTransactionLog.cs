@@ -87,7 +87,38 @@ public sealed class WorkspaceTransactionLog
         }
     }
 
-    public IReadOnlyList<TransactionSummary> GetHistory() => _transactions.GetHistory();
+    public IReadOnlyList<TransactionSummary> GetHistory()
+    {
+        IReadOnlyList<TransactionSummary> live = _transactions.GetHistory();
+        if (_revisions is null)
+        {
+            return live;
+        }
+
+        IReadOnlyList<TransactionSummary> persisted = _revisions.ListPersistedTransactions();
+        if (persisted.Count == 0)
+        {
+            return live;
+        }
+
+        var merged = new List<TransactionSummary>(live.Count + persisted.Count);
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (TransactionSummary item in live)
+        {
+            merged.Add(item);
+            seen.Add(item.Id);
+        }
+
+        foreach (TransactionSummary item in persisted)
+        {
+            if (seen.Add(item.Id))
+            {
+                merged.Add(item);
+            }
+        }
+
+        return merged;
+    }
 
     public WorkspaceTransactionStatus GetStatus()
     {
@@ -333,6 +364,12 @@ public sealed class WorkspaceTransactionLog
             var diff = new SemanticDiff($"Committed {stagedList.Count} file(s).", diffEntries);
             var record = new TransactionRecord(txId, desc, DateTimeOffset.UtcNow, changes, diff);
             _transactions.Push(record);
+            _revisions?.RecordTransactionMetadata(new TransactionSummary(
+                record.Id,
+                record.Description,
+                record.TimestampUtc,
+                stagedList.Select(static s => s.VirtualPath).ToList(),
+                diff.Summary));
 
             lock (_gate)
             {
