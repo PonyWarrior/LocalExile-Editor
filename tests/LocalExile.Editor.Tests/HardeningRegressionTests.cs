@@ -244,7 +244,7 @@ public sealed class HardeningRegressionTests : IDisposable
     public void DataTableService_SqlSafetyAndDryRunIsolation()
     {
         string dbPath = Path.Combine(_tempDir, "world.db");
-        using (var conn = new SqliteConnection($"Data Source={dbPath}"))
+        using (var conn = new SqliteConnection($"Data Source={dbPath};Pooling=False"))
         {
             conn.Open();
             using var cmd = conn.CreateCommand();

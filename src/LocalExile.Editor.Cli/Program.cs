@@ -85,6 +85,13 @@ public static class Program
             }
         }
 
+        if (command is not ("inspect" or "validate" or "diff" or "patch"))
+        {
+            Console.Error.WriteLine($"Unknown command '{command}'.");
+            PrintUsage();
+            return 2;
+        }
+
         if (string.IsNullOrWhiteSpace(assetPath))
         {
             Console.Error.WriteLine($"Missing <asset-path> for '{command}'.");
@@ -138,6 +145,11 @@ public static class Program
         catch (EditorException ex)
         {
             Console.WriteLine(JsonSerializer.Serialize(AssetOperationResult<object>.Failure(ex.ErrorCode, ex.Message, ex.Diagnostics), JsonOptions));
+            return 1;
+        }
+        catch (Exception ex) when (ex is DirectoryNotFoundException or FileNotFoundException or IOException or ArgumentException or UnauthorizedAccessException)
+        {
+            Console.WriteLine(JsonSerializer.Serialize(AssetOperationResult<object>.Failure(EditorErrorCodes.InvalidArgument, ex.Message), JsonOptions));
             return 1;
         }
     }

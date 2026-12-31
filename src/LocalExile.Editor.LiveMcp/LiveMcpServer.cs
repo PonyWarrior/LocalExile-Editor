@@ -609,7 +609,24 @@ public sealed partial class LiveMcpServer
     {
         EnsureWritesAllowed("live_client_hot_reload");
         string? scope = GetString(args, "scope");
-        JsonArray? paths = args["paths"] as JsonArray;
+        JsonArray? paths = null;
+        if (args.TryGetPropertyValue("paths", out JsonNode? pathsNode) && pathsNode is not null)
+        {
+            if (pathsNode is not JsonArray pathsArr)
+            {
+                throw new EditorException(EditorErrorCodes.InvalidArgument, "Parameter 'paths' must be an array of strings.");
+            }
+
+            foreach (JsonNode? item in pathsArr)
+            {
+                if (item is not JsonValue itemVal || !itemVal.TryGetValue(out string? _))
+                {
+                    throw new EditorException(EditorErrorCodes.InvalidArgument, "Parameter 'paths' must contain only strings.");
+                }
+            }
+
+            paths = pathsArr;
+        }
 
         var body = new JsonObject();
         if (!string.IsNullOrWhiteSpace(scope))
