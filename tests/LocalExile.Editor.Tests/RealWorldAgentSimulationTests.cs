@@ -650,8 +650,33 @@ public sealed class RealWorldAgentSimulationTests : IDisposable
         });
         Assert.True(sqlApply["data"]!["reloaded"]!.GetValue<bool>());
 
-        // Prove 100% coverage of all 15 tools in LiveMcpToolCatalog
-        Assert.Equal(15, catalogNames.Count);
+        // LECE read/inspect routes
+        _ = await CallOk("live_lece_state", new JsonObject());
+        _ = await CallOk("live_lece_stats", new JsonObject());
+        _ = await CallOk("live_lece_entities", new JsonObject());
+        _ = await CallOk("live_lece_panels", new JsonObject());
+        _ = await CallOk("live_lece_tabs", new JsonObject());
+        _ = await CallOk("live_lece_logs", new JsonObject { ["limit"] = 10 });
+        _ = await CallOk("live_lece_results", new JsonObject());
+        _ = await CallOk("live_lece_packets", new JsonObject());
+        _ = await CallOk("live_lece_drift", new JsonObject());
+        _ = await CallOk("live_lece_screenshot", new JsonObject { ["includeOverlay"] = true });
+        _ = await CallOk("live_lece_wait", new JsonObject { ["condition"] = "in_game", ["timeoutMs"] = 200 });
+
+        // LECE write-gated control routes
+        _ = await CallOk("live_lece_cmd", new JsonObject { ["command"] = "/oos" });
+        _ = await CallOk("live_lece_overlay", new JsonObject { ["visible"] = true });
+        _ = await CallOk("live_lece_input", new JsonObject { ["kind"] = "keypress", ["code"] = 65 });
+        _ = await CallOk("live_lece_window", new JsonObject { ["mode"] = "focus" });
+        _ = await CallOk("live_lece_action", new JsonObject { ["name"] = "probe" });
+
+        // Core server hot-reload routes
+        _ = await CallOk("live_server_reload_world", new JsonObject());
+        _ = await CallOk("live_server_reload_mods", new JsonObject());
+        _ = await CallOk("live_server_reload_modules", new JsonObject());
+
+        // Prove 100% coverage of all 34 tools in LiveMcpToolCatalog
+        Assert.Equal(34, catalogNames.Count);
         Assert.True(exercised.SetEquals(catalogNames),
             $"Missing exercised LiveMCP tools: {string.Join(", ", catalogNames.Except(exercised))}");
     }
@@ -1306,6 +1331,13 @@ public sealed class RealWorldAgentSimulationTests : IDisposable
                 {
                     "/health" => (200, "OK", """{"ok":true,"pid":4242,"sdkVersion":"0.12.0","version":"1.0.0","mutationsEnabled":true}"""),
                     "/state" => (200, "OK", """{"buildVersion":"3.29.3d","frameCount":120}"""),
+                    "/stats" => (200, "OK", """{"count":1,"stats":[{"id":1,"value":100}]}"""),
+                    "/panels" => (200, "OK", """{"screen":"InGame","inGame":true,"activePanels":"None","overlayVisible":true}"""),
+                    "/tabs" => (200, "OK", """{"count":1,"tabs":[{"id":"console","label":"Console","group":"Core","order":0,"ownerModId":""}]}"""),
+                    "/logs" => (200, "OK", """{"count":1,"logs":[{"seq":1,"source":"ctl","level":"INFO","message":"ok"}]}"""),
+                    "/results" => (200, "OK", """{"available":true,"results":[]}"""),
+                    "/packets" => (200, "OK", """{"available":true,"count":0,"packets":[]}"""),
+                    "/drift" => (200, "OK", """{"available":true,"driftCount":0}"""),
                     "/areas" => (200, "OK", """{"areas":[{"worldAreaId":"1_1_town","seed":123,"players":[{"id":1,"name":"ExileHero","hp":100,"maxHp":100}]}]}"""),
                     "/entities" => (200, "OK", """{"area":"1_1_town","seed":123,"entities":[{"id":1,"metadataPath":"Player/ExileHero","isPlayer":true},{"id":99,"metadataPath":"Metadata/Monsters/Zombie","isMonster":true}]}"""),
                     "/entities/1" => (200, "OK", """{"id":1,"metadataPath":"Player/ExileHero","stats":{"areaWritten":{"maximum_life":100}},"buffs":[{"instance":1,"row":"flask_effect_life","stacks":1}]}"""),
@@ -1316,6 +1348,11 @@ public sealed class RealWorldAgentSimulationTests : IDisposable
             if (method is "POST" or "PUT")
             {
                 JsonObject doc = string.IsNullOrWhiteSpace(body) ? new JsonObject() : JsonNode.Parse(body)!.AsObject();
+                if (path.StartsWith("/action/", StringComparison.Ordinal) && path.Length > 8)
+                {
+                    return (200, "OK", JsonSerializer.Serialize(new { ok = true, action = path[8..] }));
+                }
+
                 switch (path)
                 {
                     case "/overlay/memory-file":
@@ -1343,6 +1380,22 @@ public sealed class RealWorldAgentSimulationTests : IDisposable
                         string command = doc["command"]!.GetValue<string>();
                         return (200, "OK", JsonSerializer.Serialize(new { ok = true, handled = true, lines = new[] { $"Executed: {command}" } }));
                     }
+                    case "/screenshot":
+                        return (200, "OK", """{"ok":true,"bytes":4,"pngBase64":"iVBORw=="}""");
+                    case "/wait":
+                        return (200, "OK", """{"ok":true,"matched":true}""");
+                    case "/overlay":
+                        return (200, "OK", """{"ok":true,"visible":true}""");
+                    case "/input":
+                        return (200, "OK", """{"ok":true}""");
+                    case "/window":
+                        return (200, "OK", """{"ok":true}""");
+                    case "/world/reload":
+                        return (200, "OK", """{"ok":true,"reloaded":"world"}""");
+                    case "/mods/reload":
+                        return (200, "OK", """{"ok":true,"reloaded":"mods"}""");
+                    case "/modules/reload":
+                        return (200, "OK", """{"ok":true,"reloaded":"modules"}""");
                 }
             }
 

@@ -25,6 +25,9 @@ public sealed partial class LiveMcpServer
     [GeneratedRegex(@"^[A-Za-z0-9_-]+$", RegexOptions.CultureInvariant)]
     private static partial Regex ValidEntityIdRegex();
 
+    [GeneratedRegex(@"^[A-Za-z0-9_.-]+$", RegexOptions.CultureInvariant)]
+    private static partial Regex ValidActionNameRegex();
+
     private static readonly JsonDocumentOptions StrictParseOptions = new()
     {
         AllowDuplicateProperties = false,
@@ -354,12 +357,33 @@ public sealed partial class LiveMcpServer
             "live_server_packets_tail" => await HandleServerPacketsTailAsync(args, ct).ConfigureAwait(false),
             "live_server_stage_sql_dryrun" => await HandleServerStageSqlAsync(args, dryRun: true, ct).ConfigureAwait(false),
 
+            // --- LECE read/inspect tools ---
+            "live_lece_state" => await HandleLeceGetAsync("/state", ct).ConfigureAwait(false),
+            "live_lece_stats" => await HandleLeceGetAsync("/stats", ct).ConfigureAwait(false),
+            "live_lece_entities" => await HandleLeceGetAsync("/entities", ct).ConfigureAwait(false),
+            "live_lece_panels" => await HandleLeceGetAsync("/panels", ct).ConfigureAwait(false),
+            "live_lece_tabs" => await HandleLeceGetAsync("/tabs", ct).ConfigureAwait(false),
+            "live_lece_logs" => await HandleLeceLogsAsync(args, ct).ConfigureAwait(false),
+            "live_lece_results" => await HandleLeceGetAsync("/results", ct).ConfigureAwait(false),
+            "live_lece_packets" => await HandleLeceGetAsync("/packets", ct).ConfigureAwait(false),
+            "live_lece_drift" => await HandleLeceGetAsync("/drift", ct).ConfigureAwait(false),
+            "live_lece_screenshot" => await HandleLeceScreenshotAsync(args, ct).ConfigureAwait(false),
+            "live_lece_wait" => await HandleLeceWaitAsync(args, ct).ConfigureAwait(false),
+
             // --- Mutating tools (require --allow-writes) ---
             "live_client_memory_file_put" => await HandleClientMemoryFilePutAsync(args, ct).ConfigureAwait(false),
             "live_client_memory_file_delete" => await HandleClientMemoryFileDeleteAsync(args, ct).ConfigureAwait(false),
             "live_client_hot_reload" => await HandleClientHotReloadAsync(args, ct).ConfigureAwait(false),
+            "live_lece_cmd" => await HandleLeceCmdAsync(args, ct).ConfigureAwait(false),
+            "live_lece_overlay" => await HandleLeceOverlayAsync(args, ct).ConfigureAwait(false),
+            "live_lece_input" => await HandleLeceInputAsync(args, ct).ConfigureAwait(false),
+            "live_lece_window" => await HandleLeceWindowAsync(args, ct).ConfigureAwait(false),
+            "live_lece_action" => await HandleLeceActionAsync(args, ct).ConfigureAwait(false),
             "live_server_cmd" => await HandleServerCmdAsync(args, ct).ConfigureAwait(false),
             "live_server_stage_sql_apply" => await HandleServerStageSqlAsync(args, dryRun: false, ct).ConfigureAwait(false),
+            "live_server_reload_world" => await HandleServerReloadAsync("live_server_reload_world", "/world/reload", ct).ConfigureAwait(false),
+            "live_server_reload_mods" => await HandleServerReloadAsync("live_server_reload_mods", "/mods/reload", ct).ConfigureAwait(false),
+            "live_server_reload_modules" => await HandleServerReloadAsync("live_server_reload_modules", "/modules/reload", ct).ConfigureAwait(false),
 
             _ => throw new EditorException(EditorErrorCodes.NotFound, $"Unknown live tool '{name}'."),
         };
@@ -663,6 +687,233 @@ public sealed partial class LiveMcpServer
         return AssetOperationResult<object>.Success(resp ?? new JsonObject());
     }
 
+    private async Task<object> HandleServerReloadAsync(string toolName, string endpoint, CancellationToken ct)
+    {
+        EnsureWritesAllowed(toolName);
+        JsonNode? resp = await _bridge.PostServerJsonAsync(endpoint, new JsonObject(), ct).ConfigureAwait(false);
+        return AssetOperationResult<object>.Success(resp ?? new JsonObject());
+    }
+
+    private async Task<object> HandleLeceGetAsync(string path, CancellationToken ct)
+    {
+        JsonNode? resp = await _bridge.GetClientJsonAsync(path, ct).ConfigureAwait(false);
+        return AssetOperationResult<object>.Success(resp ?? new JsonObject());
+    }
+
+    private async Task<object> HandleLeceLogsAsync(JsonObject args, CancellationToken ct)
+    {
+        int? limit = GetInt(args, "limit");
+        if (limit.HasValue && limit.Value <= 0)
+        {
+            throw new EditorException(EditorErrorCodes.InvalidArgument, "Parameter 'limit' must be a positive integer.");
+        }
+
+        string path = limit.HasValue
+            ? string.Create(CultureInfo.InvariantCulture, $"/logs?limit={limit.Value}")
+            : "/logs";
+        JsonNode? resp = await _bridge.GetClientJsonAsync(path, ct).ConfigureAwait(false);
+        return AssetOperationResult<object>.Success(resp ?? new JsonObject());
+    }
+
+    private async Task<object> HandleLeceScreenshotAsync(JsonObject args, CancellationToken ct)
+    {
+        bool? includeOverlay = GetBool(args, "includeOverlay");
+        int? timeoutMs = GetInt(args, "timeoutMs");
+        string? path = GetString(args, "path");
+
+        var body = new JsonObject();
+        if (includeOverlay.HasValue)
+        {
+            body["includeOverlay"] = includeOverlay.Value;
+        }
+
+        if (timeoutMs.HasValue)
+        {
+            body["timeoutMs"] = timeoutMs.Value;
+        }
+
+        if (!string.IsNullOrWhiteSpace(path))
+        {
+            body["path"] = path;
+        }
+
+        JsonNode? resp = await _bridge.PostClientJsonAsync("/screenshot", body, ct).ConfigureAwait(false);
+        return AssetOperationResult<object>.Success(resp ?? new JsonObject());
+    }
+
+    private async Task<object> HandleLeceWaitAsync(JsonObject args, CancellationToken ct)
+    {
+        string condition = RequireString(args, "condition").Trim();
+        if (string.IsNullOrEmpty(condition))
+        {
+            throw new EditorException(EditorErrorCodes.InvalidArgument, "Parameter 'condition' must be non-empty.");
+        }
+
+        string? value = GetString(args, "value");
+        int? timeoutMs = GetInt(args, "timeoutMs");
+
+        var body = new JsonObject { ["condition"] = condition };
+        if (!string.IsNullOrWhiteSpace(value))
+        {
+            body["value"] = value;
+        }
+
+        if (timeoutMs.HasValue)
+        {
+            body["timeoutMs"] = timeoutMs.Value;
+        }
+
+        JsonNode? resp = await _bridge.PostClientJsonAsync("/wait", body, ct).ConfigureAwait(false);
+        return AssetOperationResult<object>.Success(resp ?? new JsonObject());
+    }
+
+    private async Task<object> HandleLeceCmdAsync(JsonObject args, CancellationToken ct)
+    {
+        EnsureWritesAllowed("live_lece_cmd");
+        string command = RequireString(args, "command");
+        if (string.IsNullOrWhiteSpace(command))
+        {
+            throw new EditorException(EditorErrorCodes.InvalidArgument, "Parameter 'command' must be non-empty.");
+        }
+
+        var body = new JsonObject { ["command"] = command };
+        JsonNode? resp = await _bridge.PostClientJsonAsync("/cmd", body, ct).ConfigureAwait(false);
+        return AssetOperationResult<object>.Success(resp ?? new JsonObject());
+    }
+
+    private async Task<object> HandleLeceOverlayAsync(JsonObject args, CancellationToken ct)
+    {
+        EnsureWritesAllowed("live_lece_overlay");
+        bool? toggle = GetBool(args, "toggle");
+        bool? visible = GetBool(args, "visible");
+        double? scale = GetDouble(args, "scale");
+        string? page = GetString(args, "page");
+
+        var body = new JsonObject();
+        if (toggle.HasValue)
+        {
+            body["toggle"] = toggle.Value;
+        }
+
+        if (visible.HasValue)
+        {
+            body["visible"] = visible.Value;
+        }
+
+        if (scale.HasValue)
+        {
+            if (!double.IsFinite(scale.Value))
+            {
+                throw new EditorException(EditorErrorCodes.InvalidArgument, "Parameter 'scale' must be a finite number.");
+            }
+
+            body["scale"] = scale.Value;
+        }
+
+        if (!string.IsNullOrWhiteSpace(page))
+        {
+            body["page"] = page;
+        }
+
+        JsonNode? resp = await _bridge.PostClientJsonAsync("/overlay", body, ct).ConfigureAwait(false);
+        return AssetOperationResult<object>.Success(resp ?? new JsonObject());
+    }
+
+    private async Task<object> HandleLeceInputAsync(JsonObject args, CancellationToken ct)
+    {
+        EnsureWritesAllowed("live_lece_input");
+        string kind = RequireString(args, "kind").Trim();
+        if (string.IsNullOrEmpty(kind))
+        {
+            throw new EditorException(EditorErrorCodes.InvalidArgument, "Parameter 'kind' must be non-empty.");
+        }
+
+        long? code = GetLong(args, "code");
+        int? x = GetInt(args, "x");
+        int? y = GetInt(args, "y");
+        int? delta = GetInt(args, "delta");
+
+        var body = new JsonObject { ["kind"] = kind };
+        if (code.HasValue)
+        {
+            if (code.Value < 0 || code.Value > uint.MaxValue)
+            {
+                throw new EditorException(EditorErrorCodes.InvalidArgument, "Parameter 'code' must be a non-negative 32-bit unsigned integer.");
+            }
+
+            body["code"] = (uint)code.Value;
+        }
+
+        if (x.HasValue)
+        {
+            body["x"] = x.Value;
+        }
+
+        if (y.HasValue)
+        {
+            body["y"] = y.Value;
+        }
+
+        if (delta.HasValue)
+        {
+            body["delta"] = delta.Value;
+        }
+
+        JsonNode? resp = await _bridge.PostClientJsonAsync("/input", body, ct).ConfigureAwait(false);
+        return AssetOperationResult<object>.Success(resp ?? new JsonObject());
+    }
+
+    private async Task<object> HandleLeceWindowAsync(JsonObject args, CancellationToken ct)
+    {
+        EnsureWritesAllowed("live_lece_window");
+        string mode = RequireString(args, "mode").Trim();
+        if (string.IsNullOrEmpty(mode))
+        {
+            throw new EditorException(EditorErrorCodes.InvalidArgument, "Parameter 'mode' must be non-empty.");
+        }
+
+        int? width = GetInt(args, "width");
+        int? height = GetInt(args, "height");
+
+        var body = new JsonObject { ["mode"] = mode };
+        if (width.HasValue)
+        {
+            body["width"] = width.Value;
+        }
+
+        if (height.HasValue)
+        {
+            body["height"] = height.Value;
+        }
+
+        JsonNode? resp = await _bridge.PostClientJsonAsync("/window", body, ct).ConfigureAwait(false);
+        return AssetOperationResult<object>.Success(resp ?? new JsonObject());
+    }
+
+    private async Task<object> HandleLeceActionAsync(JsonObject args, CancellationToken ct)
+    {
+        EnsureWritesAllowed("live_lece_action");
+        string name = RequireString(args, "name").Trim();
+        if (string.IsNullOrEmpty(name) || !ValidActionNameRegex().IsMatch(name))
+        {
+            throw new EditorException(EditorErrorCodes.InvalidArgument, $"Invalid LECE action name '{name}'.");
+        }
+
+        JsonObject body = new();
+        if (args.TryGetPropertyValue("payload", out JsonNode? payloadNode) && payloadNode is not null)
+        {
+            if (payloadNode is not JsonObject payloadObj)
+            {
+                throw new EditorException(EditorErrorCodes.InvalidArgument, "Parameter 'payload' must be a JSON object.");
+            }
+
+            body = payloadObj.DeepClone().AsObject();
+        }
+
+        JsonNode? resp = await _bridge.PostClientJsonAsync($"/action/{Uri.EscapeDataString(name)}", body, ct).ConfigureAwait(false);
+        return AssetOperationResult<object>.Success(resp ?? new JsonObject());
+    }
+
     private static string AppendPlayerAreaQuery(string basePath, JsonObject args)
     {
         var qp = new List<string>();
@@ -755,6 +1006,21 @@ public sealed partial class LiveMcpServer
         }
 
         throw new EditorException(EditorErrorCodes.InvalidArgument, $"Parameter '{key}' must be an integer.");
+    }
+
+    private static double? GetDouble(JsonObject args, string key)
+    {
+        if (!args.TryGetPropertyValue(key, out JsonNode? n) || n is null)
+        {
+            return null;
+        }
+
+        if (n is JsonValue v && v.TryGetValue(out double val))
+        {
+            return val;
+        }
+
+        throw new EditorException(EditorErrorCodes.InvalidArgument, $"Parameter '{key}' must be a number.");
     }
 
     private static bool? GetBool(JsonObject args, string key)

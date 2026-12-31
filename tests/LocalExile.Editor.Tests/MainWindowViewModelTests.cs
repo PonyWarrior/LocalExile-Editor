@@ -65,7 +65,7 @@ public sealed class MainWindowViewModelTests : IDisposable
         vm.SelectSectionCommand.Execute("McpStatus");
         Assert.True(vm.IsMcpStatusSelected);
         Assert.Equal(41, vm.OfflineToolCount);
-        Assert.Equal(15, vm.LiveToolCount);
+        Assert.Equal(34, vm.LiveToolCount);
         Assert.Equal(4, vm.ExternalTools.Count);
         Assert.Contains("le-editor-mcp", vm.OfflineMcpCommand);
         Assert.Contains("le-live-mcp", vm.LiveMcpCommand);
