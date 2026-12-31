@@ -3,8 +3,12 @@ using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
+using LocalExile.Client.AssetPipeline.Codecs;
+using LocalExile.Client.AssetPipeline.Graphs;
 using LocalExile.Editor.Core.Diagnostics;
 using LocalExile.Editor.Core.Services;
+using LocalExile.Editor.Core.Transactions;
+using LocalExile.Editor.Core.Workspace;
 
 namespace LocalExile.Editor.Mcp;
 
@@ -349,7 +353,7 @@ public sealed class McpServer
             object payload = DispatchTool(name, args);
             bool isError = payload is IAssetOperationResult op && !op.Ok;
 
-            string json = JsonSerializer.Serialize(payload, JsonOptions);
+            string json = SerializeToolPayload(name, args, payload, isError);
             return BuildToolResult(json, isError);
         }
         catch (EditorException ex)
@@ -585,6 +589,72 @@ public sealed class McpServer
 
             "workspace_discard" => HandleWorkspaceDiscard(),
 
+            "dat_edit_cell" => _assets.Data.EditDatCell(
+                RequireString(args, "path"),
+                RequireInt(args, "rowIndex"),
+                RequireString(args, "columnName"),
+                GetString(args, "value"),
+                GetString(args, "tableName"),
+                dryRun: GetBool(args, "dryRun") ?? false),
+
+            "passive_skill_edit" => HandlePassiveSkillEdit(args),
+
+            "workspace_batch_edit" => HandleWorkspaceBatchEdit(args),
+
+            "workspace_snapshot_create" => AssetOperationResult<WorkspaceSnapshotInfo>.Success(
+                _assets.Snapshots.CreateSnapshot(RequireString(args, "name"), GetString(args, "description"))),
+
+            "workspace_snapshot_list" => AssetOperationResult<IReadOnlyList<WorkspaceSnapshotInfo>>.Success(
+                _assets.Snapshots.ListSnapshots()),
+
+            "workspace_snapshot_restore" => AssetOperationResult<SnapshotRestoreResult>.Success(
+                _assets.Snapshots.RestoreSnapshot(RequireString(args, "snapshotIdOrName"))),
+
+            "workspace_snapshot_delete" => HandleSnapshotDelete(args),
+
+            "workspace_reset_all" => HandleWorkspaceResetAll(args),
+
+            "workspace_changes_summary" => AssetOperationResult<WorkspaceChangesReport>.Success(
+                _assets.Snapshots.BuildChangesSummary()),
+
+            "revisions_list" => AssetOperationResult<IReadOnlyList<RevisionEntry>>.Success(
+                _assets.Revisions.ListRevisions(RequireString(args, "path"))),
+
+            "revisions_restore" => HandleRevisionsRestore(args),
+
+            "asset_reset_to_stock" => HandleAssetResetToStock(args),
+
+            "mod_package" => HandleModPackage(args),
+
+            "dat_patch_export" => HandleDatPatchExport(args),
+
+            "mod_conflicts" => AssetOperationResult<ModConflictReport>.Success(
+                _assets.ModConflicts.Analyze(GetString(args, "otherModFolder"))),
+
+            "asset_find_usages" => AssetOperationResult<AssetUsageReport>.Success(
+                _assets.ReferenceIndex.FindUsages(
+                    RequireString(args, "query"),
+                    includeStock: GetBool(args, "includeStock") ?? true,
+                    maxResults: GetInt(args, "maxResults") ?? 200)),
+
+            "workspace_preflight" => HandleWorkspacePreflight(args),
+
+            "server_passive_sync" => HandleServerPassiveSync(args),
+
+            "server_passive_restore" => HandleServerPassiveRestore(args),
+
+            "workspace_reload_impact" => HandleWorkspaceReloadImpact(args),
+
+            "stat_descriptions_search" => AssetOperationResult<IReadOnlyList<StatSearchResult>>.Success(
+                _assets.StatDescriptions.SearchStats(
+                    GetString(args, "query"),
+                    _assets.Data.ListStatsCatalog(),
+                    GetInt(args, "limit") ?? 50)),
+
+            "stat_descriptions_format" => HandleStatDescriptionsFormat(args),
+
+            "sandbox_recipe_run" => HandleSandboxRecipeRun(args),
+
             _ => throw new EditorException(EditorErrorCodes.NotFound, $"Unknown tool '{name}'."),
         };
     }
@@ -663,6 +733,678 @@ public sealed class McpServer
             discardedPaths = discarded,
             status = _assets.TransactionLog.GetStatus(),
         });
+    }
+
+    private object HandlePassiveSkillEdit(JsonObject args)
+    {
+        uint graphId = RequireUInt(args, "passiveSkillGraphId");
+        string name = RequireString(args, "name");
+        JsonArray statsArray = RequireArray(args, "stats");
+        var stats = new List<PassiveStatEditItem>(statsArray.Count);
+        foreach (JsonNode? item in statsArray)
+        {
+            if (item is not JsonObject obj)
+            {
+                throw new EditorException(EditorErrorCodes.InvalidArgument, "Each entry in 'stats' must be a JSON object with 'statId' and 'value'.");
+            }
+
+            stats.Add(new PassiveStatEditItem(
+                RequireString(obj, "statId"),
+                RequireInt(obj, "value")));
+        }
+
+        var req = new PassiveSkillEffectUpdateRequest(graphId, name, stats);
+        return _assets.Data.UpdatePassiveSkillEffect(req, dryRun: GetBool(args, "dryRun") ?? false);
+    }
+
+    private object HandleWorkspaceBatchEdit(JsonObject args)
+    {
+        JsonArray editsArray = RequireArray(args, "edits");
+        if (editsArray.Count == 0)
+        {
+            throw new EditorException(EditorErrorCodes.InvalidArgument, "'edits' must contain at least one file edit.");
+        }
+
+        string description = GetString(args, "description") ?? $"workspace_batch_edit:{editsArray.Count}";
+        bool dryRun = GetBool(args, "dryRun") ?? false;
+
+        if (!dryRun)
+        {
+            _assets.Workspace.EnsureWritesAllowed();
+            if (_assets.TransactionLog.HasStagedChanges)
+            {
+                throw new EditorException(
+                    EditorErrorCodes.Conflict,
+                    "Cannot run workspace_batch_edit while uncommitted staged edits exist. Commit or discard staged edits first.");
+            }
+        }
+
+        var seenPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var prepared = new List<(string Path, byte[] NewBytes, SemanticDiff? Diff, IReadOnlyList<EditorDiagnostic> Diagnostics)>(editsArray.Count);
+        var combinedChanges = new List<SemanticDiffEntry>();
+        var allDiagnostics = new List<EditorDiagnostic>();
+
+        for (int i = 0; i < editsArray.Count; i++)
+        {
+            if (editsArray[i] is not JsonObject editObj)
+            {
+                throw new EditorException(EditorErrorCodes.InvalidArgument, $"Edit at index {i} must be a JSON object.");
+            }
+
+            string rawPath = RequireString(editObj, "path");
+            string canonical = _assets.Workspace.NormalizeVirtualPath(rawPath);
+            if (!seenPaths.Add(canonical))
+            {
+                throw new EditorException(EditorErrorCodes.InvalidArgument, $"Duplicate path in batch: '{canonical}'.");
+            }
+
+            var patchReq = new AssetPatchRequest(
+                Text: GetString(editObj, "text"),
+                Base64: GetString(editObj, "base64"),
+                Find: GetString(editObj, "find"),
+                Replace: GetString(editObj, "replace"));
+
+            AssetOperationResult<AssetReadResult> preview = _assets.PatchAsset(canonical, patchReq, dryRun: true);
+            if (!preview.Ok)
+            {
+                return AssetOperationResult<object>.Failure(
+                    preview.ErrorCode ?? EditorErrorCodes.ValidationFailed,
+                    $"Batch edit failed for '{canonical}': {preview.ErrorMessage}",
+                    preview.Diagnostics,
+                    dryRun: dryRun,
+                    diff: preview.Diff);
+            }
+
+            byte[] newBytes = ResolveBatchEditBytes(canonical, patchReq);
+            prepared.Add((canonical, newBytes, preview.Diff, preview.Diagnostics ?? []));
+            if (preview.Diff is not null)
+            {
+                combinedChanges.AddRange(preview.Diff.Changes);
+            }
+
+            if (preview.Diagnostics is not null)
+            {
+                allDiagnostics.AddRange(preview.Diagnostics);
+            }
+        }
+
+        List<string> paths = prepared.Select(static p => p.Path).ToList();
+        var combinedDiff = new SemanticDiff(
+            $"Batch edit ({prepared.Count} file(s)): {string.Join(", ", paths)}",
+            combinedChanges);
+        WorkspaceReloadImpactSummary reloadImpact = ReloadImpactClassifier.Summarize(paths);
+
+        var filePlans = prepared.Select(static p => new
+        {
+            path = p.Path,
+            sizeBytes = p.NewBytes.Length,
+            diff = p.Diff,
+            reloadImpact = ReloadImpactClassifier.Classify(p.Path),
+        }).ToList();
+
+        if (dryRun)
+        {
+            return AssetOperationResult<object>.Success(
+                new
+                {
+                    dryRun = true,
+                    fileCount = prepared.Count,
+                    files = filePlans,
+                    reloadImpact,
+                },
+                dryRun: true,
+                mutated: paths,
+                diff: combinedDiff,
+                diagnostics: allDiagnostics);
+        }
+
+        WorkspaceCommitResult committed;
+        try
+        {
+            foreach ((string path, byte[] newBytes, _, _) in prepared)
+            {
+                _assets.TransactionLog.StageEdit(path, newBytes, description);
+            }
+
+            committed = _assets.TransactionLog.CommitAll(description);
+        }
+        catch
+        {
+            _assets.TransactionLog.DiscardAll();
+            throw;
+        }
+
+        return AssetOperationResult<object>.Success(
+            new
+            {
+                dryRun = false,
+                fileCount = prepared.Count,
+                committed,
+                files = filePlans,
+                reloadImpact,
+            },
+            transactionId: committed.TransactionId,
+            dryRun: false,
+            mutated: committed.CommittedPaths,
+            diff: combinedDiff,
+            diagnostics: allDiagnostics);
+    }
+
+    private byte[] ResolveBatchEditBytes(string canonical, AssetPatchRequest request)
+    {
+        if (request.Base64 is not null)
+        {
+            return request.Base64.Length == 0 ? Array.Empty<byte>() : Convert.FromBase64String(request.Base64);
+        }
+
+        string newText;
+        if (request.Text is not null)
+        {
+            newText = request.Text;
+        }
+        else if (request.Find is not null)
+        {
+            byte[] existingBytes = _assets.Workspace.ReadBytes(canonical, out _);
+            string current = AssetTextEncoding.NormalizeToLf(AssetTextEncoding.Decode(existingBytes));
+            newText = current.Replace(request.Find, request.Replace ?? string.Empty, StringComparison.Ordinal);
+        }
+        else
+        {
+            throw new EditorException(EditorErrorCodes.InvalidArgument, $"Edit for '{canonical}' requires 'text', 'base64', or 'find'+'replace'.");
+        }
+
+        string ext = Path.GetExtension(canonical).ToLowerInvariant();
+        if (ext is ".json" or ".txt" or ".cs" or ".sql" or ".md")
+        {
+            return new UTF8Encoding(encoderShouldEmitUTF8Identifier: false).GetBytes(AssetTextEncoding.NormalizeToLf(newText));
+        }
+
+        return AssetTextEncoding.EncodeForPath(canonical, newText);
+    }
+
+    private object HandleSnapshotDelete(JsonObject args)
+    {
+        string target = RequireString(args, "snapshotIdOrName");
+        bool deleted = _assets.Snapshots.DeleteSnapshot(target);
+        if (!deleted)
+        {
+            return AssetOperationResult<object>.Failure(
+                EditorErrorCodes.NotFound,
+                $"Snapshot '{target}' not found.");
+        }
+
+        return AssetOperationResult<object>.Success(new
+        {
+            deleted = true,
+            snapshotIdOrName = target,
+        });
+    }
+
+    private object HandleWorkspaceResetAll(JsonObject args)
+    {
+        string? serverDbPath = GetString(args, "serverDbPath");
+        ServerPassiveSyncService? sync = !string.IsNullOrWhiteSpace(serverDbPath)
+            ? new ServerPassiveSyncService(serverDbPath, _assets.Workspace.WorkspaceRoot)
+            : null;
+        ResetAllToStockResult result = _assets.Snapshots.ResetAllToStock(sync);
+        return AssetOperationResult<ResetAllToStockResult>.Success(result);
+    }
+
+    private object HandleRevisionsRestore(JsonObject args)
+    {
+        string path = RequireString(args, "path");
+        string revisionId = RequireString(args, "revisionId");
+        RestoreRevisionResult res = _assets.Revisions.RestoreRevision(path, revisionId);
+        return AssetOperationResult<object>.Success(
+            new
+            {
+                virtualPath = res.VirtualPath,
+                restoredRevisionId = res.RestoredRevisionId,
+                preRestoreRevisionId = res.PreRestoreRevisionId,
+                byteLength = res.RestoredBytes.Length,
+                message = res.Message,
+            },
+            mutated: [res.VirtualPath]);
+    }
+
+    private object HandleAssetResetToStock(JsonObject args)
+    {
+        string path = RequireString(args, "path");
+        bool allowDeleteWorkspaceOnly = GetBool(args, "allowDeleteWorkspaceOnly") ?? false;
+        ResetToStockResult res = _assets.Revisions.ResetToStockDefault(path, allowDeleteWorkspaceOnly);
+        return AssetOperationResult<object>.Success(
+            new
+            {
+                virtualPath = res.VirtualPath,
+                resetPerformed = res.ResetPerformed,
+                hadWorkspaceOverride = res.HadWorkspaceOverride,
+                stockExists = res.StockExists,
+                preResetRevisionId = res.PreResetRevisionId,
+                stockByteLength = res.StockBytes?.Length,
+                message = res.Message,
+            },
+            mutated: res.ResetPerformed ? [res.VirtualPath] : []);
+    }
+
+    private object HandleModPackage(JsonObject args)
+    {
+        _assets.Workspace.EnsureWritesAllowed();
+        var req = new ModPackageRequest(
+            Id: RequireString(args, "id"),
+            Name: GetString(args, "name") ?? string.Empty,
+            Version: GetString(args, "version") ?? "1.0.0",
+            Author: GetString(args, "author") ?? "Modder",
+            Description: GetString(args, "description") ?? string.Empty,
+            MinClientVersion: GetString(args, "minClientVersion") ?? "0.5.0",
+            OutputDirectory: RequireString(args, "outputDirectory"),
+            CreateZip: GetBool(args, "createZip") ?? false,
+            ConvertDatToPatchJson: GetBool(args, "convertDatToPatchJson") ?? true,
+            ServerDbPath: GetString(args, "serverDbPath"));
+
+        ModPackageResult res = _assets.ModPackager.PackageMod(req);
+        if (!res.Ok)
+        {
+            string code = res.BlockedByPreflight ? EditorErrorCodes.ValidationFailed : EditorErrorCodes.InvalidArgument;
+            return new AssetOperationResult<ModPackageResult>(
+                Ok: false,
+                Data: res,
+                ErrorCode: code,
+                ErrorMessage: res.Summary);
+        }
+
+        return AssetOperationResult<ModPackageResult>.Success(res);
+    }
+
+    private object HandleDatPatchExport(JsonObject args)
+    {
+        string? path = GetString(args, "path");
+        string modId = GetString(args, "modId") ?? "workspace-mod";
+        if (!string.IsNullOrWhiteSpace(path))
+        {
+            return AssetOperationResult<DatPatchTableExportResult>.Success(
+                _assets.DatPatchExport.ExportTablePatch(path, modId));
+        }
+
+        return AssetOperationResult<DatPatchBundleExportResult>.Success(
+            _assets.DatPatchExport.ExportAllModifiedTables(modId));
+    }
+
+    private object HandleWorkspacePreflight(JsonObject args)
+    {
+        string? serverDbPath = GetString(args, "serverDbPath");
+        bool revertBroken = GetBool(args, "revertBroken") ?? false;
+        PreflightReport report = _assets.Preflight.ValidateWorkspace(serverDbPath);
+
+        if (!revertBroken)
+        {
+            return AssetOperationResult<PreflightReport>.Success(report);
+        }
+
+        _assets.Workspace.EnsureWritesAllowed();
+        IReadOnlyList<string> reverted = _assets.Preflight.RevertBrokenOverrides(report.BrokenVirtualPaths, _assets.Revisions);
+        PreflightReport afterReport = _assets.Preflight.ValidateWorkspace(serverDbPath);
+        return AssetOperationResult<object>.Success(
+            new
+            {
+                before = report,
+                revertedPaths = reverted,
+                after = afterReport,
+            },
+            mutated: reverted);
+    }
+
+    private object HandleServerPassiveSync(JsonObject args)
+    {
+        _assets.Workspace.EnsureWritesAllowed();
+        string serverDbPath = RequireString(args, "serverDbPath");
+        string? mode = GetString(args, "mode")?.Trim().ToLowerInvariant();
+        uint? graphId = GetUInt(args, "passiveSkillGraphId");
+        string? psgPath = GetString(args, "psgPath");
+        bool allowInsert = GetBool(args, "allowInsert") ?? false;
+
+        if (string.IsNullOrWhiteSpace(mode))
+        {
+            if (graphId.HasValue && !string.IsNullOrWhiteSpace(psgPath))
+            {
+                mode = "both";
+            }
+            else if (graphId.HasValue)
+            {
+                mode = "passive";
+            }
+            else if (!string.IsNullOrWhiteSpace(psgPath))
+            {
+                mode = "graph";
+            }
+            else
+            {
+                throw new EditorException(
+                    EditorErrorCodes.InvalidArgument,
+                    "server_passive_sync requires 'passiveSkillGraphId', 'psgPath', or explicit 'mode' (passive|graph|both).");
+            }
+        }
+
+        var sync = new ServerPassiveSyncService(serverDbPath, _assets.Workspace.WorkspaceRoot);
+        ServerPassiveSyncResult? passiveResult = null;
+        ServerPassiveGraphSyncResult? graphResult = null;
+
+        if (mode is "passive" or "both")
+        {
+            if (!graphId.HasValue)
+            {
+                throw new EditorException(EditorErrorCodes.InvalidArgument, "Parameter 'passiveSkillGraphId' is required for mode 'passive'/'both'.");
+            }
+
+            PassiveSkillEffectInfo? effect = _assets.Data.GetPassiveSkillEffect(graphId.Value);
+            if (effect is null)
+            {
+                return AssetOperationResult<object>.Failure(
+                    EditorErrorCodes.NotFound,
+                    $"PassiveSkillGraphId {graphId.Value} not found in Data/PassiveSkills.datc64.");
+            }
+
+            passiveResult = sync.SyncPassiveSkillEffect(effect, allowInsert);
+        }
+
+        if (mode is "graph" or "both")
+        {
+            if (string.IsNullOrWhiteSpace(psgPath))
+            {
+                throw new EditorException(EditorErrorCodes.InvalidArgument, "Parameter 'psgPath' is required for mode 'graph'/'both'.");
+            }
+
+            string canonical = _assets.Workspace.NormalizeVirtualPath(psgPath);
+            byte[] psgBytes = _assets.Workspace.ReadBytes(canonical, out _);
+            PassiveSkillGraphDocument doc = PassiveSkillGraphCodec.Instance.Parse(psgBytes, canonical);
+            graphResult = sync.SyncGraphToServerDb(canonical, doc, psgBytes, id => _assets.Data.GetPassiveSkillEffect(id));
+        }
+
+        if (mode is not ("passive" or "graph" or "both"))
+        {
+            throw new EditorException(EditorErrorCodes.InvalidArgument, $"Invalid server_passive_sync mode '{mode}'. Expected: passive, graph, or both.");
+        }
+
+        bool ok = (passiveResult is null || passiveResult.Synced) && (graphResult is null || graphResult.Synced);
+        if (!ok)
+        {
+            string err = passiveResult is { Synced: false } ? passiveResult.Message
+                : graphResult is { Synced: false } ? graphResult.Message
+                : "Server passive sync failed.";
+            return new AssetOperationResult<object>(
+                Ok: false,
+                Data: new { mode, serverDbPath, passiveResult, graphResult },
+                ErrorCode: EditorErrorCodes.ValidationFailed,
+                ErrorMessage: err);
+        }
+
+        return AssetOperationResult<object>.Success(
+            new { mode, serverDbPath, passiveResult, graphResult },
+            mutated: ["data/client.db"]);
+    }
+
+    private object HandleServerPassiveRestore(JsonObject args)
+    {
+        _assets.Workspace.EnsureWritesAllowed();
+        string serverDbPath = RequireString(args, "serverDbPath");
+        string scope = (GetString(args, "scope") ?? "all").Trim().ToLowerInvariant();
+        string? psgPath = GetString(args, "psgPath");
+
+        var sync = new ServerPassiveSyncService(serverDbPath, _assets.Workspace.WorkspaceRoot);
+        ServerPassiveResetResult? rowsResult = null;
+        ServerPassiveResetResult? graphsResult = null;
+
+        switch (scope)
+        {
+            case "rows":
+                rowsResult = sync.RestoreStockRows();
+                break;
+            case "graphs":
+                graphsResult = sync.RestoreStockGraphs();
+                break;
+            case "graph":
+                if (string.IsNullOrWhiteSpace(psgPath))
+                {
+                    throw new EditorException(EditorErrorCodes.InvalidArgument, "Parameter 'psgPath' is required when scope is 'graph'.");
+                }
+
+                graphsResult = sync.RestoreStockGraph(psgPath);
+                break;
+            case "all":
+                rowsResult = sync.RestoreStockRows();
+                graphsResult = sync.RestoreStockGraphs();
+                break;
+            default:
+                throw new EditorException(EditorErrorCodes.InvalidArgument, $"Invalid server_passive_restore scope '{scope}'. Expected: all, rows, graphs, or graph.");
+        }
+
+        return AssetOperationResult<object>.Success(
+            new { scope, serverDbPath, rowsResult, graphsResult },
+            mutated: ["data/client.db"]);
+    }
+
+    private object HandleWorkspaceReloadImpact(JsonObject args)
+    {
+        List<string> paths;
+        if (args.TryGetPropertyValue("paths", out JsonNode? pathsNode) && pathsNode is not null)
+        {
+            if (pathsNode is not JsonArray arr)
+            {
+                throw new EditorException(EditorErrorCodes.InvalidArgument, "Parameter 'paths' must be an array of strings.");
+            }
+
+            paths = new List<string>(arr.Count);
+            foreach (JsonNode? n in arr)
+            {
+                if (n is JsonValue v && v.TryGetValue(out string? s) && !string.IsNullOrWhiteSpace(s))
+                {
+                    paths.Add(s);
+                }
+            }
+        }
+        else
+        {
+            paths = _assets.Workspace
+                .ListFiles(limit: 5000, includeStock: false)
+                .Select(static f => f.VirtualPath)
+                .ToList();
+        }
+
+        WorkspaceReloadImpactSummary summary = ReloadImpactClassifier.Summarize(paths);
+        var perFile = paths.Select(static p => new
+        {
+            path = p,
+            impact = ReloadImpactClassifier.Classify(p),
+        }).ToList();
+
+        return AssetOperationResult<object>.Success(new
+        {
+            summary,
+            files = perFile,
+        });
+    }
+
+    private object HandleStatDescriptionsFormat(JsonObject args)
+    {
+        if (args.TryGetPropertyValue("stats", out JsonNode? statsNode) && statsNode is not null)
+        {
+            if (statsNode is not JsonArray arr)
+            {
+                throw new EditorException(EditorErrorCodes.InvalidArgument, "Parameter 'stats' must be an array of { statId, value } objects.");
+            }
+
+            var pairs = new List<(string StatId, int Value)>(arr.Count);
+            foreach (JsonNode? item in arr)
+            {
+                if (item is not JsonObject obj)
+                {
+                    throw new EditorException(EditorErrorCodes.InvalidArgument, "Each item in 'stats' must be an object with 'statId' and 'value'.");
+                }
+
+                pairs.Add((RequireString(obj, "statId"), RequireInt(obj, "value")));
+            }
+
+            IReadOnlyList<string> lines = _assets.StatDescriptions.FormatStats(pairs);
+            return AssetOperationResult<object>.Success(new { lines });
+        }
+
+        string statId = RequireString(args, "statId");
+        int value = GetInt(args, "value") ?? 0;
+        string line = _assets.StatDescriptions.FormatStat(statId, value);
+        return AssetOperationResult<object>.Success(new
+        {
+            statId,
+            value,
+            line,
+            lines = new[] { line },
+        });
+    }
+
+    private object HandleSandboxRecipeRun(JsonObject args)
+    {
+        _assets.Workspace.EnsureWritesAllowed();
+        string recipe = RequireString(args, "recipe").Trim().ToLowerInvariant();
+        string? serverDbPath = GetString(args, "serverDbPath");
+        ServerPassiveSyncService? sync = !string.IsNullOrWhiteSpace(serverDbPath)
+            ? new ServerPassiveSyncService(serverDbPath, _assets.Workspace.WorkspaceRoot)
+            : null;
+
+        SandboxRecipeResult result = recipe switch
+        {
+            "create_custom_keystone" => _assets.Recipes.CreateCustomKeystone(
+                new CustomKeystoneRequest(
+                    Name: RequireString(args, "name"),
+                    StatId: RequireString(args, "statId"),
+                    StatValue: RequireInt(args, "statValue"),
+                    PsgPath: GetString(args, "psgPath") ?? "metadata/passiveskillgraph.psg",
+                    GroupX: GetFloat(args, "groupX"),
+                    GroupY: GetFloat(args, "groupY"),
+                    ConnectToNodeId: GetUInt(args, "connectToNodeId")),
+                sync),
+
+            "buff_passive_skill" => _assets.Recipes.BuffPassiveSkill(
+                new BuffPassiveSkillRequest(
+                    PassiveSkillGraphId: RequireUInt(args, "passiveSkillGraphId"),
+                    Multiplier: GetDouble(args, "multiplier") ?? 1.0,
+                    FlatBonus: GetInt(args, "flatBonus") ?? 0,
+                    ExtraStatId: GetString(args, "extraStatId"),
+                    ExtraStatValue: GetInt(args, "extraStatValue") ?? 0),
+                sync),
+
+            "swap_loading_screen" => _assets.Recipes.SwapLoadingScreen(
+                new SwapLoadingScreenRequest(
+                    TargetVirtualPath: GetString(args, "targetVirtualPath") ?? "art/textures/interface/loadingscreens/loadingscreen.dds",
+                    ImageBytes: DecodeOptionalBase64(GetString(args, "imageBase64")),
+                    ModName: GetString(args, "modName"),
+                    Notes: GetString(args, "notes"))),
+
+            _ => throw new EditorException(
+                EditorErrorCodes.InvalidArgument,
+                $"Unknown sandbox recipe '{recipe}'. Expected: create_custom_keystone, buff_passive_skill, or swap_loading_screen."),
+        };
+
+        if (!result.Ok)
+        {
+            return new AssetOperationResult<SandboxRecipeResult>(
+                Ok: false,
+                Data: result,
+                ErrorCode: EditorErrorCodes.ValidationFailed,
+                ErrorMessage: result.ErrorMessage ?? result.Summary,
+                Mutated: result.MutatedPaths);
+        }
+
+        return AssetOperationResult<SandboxRecipeResult>.Success(
+            result,
+            mutated: result.MutatedPaths);
+    }
+
+    private static byte[]? DecodeOptionalBase64(string? base64)
+    {
+        if (base64 is null)
+        {
+            return null;
+        }
+
+        try
+        {
+            return base64.Length == 0 ? Array.Empty<byte>() : Convert.FromBase64String(base64);
+        }
+        catch (FormatException ex)
+        {
+            throw new EditorException(EditorErrorCodes.InvalidArgument, $"Invalid base64 payload: {ex.Message}", inner: ex);
+        }
+    }
+
+    private static string SerializeToolPayload(string toolName, JsonObject args, object payload, bool isError)
+    {
+        if (isError || !McpToolCatalog.TryGet(toolName, out McpToolDefinition def) || def.ReadOnlyHint)
+        {
+            return JsonSerializer.Serialize(payload, JsonOptions);
+        }
+
+        JsonNode? node = JsonSerializer.SerializeToNode(payload, JsonOptions);
+        if (node is not JsonObject obj)
+        {
+            return JsonSerializer.Serialize(payload, JsonOptions);
+        }
+
+        if (!obj.ContainsKey("reloadImpact"))
+        {
+            var affected = new List<string>();
+            CollectPaths(obj, "mutated", affected);
+
+            if (obj["data"] is JsonObject dataObj)
+            {
+                CollectPaths(dataObj, "restoredPaths", affected);
+                CollectPaths(dataObj, "committedPaths", affected);
+                CollectPaths(dataObj, "mutatedPaths", affected);
+                if (dataObj["virtualPath"] is JsonValue vp && vp.TryGetValue(out string? vps) && !string.IsNullOrWhiteSpace(vps))
+                {
+                    affected.Add(vps);
+                }
+            }
+
+            if (affected.Count == 0)
+            {
+                if (GetString(args, "path") is { Length: > 0 } argPath)
+                {
+                    affected.Add(argPath);
+                }
+                else if (GetString(args, "psgPath") is { Length: > 0 } argPsg)
+                {
+                    affected.Add(argPsg);
+                }
+            }
+
+            WorkspaceReloadImpactSummary impact = ReloadImpactClassifier.Summarize(
+                affected.Distinct(StringComparer.OrdinalIgnoreCase));
+            obj["reloadImpact"] = JsonSerializer.SerializeToNode(impact, JsonOptions);
+        }
+
+        return obj.ToJsonString(JsonOptions);
+    }
+
+    private static void CollectPaths(JsonObject obj, string propertyName, List<string> target)
+    {
+        if (obj.TryGetPropertyValue(propertyName, out JsonNode? n) && n is JsonArray arr)
+        {
+            foreach (JsonNode? item in arr)
+            {
+                if (item is JsonValue v && v.TryGetValue(out string? s) && !string.IsNullOrWhiteSpace(s))
+                {
+                    target.Add(s);
+                }
+            }
+        }
+    }
+
+    private static JsonArray RequireArray(JsonObject args, string key)
+    {
+        if (!args.TryGetPropertyValue(key, out JsonNode? n) || n is not JsonArray arr)
+        {
+            throw new EditorException(EditorErrorCodes.InvalidArgument, $"Missing or invalid required array parameter '{key}'.");
+        }
+
+        return arr;
     }
 
     private static JsonObject BuildToolResult(string jsonText, bool isError) => new()

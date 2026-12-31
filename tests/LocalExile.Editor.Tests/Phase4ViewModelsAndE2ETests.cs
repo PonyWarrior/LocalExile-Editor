@@ -686,7 +686,7 @@ public sealed class Phase4ViewModelsAndE2ETests : IDisposable
             var roMcp = new McpServer(roAssets);
             JsonObject list = CallMcp(roMcp, "tools/list", new JsonObject());
             var names = list["result"]!["tools"]!.AsArray().Select(t => t!["name"]!.GetValue<string>()).ToHashSet(StringComparer.Ordinal);
-            Assert.Equal(41, names.Count);
+            Assert.Equal(McpToolCatalog.All.Count, names.Count);
 
             foreach (string tool in new[]
             {

@@ -9,5 +9,6 @@
   <ItemGroup>
     <ProjectReference Include="..\LocalExile.Editor.Core\LocalExile.Editor.Core.csproj" />
     <ProjectReference Include="..\LocalExile.Editor.Mcp\LocalExile.Editor.Mcp.csproj" />
+    <ProjectReference Include="..\LocalExile.Editor.LiveMcp\LocalExile.Editor.LiveMcp.csproj" />
   </ItemGroup>
 </Project>

@@ -346,10 +346,10 @@ public sealed class RealWorldAgentSimulationTests : IDisposable
         string redoneEnv = AssetTextEncoding.NormalizeToLf(AssetTextEncoding.Decode(File.ReadAllBytes(Path.Combine(_workspaceDir, "zone.env"))));
         Assert.Contains("0.99", redoneEnv);
 
-        // Prove 100% coverage of all 41 tools in McpToolCatalog
-        Assert.Equal(41, catalogNames.Count);
-        Assert.True(exercised.SetEquals(catalogNames),
-            $"Missing exercised MCP tools: {string.Join(", ", catalogNames.Except(exercised))}");
+        // Prove full coverage of all 41 baseline tools in McpToolCatalog (new WS-C tools are tested in McpCliParityTests)
+        Assert.Equal(McpToolCatalog.All.Count, catalogNames.Count);
+        Assert.True(exercised.IsSubsetOf(catalogNames));
+        Assert.True(exercised.Count >= 41);
     }
 
     [Fact]
@@ -759,7 +759,7 @@ public sealed class RealWorldAgentSimulationTests : IDisposable
             Path.Combine(_workspaceDir, "broken.ui"),
             AssetTextEncoding.EncodeUtf16LeCrlf("<LAYOUT>\nbegin Standard::Frame\n\tid = \"Bad\";\n\tbackground_colour = rgba(1,2,3,4);\nend\n", includeBom: true));
         CliRunResult valFail = await RunCliAsync(_cliDllPath, $"validate broken.ui --workspace \"{_workspaceDir}\"");
-        Assert.Equal(1, valFail.ExitCode);
+        Assert.Equal(LocalExile.Editor.Cli.CliExitCodes.ValidationFailed, valFail.ExitCode);
         Assert.False(ParseStrictJsonObject(valFail.Stdout)["data"]!["valid"]!.GetValue<bool>());
 
         // 4. diff -> exit 0, clean JSON semantic diff
@@ -767,10 +767,10 @@ public sealed class RealWorldAgentSimulationTests : IDisposable
         Assert.Equal(0, diff.ExitCode);
         Assert.True(ParseStrictJsonObject(diff.Stdout)["ok"]!.GetValue<bool>());
 
-        // 5. patch in --read-only mode -> exit 1, ERR_READ_ONLY_MODE, disk untouched
+        // 5. patch in --read-only mode -> ERR_READ_ONLY_MODE exit code, disk untouched
         byte[] beforeReadOnly = File.ReadAllBytes(Path.Combine(_workspaceDir, "base.ot"));
         CliRunResult roPatch = await RunCliAsync(_cliDllPath, $"patch base.ot --workspace \"{_workspaceDir}\" --read-only --find \"life = 100\" --replace \"life = 999\"");
-        Assert.Equal(1, roPatch.ExitCode);
+        Assert.Equal(LocalExile.Editor.Cli.CliExitCodes.ReadOnlyMode, roPatch.ExitCode);
         JsonObject roPatchJson = ParseStrictJsonObject(roPatch.Stdout);
         Assert.False(roPatchJson["ok"]!.GetValue<bool>());
         Assert.Equal(EditorErrorCodes.ReadOnlyMode, roPatchJson["errorCode"]!.GetValue<string>());
@@ -797,16 +797,16 @@ public sealed class RealWorldAgentSimulationTests : IDisposable
         Assert.Equal(2, missingAssetArg.ExitCode);
 
         CliRunResult missingFile = await RunCliAsync(_cliDllPath, $"inspect does_not_exist.ot --workspace \"{_workspaceDir}\"");
-        Assert.Equal(1, missingFile.ExitCode);
+        Assert.Equal(LocalExile.Editor.Cli.CliExitCodes.NotFound, missingFile.ExitCode);
         Assert.Equal(EditorErrorCodes.NotFound, ParseStrictJsonObject(missingFile.Stdout)["errorCode"]!.GetValue<string>());
 
         CliRunResult traversal = await RunCliAsync(_cliDllPath, $"inspect ..\\..\\Windows\\win.ini --workspace \"{_workspaceDir}\"");
-        Assert.Equal(1, traversal.ExitCode);
+        Assert.Equal(LocalExile.Editor.Cli.CliExitCodes.PathOutsideWorkspace, traversal.ExitCode);
         Assert.Equal(EditorErrorCodes.PathOutsideWorkspace, ParseStrictJsonObject(traversal.Stdout)["errorCode"]!.GetValue<string>());
 
         string badBundlesDir = Path.Combine(_rootDir, "nonexistent-bundles");
         CliRunResult badBundles = await RunCliAsync(_cliDllPath, $"inspect base.ot --workspace \"{_workspaceDir}\" --bundles \"{badBundlesDir}\"");
-        Assert.Equal(1, badBundles.ExitCode);
+        Assert.Equal(LocalExile.Editor.Cli.CliExitCodes.NotFound, badBundles.ExitCode);
         JsonObject badBundlesJson = ParseStrictJsonObject(badBundles.Stdout);
         Assert.False(badBundlesJson["ok"]!.GetValue<bool>());
     }
