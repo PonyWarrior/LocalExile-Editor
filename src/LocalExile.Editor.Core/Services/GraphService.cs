@@ -42,6 +42,29 @@ public sealed record GraphDocumentResult(
     IReadOnlyList<GraphGroupDto>? Groups = null,
     IReadOnlyList<byte>? Orbits = null);
 
+public sealed record GraphNodeMoveItem(
+    string NodeId,
+    double X,
+    double Y,
+    int? GroupIndex = null);
+
+public sealed record GraphSubgraphNodeItem(
+    string LocalKey,
+    string? NodeType = null,
+    string? Label = null,
+    double X = 0,
+    double Y = 0,
+    uint? Orbit = null,
+    uint? OrbitIndex = null,
+    string? Stage = null);
+
+public sealed record GraphSubgraphEdgeItem(
+    string SourceLocalKey,
+    string TargetLocalKey,
+    string? SourcePort = null,
+    string? TargetPort = null,
+    bool Bidirectional = false);
+
 public sealed record GraphEditRequest(
     string Action,
     string? NodeId = null,
@@ -58,7 +81,11 @@ public sealed record GraphEditRequest(
     string? Stage = null,
     string? SourcePort = null,
     string? TargetPort = null,
-    bool? Bidirectional = null);
+    bool? Bidirectional = null,
+    IReadOnlyList<GraphNodeMoveItem>? NodeMoves = null,
+    IReadOnlyList<string>? NodeIds = null,
+    IReadOnlyList<GraphSubgraphNodeItem>? SubgraphNodes = null,
+    IReadOnlyList<GraphSubgraphEdgeItem>? SubgraphEdges = null);
 
 public sealed record PassiveSkillQuickAddCandidate(
     uint GraphId,
@@ -442,8 +469,11 @@ public sealed class GraphService
         AssetOperationResult<PsgInspectResult> op = action switch
         {
             "move_node" => MovePsgNode(canonical, req, dryRun),
+            "batch_move_nodes" => BatchMovePsgNodes(canonical, req, dryRun),
             "add_node" => AddPsgNode(canonical, req, dryRun),
             "remove_node" => _psg.Edit(canonical, new PsgEditRequest("remove_node", NodeId: ParseUIntId(req.NodeId, "nodeId")), dryRun),
+            "batch_delete_nodes" => BatchDeletePsgNodes(canonical, req, dryRun),
+            "paste_subgraph" => PastePsgSubgraph(canonical, req, dryRun),
             "connect_edge" => _psg.ConnectNodes(
                 canonical,
                 ParseUIntId(req.NodeId, "nodeId"),
@@ -457,7 +487,7 @@ public sealed class GraphService
             "set_node_property" => SetPsgNodeProperty(canonical, req, dryRun),
             _ => throw new EditorException(
                 EditorErrorCodes.InvalidArgument,
-                $"Unsupported .psg graph action '{req.Action}'. Expected: move_node, add_node, remove_node, connect_edge, disconnect_edge, set_node_property."),
+                $"Unsupported .psg graph action '{req.Action}'. Expected: move_node, batch_move_nodes, add_node, remove_node, batch_delete_nodes, paste_subgraph, connect_edge, disconnect_edge, set_node_property."),
         };
 
         return WrapGraphResult(canonical, op, dryRun, data => BuildPsgGraphDocumentResult(canonical, data));
@@ -705,6 +735,207 @@ public sealed class GraphService
         return _psg.Edit(canonical, new PsgEditRequest("move_group", GroupIndex: groupIndex, X: targetGroupX, Y: targetGroupY), dryRun);
     }
 
+    private AssetOperationResult<PsgInspectResult> BatchMovePsgNodes(string canonical, GraphEditRequest req, bool dryRun)
+    {
+        if (req.NodeMoves is null || req.NodeMoves.Count == 0)
+        {
+            throw new EditorException(EditorErrorCodes.InvalidArgument, "'nodeMoves' must contain at least one item for batch_move_nodes.");
+        }
+
+        byte[] bytes = _session.Workspace.ReadBytes(canonical, out _);
+        PassiveSkillGraphDocument doc = PassiveSkillGraphCodec.Instance.Parse(bytes, canonical);
+
+        var nodeLookup = new Dictionary<uint, (int GroupIndex, double OffsetX, double OffsetY)>();
+        for (int i = 0; i < doc.Groups.Count; i++)
+        {
+            foreach (PassiveSkillGraphNode n in doc.Groups[i].Nodes)
+            {
+                (double ox, double oy) = ComputePsgOrbitOffset(doc.Orbits, n);
+                nodeLookup[n.Id] = (i, ox, oy);
+            }
+        }
+
+        var movesByGroup = new Dictionary<int, PsgGroupMove>();
+        foreach (GraphNodeMoveItem item in req.NodeMoves)
+        {
+            if (!double.IsFinite(item.X) || !double.IsFinite(item.Y))
+            {
+                throw new EditorException(EditorErrorCodes.InvalidArgument, "'x' and 'y' must be finite numbers for batch_move_nodes.");
+            }
+
+            int groupIndex;
+            double offsetX = 0.0;
+            double offsetY = 0.0;
+            if (item.GroupIndex.HasValue)
+            {
+                groupIndex = item.GroupIndex.Value;
+            }
+            else
+            {
+                uint nodeId = ParseUIntId(item.NodeId, "nodeId");
+                if (!nodeLookup.TryGetValue(nodeId, out var info))
+                {
+                    throw new EditorException(EditorErrorCodes.NotFound, $"Node '{nodeId}' not found in '{canonical}'.");
+                }
+
+                groupIndex = info.GroupIndex;
+                offsetX = info.OffsetX;
+                offsetY = info.OffsetY;
+            }
+
+            movesByGroup[groupIndex] = new PsgGroupMove(groupIndex, (float)(item.X - offsetX), (float)(item.Y - offsetY));
+        }
+
+        return _psg.Edit(
+            canonical,
+            new PsgEditRequest("batch_move_nodes", GroupMoves: movesByGroup.Values.ToList()),
+            dryRun);
+    }
+
+    private AssetOperationResult<PsgInspectResult> BatchDeletePsgNodes(string canonical, GraphEditRequest req, bool dryRun)
+    {
+        if (req.NodeIds is null || req.NodeIds.Count == 0)
+        {
+            throw new EditorException(EditorErrorCodes.InvalidArgument, "'nodeIds' must contain at least one node ID for batch_delete_nodes.");
+        }
+
+        var parsedIds = new List<uint>(req.NodeIds.Count);
+        foreach (string rawId in req.NodeIds)
+        {
+            parsedIds.Add(ParseUIntId(rawId, "nodeId"));
+        }
+
+        return _psg.Edit(canonical, new PsgEditRequest("batch_delete_nodes", NodeIds: parsedIds), dryRun);
+    }
+
+    private AssetOperationResult<PsgInspectResult> PastePsgSubgraph(string canonical, GraphEditRequest req, bool dryRun)
+    {
+        if (req.SubgraphNodes is null || req.SubgraphNodes.Count == 0)
+        {
+            throw new EditorException(EditorErrorCodes.InvalidArgument, "'subgraphNodes' must contain at least one node for paste_subgraph.");
+        }
+
+        byte[] bytes = _session.Workspace.ReadBytes(canonical, out _);
+        PassiveSkillGraphDocument doc = PassiveSkillGraphCodec.Instance.Parse(bytes, canonical);
+        var existingPsgIds = doc.Groups.SelectMany(static g => g.Nodes).Select(static n => n.Id).ToHashSet();
+        var groups = doc.Groups.ToList();
+        var keyToNodeId = new Dictionary<string, uint>(StringComparer.Ordinal);
+        var nodeIdToGroupIdx = new Dictionary<uint, int>();
+        var pendingValidIds = new HashSet<uint>();
+        var changes = new List<SemanticDiffEntry>();
+        bool isAtlas = canonical.Contains("atlas", StringComparison.OrdinalIgnoreCase);
+        bool metadataDirty = false;
+
+        foreach (GraphSubgraphNodeItem item in req.SubgraphNodes)
+        {
+            if (!double.IsFinite(item.X) || !double.IsFinite(item.Y))
+            {
+                throw new EditorException(EditorErrorCodes.InvalidArgument, "Subgraph node coordinates must be finite numbers.");
+            }
+
+            uint nodeId;
+            if (_data is not null)
+            {
+                nodeId = _data.AllocateFreePassiveSkillGraphId(existingPsgIds);
+            }
+            else
+            {
+                uint maxId = existingPsgIds.DefaultIfEmpty(0u).Max();
+                if (maxId + 1u < ushort.MaxValue)
+                {
+                    nodeId = maxId + 1u;
+                }
+                else
+                {
+                    nodeId = 1u;
+                    while (nodeId < ushort.MaxValue && existingPsgIds.Contains(nodeId))
+                    {
+                        nodeId++;
+                    }
+                }
+            }
+
+            existingPsgIds.Add(nodeId);
+            pendingValidIds.Add(nodeId);
+
+            if (_data is not null && nodeId is >= 1u and < ushort.MaxValue)
+            {
+                AssetOperationResult<PassiveSkillEffectInfo?> ensureRes =
+                    _data.EnsurePassiveSkillRowExists((ushort)nodeId, isAtlasSkill: isAtlas, dryRun: dryRun);
+                if (!ensureRes.Ok)
+                {
+                    return AssetOperationResult<PsgInspectResult>.Failure(
+                        ensureRes.ErrorCode ?? EditorErrorCodes.ValidationFailed,
+                        $"Failed to ensure matching PassiveSkills.datc64 row for node {nodeId}: {ensureRes.ErrorMessage}",
+                        ensureRes.Diagnostics,
+                        dryRun: dryRun);
+                }
+
+                if (ensureRes.Mutated is { Count: > 0 } && !dryRun)
+                {
+                    metadataDirty = true;
+                }
+            }
+
+            float gx = (float)item.X;
+            float gy = (float)item.Y;
+            int newGroupIdx = groups.Count;
+            var newNode = new PassiveSkillGraphNode(nodeId, 0u, 0u, []);
+            groups.Add(new PassiveSkillGraphGroup(gx, gy, 0u, 0u, 0, [newNode]));
+            keyToNodeId[item.LocalKey] = nodeId;
+            nodeIdToGroupIdx[nodeId] = newGroupIdx;
+            changes.Add(new SemanticDiffEntry("added", $"groups[{newGroupIdx}].node:{nodeId}", null, $"({gx:0.##}, {gy:0.##})"));
+        }
+
+        if (metadataDirty)
+        {
+            InvalidatePassiveSkillMetadataCache();
+        }
+
+        if (req.SubgraphEdges is { Count: > 0 })
+        {
+            foreach (GraphSubgraphEdgeItem edge in req.SubgraphEdges)
+            {
+                if (!keyToNodeId.TryGetValue(edge.SourceLocalKey, out uint srcId)
+                    || !keyToNodeId.TryGetValue(edge.TargetLocalKey, out uint dstId)
+                    || srcId == dstId)
+                {
+                    continue;
+                }
+
+                int srcGroupIdx = nodeIdToGroupIdx[srcId];
+                PassiveSkillGraphNode srcNode = groups[srcGroupIdx].Nodes[0];
+                if (!srcNode.Connections.Contains(dstId))
+                {
+                    groups[srcGroupIdx] = groups[srcGroupIdx] with
+                    {
+                        Nodes = [srcNode with { Connections = [.. srcNode.Connections, dstId] }],
+                    };
+                    changes.Add(new SemanticDiffEntry("added", $"edge:{srcId}->{dstId}", null, $"{srcId}->{dstId}"));
+                }
+
+                if (edge.Bidirectional)
+                {
+                    int dstGroupIdx = nodeIdToGroupIdx[dstId];
+                    PassiveSkillGraphNode dstNode = groups[dstGroupIdx].Nodes[0];
+                    if (!dstNode.Connections.Contains(srcId))
+                    {
+                        groups[dstGroupIdx] = groups[dstGroupIdx] with
+                        {
+                            Nodes = [dstNode with { Connections = [.. dstNode.Connections, srcId] }],
+                        };
+                    }
+                }
+            }
+        }
+
+        PassiveSkillGraphDocument updated = doc with { Groups = groups };
+        var diff = new SemanticDiff(
+            $"Pasted {req.SubgraphNodes.Count} node(s) in {canonical}.",
+            changes);
+        return _psg.Save(canonical, updated, "psg_paste_subgraph", diff, dryRun, dryRun && _data is not null ? pendingValidIds : null);
+    }
+
     private AssetOperationResult<PsgInspectResult> AddPsgNode(string canonical, GraphEditRequest req, bool dryRun)
     {
         if (req.X.HasValue && !double.IsFinite(req.X.Value))
@@ -821,6 +1052,14 @@ public sealed class GraphService
                 NodeIndex: ParseIntId(req.NodeId, "nodeId"),
                 X: ScaleCoordinateToInt(req.X, 140.0, "x", required: true),
                 Y: ScaleCoordinateToInt(req.Y, 110.0, "y", required: true)),
+            "batch_move_nodes" => new TerrainEditRequest(
+                "batch_move_nodes",
+                NodeMoves: (req.NodeMoves is { Count: > 0 }
+                    ? req.NodeMoves.Select(m => new TerrainNodeMove(
+                        ParseIntId(m.NodeId, "nodeId"),
+                        ScaleCoordinateToInt(m.X, 140.0, "x", required: true),
+                        ScaleCoordinateToInt(m.Y, 110.0, "y", required: true))).ToList()
+                    : throw new EditorException(EditorErrorCodes.InvalidArgument, "'nodeMoves' must contain at least one item for batch_move_nodes."))),
             "add_node" => new TerrainEditRequest(
                 "add_node",
                 X: ScaleCoordinateToInt(req.X, 140.0, "x", required: false),
@@ -885,6 +1124,91 @@ public sealed class GraphService
                 double x = RequireFinite(req.X, "x");
                 double y = RequireFinite(req.Y, "y");
                 nodes[idx] = nodes[idx] with { UiPosition = [Math.Round(x, 2), Math.Round(y, 2)] };
+                break;
+            }
+
+            case "batch_move_nodes":
+            {
+                if (req.NodeMoves is null || req.NodeMoves.Count == 0)
+                {
+                    throw new EditorException(EditorErrorCodes.InvalidArgument, "'nodeMoves' must contain at least one item for batch_move_nodes.");
+                }
+
+                foreach (GraphNodeMoveItem move in req.NodeMoves)
+                {
+                    int idx = FindFxNodeIndex(nodes, move.NodeId);
+                    double x = RequireFinite(move.X, "x");
+                    double y = RequireFinite(move.Y, "y");
+                    nodes[idx] = nodes[idx] with { UiPosition = [Math.Round(x, 2), Math.Round(y, 2)] };
+                }
+
+                break;
+            }
+
+            case "batch_delete_nodes":
+            {
+                if (req.NodeIds is null || req.NodeIds.Count == 0)
+                {
+                    throw new EditorException(EditorErrorCodes.InvalidArgument, "'nodeIds' must contain at least one node ID for batch_delete_nodes.");
+                }
+
+                var targets = new List<FxGraphNode>(req.NodeIds.Count);
+                foreach (string rawId in req.NodeIds)
+                {
+                    int idx = FindFxNodeIndex(nodes, rawId);
+                    if (!targets.Contains(nodes[idx]))
+                    {
+                        targets.Add(nodes[idx]);
+                    }
+                }
+
+                foreach (FxGraphNode target in targets)
+                {
+                    nodes.Remove(target);
+                    links.RemoveAll(l =>
+                        (string.Equals(l.Src.Type, target.Type, StringComparison.OrdinalIgnoreCase) && l.Src.Index == target.Index)
+                        || (string.Equals(l.Dst.Type, target.Type, StringComparison.OrdinalIgnoreCase) && l.Dst.Index == target.Index));
+                }
+
+                break;
+            }
+
+            case "paste_subgraph":
+            {
+                if (req.SubgraphNodes is null || req.SubgraphNodes.Count == 0)
+                {
+                    throw new EditorException(EditorErrorCodes.InvalidArgument, "'subgraphNodes' must contain at least one node for paste_subgraph.");
+                }
+
+                int nextIdx = nodes.Count == 0 ? 0 : nodes.Max(static n => n.Index) + 1;
+                var keyToNode = new Dictionary<string, FxGraphNode>(StringComparer.Ordinal);
+                foreach (GraphSubgraphNodeItem item in req.SubgraphNodes)
+                {
+                    double x = RequireFinite(item.X, "x");
+                    double y = RequireFinite(item.Y, "y");
+                    string type = string.IsNullOrWhiteSpace(item.NodeType) ? "ConstantFloat" : item.NodeType.Trim();
+                    var created = new FxGraphNode(type, nextIdx++, item.Stage ?? "pixel", [Math.Round(x, 2), Math.Round(y, 2)]);
+                    nodes.Add(created);
+                    keyToNode[item.LocalKey] = created;
+                }
+
+                if (req.SubgraphEdges is { Count: > 0 })
+                {
+                    foreach (GraphSubgraphEdgeItem edge in req.SubgraphEdges)
+                    {
+                        if (!keyToNode.TryGetValue(edge.SourceLocalKey, out FxGraphNode? src)
+                            || !keyToNode.TryGetValue(edge.TargetLocalKey, out FxGraphNode? dst)
+                            || ReferenceEquals(src, dst))
+                        {
+                            continue;
+                        }
+
+                        links.Add(new FxGraphLink(
+                            new FxGraphEndpoint(src.Type, src.Index, src.Stage, edge.SourcePort ?? "value"),
+                            new FxGraphEndpoint(dst.Type, dst.Index, dst.Stage, edge.TargetPort ?? "input")));
+                    }
+                }
+
                 break;
             }
 
@@ -1060,25 +1384,161 @@ public sealed class GraphService
 
     private AssetOperationResult<GraphDocumentResult> EditMaterialGraph(string canonical, GraphEditRequest req, string action, bool dryRun)
     {
-        if (action != "set_node_property")
+        switch (action)
         {
-            throw new EditorException(
-                EditorErrorCodes.InvalidArgument,
-                $"Material (.mat) graph only supports 'set_node_property' (use mat_edit for full JSON edits).");
+            case "set_node_property":
+            {
+                string key = (req.PropertyKey ?? throw new EditorException(EditorErrorCodes.InvalidArgument, "'propertyKey' is required.")).Trim();
+                JsonElement? parsed = TryParseJsonLiteral(req.PropertyValue);
+                bool isDefaultGraph = string.Equals(key, "defaultGraphInstance", StringComparison.OrdinalIgnoreCase);
+                AssetOperationResult<MaterialInspectResult> op = _shaderEnv.EditMaterial(
+                    canonical,
+                    action: isDefaultGraph ? "set_graph" : "set_property",
+                    jsonPath: isDefaultGraph ? null : key,
+                    value: isDefaultGraph ? null : parsed,
+                    stringValue: req.PropertyValue,
+                    dryRun: dryRun);
+
+                return WrapGraphResult(canonical, op, dryRun, data => BuildMaterialGraphDocumentResult(canonical, data));
+            }
+
+            case "add_node":
+            {
+                MaterialInspectResult mat = _shaderEnv.InspectMaterial(canonical);
+                string rawVal = (req.Label ?? req.PropertyValue ?? req.NodeId ?? string.Empty).Trim();
+                bool isFx = string.Equals(req.NodeType, "fxgraph_ref", StringComparison.OrdinalIgnoreCase)
+                    || rawVal.EndsWith(".fxgraph", StringComparison.OrdinalIgnoreCase);
+
+                if (isFx)
+                {
+                    string fxPath = string.IsNullOrWhiteSpace(rawVal)
+                        ? "Shaders/Default.fxgraph"
+                        : rawVal.EndsWith(".fxgraph", StringComparison.OrdinalIgnoreCase) ? rawVal : $"{rawVal}.fxgraph";
+
+                    bool setDefaultGraph = string.IsNullOrWhiteSpace(mat.DefaultGraphInstance);
+                    string jsonPath = setDefaultGraph
+                        ? "defaultgraphinstance.parent"
+                        : $"graph_refs.graph_{mat.ReferencedFxGraphs.Count}";
+
+                    AssetOperationResult<MaterialInspectResult> op = _shaderEnv.EditMaterial(
+                        canonical,
+                        action: setDefaultGraph ? "set_graph" : "set_property",
+                        jsonPath: setDefaultGraph ? null : jsonPath,
+                        stringValue: fxPath,
+                        dryRun: dryRun);
+                    return WrapGraphResult(canonical, op, dryRun, data => BuildMaterialGraphDocumentResult(canonical, data));
+                }
+                else
+                {
+                    string texPath = string.IsNullOrWhiteSpace(rawVal)
+                        ? "Art/Textures/placeholder.dds"
+                        : (rawVal.EndsWith(".dds", StringComparison.OrdinalIgnoreCase) || rawVal.EndsWith(".png", StringComparison.OrdinalIgnoreCase))
+                            ? rawVal
+                            : $"{rawVal}.dds";
+
+                    string slotKey = !string.IsNullOrWhiteSpace(req.PropertyKey)
+                        ? req.PropertyKey.Trim()
+                        : $"textures.slot_{mat.ReferencedTextures.Count}";
+
+                    AssetOperationResult<MaterialInspectResult> op = _shaderEnv.EditMaterial(
+                        canonical,
+                        action: "set_property",
+                        jsonPath: slotKey,
+                        stringValue: texPath,
+                        dryRun: dryRun);
+                    return WrapGraphResult(canonical, op, dryRun, data => BuildMaterialGraphDocumentResult(canonical, data));
+                }
+            }
+
+            case "connect_edge":
+            {
+                string src = (req.NodeId ?? string.Empty).Trim();
+                string dst = (req.TargetNodeId ?? string.Empty).Trim();
+                string refNodeId = string.Equals(src, "mat:root", StringComparison.OrdinalIgnoreCase) ? dst : src;
+                GraphDocumentResult current = InspectMaterialGraph(canonical);
+                GraphNodeDto? refNode = current.Nodes.FirstOrDefault(n => string.Equals(n.Id, refNodeId, StringComparison.OrdinalIgnoreCase));
+                if (refNode is null || !refNode.Properties.TryGetValue("path", out string? refPath) || string.IsNullOrWhiteSpace(refPath))
+                {
+                    throw new EditorException(EditorErrorCodes.NotFound, $"Material reference node '{refNodeId}' not found in '{canonical}'.");
+                }
+
+                bool isFx = string.Equals(refNode.Kind, "fxgraph_ref", StringComparison.OrdinalIgnoreCase);
+                AssetOperationResult<MaterialInspectResult> op = isFx
+                    ? _shaderEnv.EditMaterial(canonical, action: "set_graph", stringValue: refPath, dryRun: dryRun)
+                    : _shaderEnv.EditMaterial(canonical, action: "set_property", jsonPath: $"defaultgraphinstance.textures.{refNodeId.Replace(':', '_')}", stringValue: refPath, dryRun: dryRun);
+                return WrapGraphResult(canonical, op, dryRun, data => BuildMaterialGraphDocumentResult(canonical, data));
+            }
+
+            case "remove_node":
+            case "disconnect_edge":
+            {
+                string targetId = action == "remove_node"
+                    ? (req.NodeId ?? string.Empty).Trim()
+                    : (string.Equals(req.NodeId?.Trim(), "mat:root", StringComparison.OrdinalIgnoreCase)
+                        ? (req.TargetNodeId ?? string.Empty).Trim()
+                        : (req.NodeId ?? string.Empty).Trim());
+
+                if (string.Equals(targetId, "mat:root", StringComparison.OrdinalIgnoreCase))
+                {
+                    return AssetOperationResult<GraphDocumentResult>.Failure(
+                        EditorErrorCodes.ValidationFailed,
+                        "Cannot remove material root node 'mat:root'.",
+                        [new EditorDiagnostic("MAT_DELETE_ROOT", "error", canonical, "mat:root", "Cannot remove material root node.")],
+                        dryRun: dryRun);
+                }
+
+                MaterialInspectResult mat = _shaderEnv.InspectMaterial(canonical);
+                GraphDocumentResult current = BuildMaterialGraphDocumentResult(canonical, mat);
+                GraphNodeDto? refNode = current.Nodes.FirstOrDefault(n => string.Equals(n.Id, targetId, StringComparison.OrdinalIgnoreCase));
+                if (refNode is null || !refNode.Properties.TryGetValue("path", out string? refPath) || mat.Root is null)
+                {
+                    throw new EditorException(EditorErrorCodes.NotFound, $"Material reference node '{targetId}' not found in '{canonical}'.");
+                }
+
+                string? foundJsonPath = FindJsonPathForStringValue(mat.Root, refPath);
+                if (string.IsNullOrWhiteSpace(foundJsonPath))
+                {
+                    throw new EditorException(EditorErrorCodes.NotFound, $"Could not locate JSON property referencing '{refPath}' in '{canonical}'.");
+                }
+
+                AssetOperationResult<MaterialInspectResult> op = _shaderEnv.EditMaterial(
+                    canonical,
+                    action: "remove_property",
+                    jsonPath: foundJsonPath,
+                    dryRun: dryRun);
+                return WrapGraphResult(canonical, op, dryRun, data => BuildMaterialGraphDocumentResult(canonical, data));
+            }
+
+            default:
+                throw new EditorException(
+                    EditorErrorCodes.InvalidArgument,
+                    $"Unsupported .mat graph action '{req.Action}'. Expected: add_node, remove_node, connect_edge, disconnect_edge, set_node_property.");
+        }
+    }
+
+    private static string? FindJsonPathForStringValue(System.Text.Json.Nodes.JsonObject obj, string targetValue, string prefix = "")
+    {
+        foreach (KeyValuePair<string, System.Text.Json.Nodes.JsonNode?> kv in obj)
+        {
+            string path = string.IsNullOrEmpty(prefix) ? kv.Key : $"{prefix}.{kv.Key}";
+            if (kv.Value is System.Text.Json.Nodes.JsonValue val
+                && val.TryGetValue(out string? str)
+                && string.Equals(str, targetValue, StringComparison.OrdinalIgnoreCase))
+            {
+                return path;
+            }
+
+            if (kv.Value is System.Text.Json.Nodes.JsonObject childObj)
+            {
+                string? nested = FindJsonPathForStringValue(childObj, targetValue, path);
+                if (nested is not null)
+                {
+                    return nested;
+                }
+            }
         }
 
-        string key = (req.PropertyKey ?? throw new EditorException(EditorErrorCodes.InvalidArgument, "'propertyKey' is required.")).Trim();
-        JsonElement? parsed = TryParseJsonLiteral(req.PropertyValue);
-        bool isDefaultGraph = string.Equals(key, "defaultGraphInstance", StringComparison.OrdinalIgnoreCase);
-        AssetOperationResult<MaterialInspectResult> op = _shaderEnv.EditMaterial(
-            canonical,
-            action: isDefaultGraph ? "set_graph" : "set_property",
-            jsonPath: isDefaultGraph ? null : key,
-            value: isDefaultGraph ? null : parsed,
-            stringValue: req.PropertyValue,
-            dryRun: dryRun);
-
-        return WrapGraphResult(canonical, op, dryRun, data => BuildMaterialGraphDocumentResult(canonical, data));
+        return null;
     }
 
     private AssetOperationResult<GraphDocumentResult> WrapGraphResult<T>(

@@ -11,6 +11,29 @@ public static class PsgPreviewRules
     public const string AtlasBackgroundPath = "Art/Textures/Interface/2D/2DArt/UIImages/InGame/AtlasScreen/AtlasPassiveBackground.dds";
     public const string AtlasStartSprite = "Art/2DArt/UIImages/InGame/AtlasScreen/AtlasPassiveSkillScreenStart";
 
+    // Fixed stock PoE Atlas passive tree world bounds so adding peripheral nodes never shifts/stretches the backdrop.
+    public const double AtlasBackdropWorldMinX = -6000.0;
+    public const double AtlasBackdropWorldMaxX = 6000.0;
+    public const double AtlasBackdropWorldMinY = -10250.0;
+    public const double AtlasBackdropWorldMaxY = 250.0;
+
+    /// <summary>
+    /// Computes the world-space rectangle for the Atlas tree backdrop anchored to fixed stock Atlas bounds.
+    /// </summary>
+    public static (double WorldX, double WorldY, double WorldWidth, double WorldHeight) ComputeAtlasBackdropWorldRect(
+        int bitmapPixelWidth,
+        int bitmapPixelHeight)
+    {
+        double aspect = (double)Math.Max(1, bitmapPixelWidth) / Math.Max(1, bitmapPixelHeight);
+        double spanW = AtlasBackdropWorldMaxX - AtlasBackdropWorldMinX;
+        double spanH = AtlasBackdropWorldMaxY - AtlasBackdropWorldMinY;
+        double bgW = Math.Max(spanW, spanH * aspect);
+        double bgH = bgW / aspect;
+        double centerX = (AtlasBackdropWorldMinX + AtlasBackdropWorldMaxX) * 0.5;
+        double centerY = (AtlasBackdropWorldMinY + AtlasBackdropWorldMaxY) * 0.5;
+        return (centerX - (bgW * 0.5), centerY - (bgH * 0.5), bgW, bgH);
+    }
+
     public const string PassiveGroupSmallSprite = "Art/2DArt/UIImages/InGame/PassiveSkillScreenGroupBackgroundSmall";
     public const string PassiveGroupMediumSprite = "Art/2DArt/UIImages/InGame/PassiveSkillScreenGroupBackgroundMedium";
     public const string PassiveGroupLargeHalfSprite = "Art/2DArt/UIImages/InGame/PassiveSkillScreenGroupBackgroundLargeHalf";
@@ -232,6 +255,7 @@ public static class PsgPreviewRules
         {
             if (node.IsKeystone) return active ? AtlasFrameKeystoneActive : AtlasFrameKeystoneNormal;
             if (node.IsNotable) return active ? AtlasFrameNotableActive : AtlasFrameNotableNormal;
+            if (node.IsJewelSocket) return active ? PassiveFrameJewelActive : PassiveFrameJewelNormal;
             return active ? AtlasFrameSmallActive : AtlasFrameSmallNormal;
         }
 

@@ -387,12 +387,6 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
         ValidateSelectedAssetCommand = new RelayCommand(ValidateSelectedAsset);
         StageAssetEditCommand = new RelayCommand(StageSelectedAssetEdit);
         OpenSelectedInDataTablesCommand = new RelayCommand(OpenSelectedInDataTables);
-        RunSqlQueryCommand = new RelayCommand(ExecuteSqlQuery);
-        ValidateSelectedGraphCommand = new RelayCommand(ValidateSelectedGraph);
-        AddPsgNodeCommand = new RelayCommand(AddPsgNode);
-        ConnectPsgNodesCommand = new RelayCommand(ConnectPsgNodes);
-        InspectSelectedObjectCommand = new RelayCommand(InspectSelectedObject);
-        ValidateSelectedGealCommand = new RelayCommand(ValidateSelectedGeal);
         InspectSelectedShaderEnvCommand = new RelayCommand(InspectSelectedShaderEnv);
         PatchSelectedEnvCommand = new RelayCommand(PatchSelectedEnv);
         RefreshDiffCommand = new RelayCommand(RefreshTransactionState);
@@ -437,7 +431,6 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
             onError: ex => StatusMessage = $"Client restart error: {ex.Message}");
         DiscardStagedCommand = new RelayCommand(ExecuteDiscardStaged);
         RefreshExternalToolsCommand = new RelayCommand(RefreshExternalTools);
-        RefreshLiveStatusCommand = new AsyncRelayCommand(() => RefreshLiveStatusAsync());
 
         RefreshAssets();
         RefreshSqliteDatabases();
@@ -1245,12 +1238,6 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
     public ICommand ValidateSelectedAssetCommand { get; }
     public ICommand StageAssetEditCommand { get; }
     public ICommand OpenSelectedInDataTablesCommand { get; }
-    public ICommand RunSqlQueryCommand { get; }
-    public ICommand ValidateSelectedGraphCommand { get; }
-    public ICommand AddPsgNodeCommand { get; }
-    public ICommand ConnectPsgNodesCommand { get; }
-    public ICommand InspectSelectedObjectCommand { get; }
-    public ICommand ValidateSelectedGealCommand { get; }
     public ICommand InspectSelectedShaderEnvCommand { get; }
     public ICommand PatchSelectedEnvCommand { get; }
     public ICommand RefreshDiffCommand { get; }
@@ -1264,7 +1251,6 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
     public ICommand SaveAndHotReloadActiveViewCommand { get; }
     public ICommand DiscardStagedCommand { get; }
     public ICommand RefreshExternalToolsCommand { get; }
-    public ICommand RefreshLiveStatusCommand { get; }
     public ICommand OpenCommandPaletteCommand { get; }
     public ICommand OpenChangesSummaryCommand { get; }
     public ICommand OpenSandboxRecipesCommand { get; }

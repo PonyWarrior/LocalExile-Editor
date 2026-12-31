@@ -49,9 +49,7 @@ public sealed class StructuredAssetInspectorViewModel : ViewModelBase
         RefreshAssetsCommand = new RelayCommand(RefreshAssets);
         ValidateAssetCommand = new RelayCommand(ValidateSelectedAsset);
         ApplyStructuredEditCommand = new RelayCommand(ApplyStructuredEdit);
-        SaveAndHotReloadCommand = new AsyncRelayCommand(
-            () => onSaveAndHotReload is not null ? onSaveAndHotReload() : Task.Run(ApplyStructuredEdit),
-            onError: ex => StatusMessage = $"Save & Hot Reload error: {ex.Message}");
+        _ = onSaveAndHotReload;
 
         RefreshAssets();
     }
@@ -117,7 +115,6 @@ public sealed class StructuredAssetInspectorViewModel : ViewModelBase
     public ICommand RefreshAssetsCommand { get; }
     public ICommand ValidateAssetCommand { get; }
     public ICommand ApplyStructuredEditCommand { get; }
-    public ICommand SaveAndHotReloadCommand { get; }
 
     public void RefreshAssets()
     {

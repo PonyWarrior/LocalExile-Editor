@@ -54,7 +54,6 @@ public sealed class CommandPaletteViewModel : ViewModelBase
         _onOpenMonsterInDataTable = onOpenMonsterInDataTable ?? throw new ArgumentNullException(nameof(onOpenMonsterInDataTable));
 
         CloseCommand = new RelayCommand(Close);
-        ExecuteSelectedCommand = new RelayCommand(() => _ = ExecuteSelected());
         ExecuteItemCommand = new RelayCommand(p =>
         {
             if (p is CommandPaletteItem item)
@@ -67,7 +66,6 @@ public sealed class CommandPaletteViewModel : ViewModelBase
     public ObservableCollection<CommandPaletteItem> Results { get; } = [];
 
     public ICommand CloseCommand { get; }
-    public ICommand ExecuteSelectedCommand { get; }
     public ICommand ExecuteItemCommand { get; }
 
     public bool IsOpen

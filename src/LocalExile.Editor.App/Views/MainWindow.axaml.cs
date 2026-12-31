@@ -10,7 +10,7 @@ namespace LocalExile.Editor.App.Views;
 public sealed partial class MainWindow : Window
 {
     private MainWindowViewModel? _subscribedVm;
-    private double _lastExpandedNavWidth = 220.0;
+    private double _lastExpandedNavWidth = 244.0;
 
     public MainWindow()
     {
@@ -98,7 +98,7 @@ public sealed partial class MainWindow : Window
         else
         {
             navCol.MinWidth = 170;
-            navCol.Width = new GridLength(Math.Clamp(_lastExpandedNavWidth, 170, 320));
+            navCol.Width = new GridLength(Math.Clamp(_lastExpandedNavWidth, 170, 360));
             splitterCol.Width = new GridLength(6);
         }
     }
@@ -197,12 +197,45 @@ public sealed partial class MainWindow : Window
 
         if (!ctrl && !shift && e.Key == Key.Delete)
         {
-            vm.GraphEditor.RemoveSelectedNodeCommand.Execute(null);
-            e.Handled = true;
+            if (vm.GraphEditor.DeleteSelection())
+            {
+                e.Handled = true;
+            }
+
             return;
         }
 
-        if ((!ctrl && !shift && e.Key == Key.F) || (ctrl && !shift && (e.Key == Key.D0 || e.Key == Key.NumPad0)))
+        if (ctrl && !shift && e.Key == Key.C)
+        {
+            if (vm.GraphEditor.CopySelection())
+            {
+                e.Handled = true;
+            }
+
+            return;
+        }
+
+        if (ctrl && !shift && e.Key == Key.V)
+        {
+            if (vm.GraphEditor.PasteSelection())
+            {
+                e.Handled = true;
+            }
+
+            return;
+        }
+
+        if (ctrl && !shift && e.Key == Key.D)
+        {
+            if (vm.GraphEditor.DuplicateSelection())
+            {
+                e.Handled = true;
+            }
+
+            return;
+        }
+
+        if ((!ctrl && shift && e.Key == Key.F) || (ctrl && !shift && (e.Key == Key.D0 || e.Key == Key.NumPad0)))
         {
             GraphEditorViewControl.FitView();
             e.Handled = true;

@@ -414,31 +414,14 @@ public sealed class GraphCanvasControl : Control
         if (vm.IsAtlasPsg)
         {
             Bitmap? atlasBg = _textureCache.TryGetBitmap(PsgPreviewRules.AtlasBackgroundPath);
-            if (atlasBg is not null && vm.Nodes.Count > 0)
+            if (atlasBg is not null)
             {
-                double minX = double.PositiveInfinity;
-                double maxX = double.NegativeInfinity;
-                double minY = double.PositiveInfinity;
-                double maxY = double.NegativeInfinity;
-                for (int i = 0; i < vm.Nodes.Count; i++)
-                {
-                    GraphNodeViewModel n = vm.Nodes[i];
-                    if (n.X < minX) minX = n.X;
-                    if (n.X > maxX) maxX = n.X;
-                    if (n.Y < minY) minY = n.Y;
-                    if (n.Y > maxY) maxY = n.Y;
-                }
+                (double worldX, double worldY, double bgW, double bgH) = PsgPreviewRules.ComputeAtlasBackdropWorldRect(
+                    atlasBg.PixelSize.Width,
+                    atlasBg.PixelSize.Height);
 
-                double spanW = Math.Max(4000.0, (maxX - minX) * 1.18);
-                double spanH = Math.Max(4000.0, (maxY - minY) * 1.18);
-                double aspect = (double)atlasBg.PixelSize.Width / Math.Max(1, atlasBg.PixelSize.Height);
-                double bgW = Math.Max(spanW, spanH * aspect);
-                double bgH = bgW / aspect;
-                double centerX = (minX + maxX) * 0.5;
-                double centerY = (minY + maxY) * 0.5;
-
-                double sx = (centerX - (bgW * 0.5)) * zoom + panX;
-                double sy = (centerY - (bgH * 0.5)) * zoom + panY;
+                double sx = worldX * zoom + panX;
+                double sy = worldY * zoom + panY;
                 context.DrawImage(atlasBg, new Rect(sx, sy, bgW * zoom, bgH * zoom));
             }
 
@@ -1977,7 +1960,7 @@ public sealed class GraphCanvasControl : Control
     private GraphNodeViewModel? HitTestOutputHandle(Point screenPt)
     {
         GraphViewModel? vm = _vm;
-        if (vm is null || vm.Nodes.Count == 0 || vm.IsMatLoaded)
+        if (vm is null || vm.Nodes.Count == 0)
         {
             return null;
         }
@@ -2379,7 +2362,7 @@ public sealed class GraphCanvasControl : Control
             GraphNodeViewModel? hit = HitTestNode(pt);
             if (hit is not null)
             {
-                if (shift && !_vm.IsMatLoaded)
+                if (shift)
                 {
                     _connectingSourceNode = hit;
                     _connectStartScreen = pt;
@@ -2807,6 +2790,32 @@ public sealed class GraphCanvasControl : Control
 
             case Key.Delete when e.KeyModifiers == KeyModifiers.None:
                 if (_vm.DeleteSelection())
+                {
+                    InvalidateVisual();
+                    e.Handled = true;
+                }
+
+                break;
+
+            case Key.C when e.KeyModifiers == KeyModifiers.Control:
+                if (_vm.CopySelection())
+                {
+                    e.Handled = true;
+                }
+
+                break;
+
+            case Key.V when e.KeyModifiers == KeyModifiers.Control:
+                if (_vm.PasteSelection())
+                {
+                    InvalidateVisual();
+                    e.Handled = true;
+                }
+
+                break;
+
+            case Key.D when e.KeyModifiers == KeyModifiers.Control:
+                if (_vm.DuplicateSelection())
                 {
                     InvalidateVisual();
                     e.Handled = true;

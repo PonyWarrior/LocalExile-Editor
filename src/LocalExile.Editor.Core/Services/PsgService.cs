@@ -29,6 +29,11 @@ public sealed record PsgGroupView(
     byte JewelPositionReference,
     IReadOnlyList<PassiveSkillGraphNode> Nodes);
 
+public sealed record PsgGroupMove(
+    int GroupIndex,
+    float X,
+    float Y);
+
 public sealed record PsgEditRequest(
     string Action,
     uint? NodeId = null,
@@ -40,7 +45,9 @@ public sealed record PsgEditRequest(
     uint? OrbitIndex = null,
     uint? Association = null,
     uint? BackgroundOverride = null,
-    byte? JewelPositionReference = null);
+    byte? JewelPositionReference = null,
+    IReadOnlyList<PsgGroupMove>? GroupMoves = null,
+    IReadOnlyList<uint>? NodeIds = null);
 
 public sealed record PsgValidateResult(
     string VirtualPath,
@@ -466,6 +473,84 @@ public sealed class PsgService
 
                 groups[idx] = old with { X = nx, Y = ny };
                 changes.Add(new SemanticDiffEntry("modified", $"groups[{idx}].position", $"({old.X}, {old.Y})", $"({nx}, {ny})"));
+                break;
+            }
+
+            case "batch_move_nodes":
+            case "batch_move_groups":
+            {
+                if (req.GroupMoves is null || req.GroupMoves.Count == 0)
+                {
+                    throw new EditorException(EditorErrorCodes.InvalidArgument, "'groupMoves' must contain at least one move for batch_move_nodes.");
+                }
+
+                foreach (PsgGroupMove move in req.GroupMoves)
+                {
+                    int idx = RequireGroupIndex(move.GroupIndex, groups.Count);
+                    if (!float.IsFinite(move.X) || !float.IsFinite(move.Y))
+                    {
+                        throw new EditorException(EditorErrorCodes.InvalidArgument, "Group coordinates X and Y must be finite numbers.");
+                    }
+
+                    PassiveSkillGraphGroup old = groups[idx];
+                    groups[idx] = old with { X = move.X, Y = move.Y };
+                    changes.Add(new SemanticDiffEntry("modified", $"groups[{idx}].position", $"({old.X}, {old.Y})", $"({move.X}, {move.Y})"));
+                }
+
+                break;
+            }
+
+            case "batch_delete_nodes":
+            {
+                if (req.NodeIds is null || req.NodeIds.Count == 0)
+                {
+                    throw new EditorException(EditorErrorCodes.InvalidArgument, "'nodeIds' must contain at least one node ID for batch_delete_nodes.");
+                }
+
+                var toRemove = new HashSet<uint>(req.NodeIds);
+                foreach (uint id in toRemove)
+                {
+                    if (doc.Roots.Contains(id))
+                    {
+                        return AssetOperationResult<PsgInspectResult>.Failure(
+                            EditorErrorCodes.ValidationFailed,
+                            "Cannot delete a passive tree root node.",
+                            [new EditorDiagnostic("PSG_DELETE_ROOT", "error", canonical, $"node:{id}", "Cannot delete a passive tree root node.")],
+                            dryRun: dryRun);
+                    }
+                }
+
+                var actuallyRemoved = new HashSet<uint>();
+                for (int i = 0; i < groups.Count; i++)
+                {
+                    var oldNodes = groups[i].Nodes;
+                    var newNodes = new List<PassiveSkillGraphNode>(oldNodes.Count);
+                    foreach (PassiveSkillGraphNode n in oldNodes)
+                    {
+                        if (toRemove.Contains(n.Id))
+                        {
+                            actuallyRemoved.Add(n.Id);
+                            continue;
+                        }
+
+                        var filtered = n.Connections.Where(c => !toRemove.Contains(c)).ToList();
+                        newNodes.Add(filtered.Count == n.Connections.Count ? n : n with { Connections = filtered });
+                    }
+
+                    groups[i] = groups[i] with { Nodes = newNodes };
+                }
+
+                if (actuallyRemoved.Count == 0)
+                {
+                    throw new EditorException(EditorErrorCodes.NotFound, $"None of the requested nodes were found in '{canonical}'.");
+                }
+
+                roots.RemoveAll(r => actuallyRemoved.Contains(r));
+                foreach (uint id in actuallyRemoved.OrderBy(static x => x))
+                {
+                    changes.Add(new SemanticDiffEntry("removed", $"node:{id}", $"node:{id}", null));
+                }
+
                 break;
             }
 

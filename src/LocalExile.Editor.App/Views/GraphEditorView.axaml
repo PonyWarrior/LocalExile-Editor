@@ -85,7 +85,7 @@
                   Click="OnFitViewClicked"
                   Padding="7,4"
                   FontSize="12"
-                  ToolTip.Tip="Fit graph to viewport (Ctrl+0)" />
+                  ToolTip.Tip="Fit graph to viewport (Ctrl+0 / Shift+F)" />
           <Button Classes="IconButton"
                   Command="{Binding ZoomInCommand}"
                   ToolTip.Tip="Zoom in (Ctrl++)"
@@ -122,6 +122,15 @@
                   Content="Guides"
                   ToolTip.Tip="Show orbit rings and group center crosshairs for node alignment"
                   AutomationProperties.Name="Toggle alignment guides" />
+          <Button Classes="ext-chip"
+                  Classes.active="{Binding IsAtlasPsg}"
+                  IsVisible="{Binding IsInGamePreviewActive}"
+                  Command="{Binding ToggleAtlasPreviewModeCommand}"
+                  Padding="7,4"
+                  FontSize="11"
+                  Content="{Binding PreviewTreeModeLabel}"
+                  ToolTip.Tip="Switch between Passive Tree and Atlas Tree preview art (auto-detected from path)"
+                  AutomationProperties.Name="Toggle Passive or Atlas preview mode" />
           <ComboBox IsVisible="{Binding IsPassivePreviewClassVisible}"
                     ItemsSource="{Binding PreviewClassOptions}"
                     SelectedItem="{Binding PreviewClass}"
@@ -200,6 +209,11 @@
                           HorizontalAlignment="Stretch"
                           ToolTip.Tip="Restore selected revision into workspace (saves safety snapshot first)" />
                   <Border Classes="SectionDivider" />
+                  <Button Classes="SubtleButton"
+                          Content="Add Node"
+                          IsEnabled="{Binding CanAddNode}"
+                          Command="{Binding AddNodeCommand}"
+                          HorizontalAlignment="Stretch" />
                   <Button Classes="SubtleButton"
                           Content="Validate PSG"
                           IsVisible="{Binding IsPsgLoaded}"
@@ -785,7 +799,7 @@
                              FontSize="11"
                              Foreground="{DynamicResource TextMuted}"
                              TextWrapping="Wrap" />
-                  <ListBox ItemsSource="{Binding SelectedNode.Properties}"
+                  <ListBox ItemsSource="{Binding SelectedNodeProperties}"
                            SelectedItem="{Binding SelectedPropertyItem}"
                            Background="{DynamicResource SurfaceCanvas}"
                            CornerRadius="3"
@@ -839,7 +853,7 @@
                         IsVisible="{Binding IsNonPsgLoaded}"
                         VerticalScrollBarVisibility="Auto">
             <StackPanel Spacing="8" IsVisible="{Binding HasSelectedNode}">
-              <ListBox ItemsSource="{Binding SelectedNode.Properties}"
+              <ListBox ItemsSource="{Binding SelectedNodeProperties}"
                        SelectedItem="{Binding SelectedPropertyItem}"
                        Background="{DynamicResource SurfaceCanvas}"
                        CornerRadius="3"

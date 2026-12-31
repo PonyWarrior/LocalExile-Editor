@@ -27,6 +27,11 @@
       <Setter Property="Padding" Value="10,7" />
       <Setter Property="HorizontalAlignment" Value="Stretch" />
       <Setter Property="HorizontalContentAlignment" Value="Left" />
+      <Setter Property="ContentTemplate">
+        <DataTemplate x:DataType="x:String">
+          <TextBlock Text="{Binding}" TextTrimming="CharacterEllipsis" />
+        </DataTemplate>
+      </Setter>
     </Style>
     <Style Selector="Button.nav-item:pointerover /template/ ContentPresenter#PART_ContentPresenter">
       <Setter Property="Background" Value="{DynamicResource SurfaceHover}" />
@@ -168,7 +173,8 @@
                             ToolTip.Tip="{Binding VirtualPath}" />
                     <Button Classes="IconButton"
                             IsVisible="{Binding CanClose}"
-                            Command="{Binding CloseCommand}"
+                            Command="{Binding $parent[Window].DataContext.CloseTabCommand}"
+                            CommandParameter="{Binding}"
                             MinWidth="24"
                             MinHeight="24"
                             Padding="4,2"
@@ -331,7 +337,7 @@
     <!-- Main Resizable Shell: Left Navigation Rail | Splitter | Active Workspace -->
     <Grid x:Name="ShellSplitGrid">
       <Grid.ColumnDefinitions>
-        <ColumnDefinition Width="220" MinWidth="0" MaxWidth="320" />
+        <ColumnDefinition Width="244" MinWidth="0" MaxWidth="360" />
         <ColumnDefinition Width="6" />
         <ColumnDefinition Width="*" MinWidth="560" />
       </Grid.ColumnDefinitions>
@@ -352,59 +358,67 @@
                        Margin="8,2,8,6" />
 
             <Button Content="Workspace Explorer (VFS)"
+                    ToolTip.Tip="Workspace Explorer (VFS)"
                     Classes="nav-item"
                     Classes.active="{Binding IsAssetsVfsSelected}"
                     Command="{Binding SelectSectionCommand}"
                     CommandParameter="AssetsVfs" />
 
             <Button Content="Passive &amp; Atlas Trees (.psg)"
+                    ToolTip.Tip="Passive &amp; Atlas Trees (.psg)"
                     Classes="nav-item"
                     Classes.active="{Binding IsPassiveTreesNavSelected}"
                     Command="{Binding OpenPassiveTreesCommand}" />
 
             <Button Content="Data / SQLite Tables"
+                    ToolTip.Tip="Data / SQLite Tables"
                     Classes="nav-item"
                     Classes.active="{Binding IsDataSqliteSelected}"
                     Command="{Binding SelectSectionCommand}"
                     CommandParameter="DataSqlite" />
 
             <Button Content="Interactive Graph Editor"
+                    ToolTip.Tip="Interactive Graph Editor"
                     Classes="nav-item"
                     Classes.active="{Binding IsInteractiveGraphNavSelected}"
                     Command="{Binding SelectSectionCommand}"
                     CommandParameter="GraphsLayouts" />
 
             <Button Content="Structured Asset Inspector"
+                    ToolTip.Tip="Structured Asset Inspector"
                     Classes="nav-item"
                     Classes.active="{Binding IsObjectsGealSelected}"
                     Command="{Binding SelectSectionCommand}"
                     CommandParameter="ObjectsGeal" />
 
             <Button Content="Shaders, Materials &amp; Env"
+                    ToolTip.Tip="Shaders, Materials &amp; Env"
                     Classes="nav-item"
                     Classes.active="{Binding IsShaderEnvSelected}"
                     Command="{Binding SelectSectionCommand}"
                     CommandParameter="ShaderEnv" />
 
             <Button Content="Items &amp; Uniques"
+                    ToolTip.Tip="Items &amp; Uniques"
                     Classes="nav-item"
                     Classes.active="{Binding IsItemsUniquesSelected}"
-                    Command="{Binding SelectSectionCommand}"
-                    CommandParameter="ItemsUniques" />
+                    Command="{Binding OpenItemCardEditorCommand}" />
 
             <Button Content="Sandbox Recipes"
+                    ToolTip.Tip="Sandbox Recipes"
                     Classes="nav-item"
                     Classes.active="{Binding IsSandboxRecipesSelected}"
                     Command="{Binding SelectSectionCommand}"
                     CommandParameter="SandboxRecipes" />
 
             <Button Content="What Changed? &amp; Snapshots"
+                    ToolTip.Tip="What Changed? &amp; Snapshots"
                     Classes="nav-item"
                     Classes.active="{Binding IsChangesSnapshotsSelected}"
-                    Command="{Binding SelectSectionCommand}"
-                    CommandParameter="ChangesSnapshots" />
+                    Command="{Binding OpenChangesSummaryCommand}" />
 
             <Button Content="Mod Tools &amp; Packager"
+                    ToolTip.Tip="Mod Tools &amp; Packager"
                     Classes="nav-item"
                     Classes.active="{Binding IsModToolsSelected}"
                     Command="{Binding SelectSectionCommand}"
@@ -413,24 +427,28 @@
             <Border Classes="SectionDivider" />
 
             <Button Content="Undo / Redo &amp; Diff"
+                    ToolTip.Tip="Undo / Redo &amp; Diff"
                     Classes="nav-item"
                     Classes.active="{Binding IsUndoDiffSelected}"
                     Command="{Binding SelectSectionCommand}"
                     CommandParameter="UndoDiff" />
 
             <Button Content="Live Console &amp; Sandbox"
+                    ToolTip.Tip="Live Console &amp; Sandbox"
                     Classes="nav-item"
                     Classes.active="{Binding IsLiveConsoleSelected}"
                     Command="{Binding SelectSectionCommand}"
                     CommandParameter="LiveConsole" />
 
             <Button Content="Live Bridge Panel"
+                    ToolTip.Tip="Live Bridge Panel"
                     Classes="nav-item"
                     Classes.active="{Binding IsLiveInspectorSelected}"
                     Command="{Binding SelectSectionCommand}"
                     CommandParameter="LiveInspector" />
 
             <Button Content="MCP &amp; External Tools"
+                    ToolTip.Tip="MCP &amp; External Tools"
                     Classes="nav-item"
                     Classes.active="{Binding IsMcpStatusSelected}"
                     Command="{Binding SelectSectionCommand}"

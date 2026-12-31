@@ -74,7 +74,7 @@
           <Grid.ColumnDefinitions>
             <ColumnDefinition Width="*" MinWidth="220" />
             <ColumnDefinition Width="6" />
-            <ColumnDefinition Width="300" MinWidth="200" MaxWidth="460" />
+            <ColumnDefinition Width="340" MinWidth="220" MaxWidth="500" />
           </Grid.ColumnDefinitions>
 
           <!-- Filtered Rows -->
@@ -164,22 +164,25 @@
                   <ItemsControl ItemsSource="{Binding SelectedRowFields}">
                     <ItemsControl.ItemTemplate>
                       <DataTemplate>
-                        <Grid ColumnDefinitions="110,6,*" Margin="0,2">
-                          <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="2" VerticalAlignment="Center">
-                            <TextBlock Classes="MonoTabular field-label"
+                        <Grid ColumnDefinitions="148,6,*" Margin="0,2">
+                          <Grid Grid.Column="0" ColumnDefinitions="*,Auto" Margin="0,0,4,0" VerticalAlignment="Center">
+                            <TextBlock Grid.Column="0"
+                                       Classes="MonoTabular field-label"
                                        Classes.modified="{Binding IsModified}"
                                        Text="{Binding Column}"
                                        FontWeight="SemiBold"
                                        FontSize="12"
                                        TextTrimming="CharacterEllipsis"
                                        ToolTip.Tip="{Binding Column}" />
-                            <TextBlock Classes="MonoTabular"
+                            <TextBlock Grid.Column="1"
+                                       Classes="MonoTabular"
                                        Text="*"
                                        FontWeight="Bold"
                                        FontSize="12"
+                                       Margin="2,0,0,0"
                                        Foreground="{DynamicResource WarningFg}"
                                        IsVisible="{Binding IsModified}" />
-                          </StackPanel>
+                          </Grid>
                           <TextBox Grid.Column="2"
                                    Classes="MonoTabular"
                                    Text="{Binding Value, Mode=TwoWay}"

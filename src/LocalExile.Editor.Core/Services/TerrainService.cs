@@ -34,6 +34,11 @@ public sealed record TerrainInspectResult(
     object Model,
     IReadOnlyList<EditorDiagnostic> Diagnostics);
 
+public sealed record TerrainNodeMove(
+    int NodeIndex,
+    int X,
+    int Y);
+
 public sealed record TerrainEditRequest(
     string Action,
     string? Key = null,
@@ -49,7 +54,8 @@ public sealed record TerrainEditRequest(
     int? Col = null,
     string? CellKind = null,
     int? TagIndex = null,
-    int? LineIndex = null);
+    int? LineIndex = null,
+    IReadOnlyList<TerrainNodeMove>? NodeMoves = null);
 
 public sealed class TerrainService
 {
@@ -222,6 +228,23 @@ public sealed class TerrainService
                 int idx = RequireIndex(req.NodeIndex, nodes.Count, "nodeIndex");
                 TerrainGraphNode n = nodes[idx];
                 nodes[idx] = n with { X = req.X ?? n.X, Y = req.Y ?? n.Y };
+                break;
+            }
+
+            case "batch_move_nodes":
+            {
+                if (req.NodeMoves is null || req.NodeMoves.Count == 0)
+                {
+                    throw new EditorException(EditorErrorCodes.InvalidArgument, "'nodeMoves' must contain at least one move for batch_move_nodes.");
+                }
+
+                foreach (TerrainNodeMove move in req.NodeMoves)
+                {
+                    int idx = RequireIndex(move.NodeIndex, nodes.Count, "nodeIndex");
+                    TerrainGraphNode n = nodes[idx];
+                    nodes[idx] = n with { X = move.X, Y = move.Y };
+                }
+
                 break;
             }
 

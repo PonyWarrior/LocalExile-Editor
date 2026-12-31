@@ -105,7 +105,7 @@ public sealed class MainWindowViewModelTests : IDisposable
         Assert.Contains(vm.ObjectAssets, a => a.VirtualPath == "hero.ao");
         vm.SelectedObjectAsset = vm.ObjectAssets.First(a => a.VirtualPath == "hero.ao");
         Assert.Contains("effectiveDocument", vm.ObjectInspectionText);
-        vm.ValidateSelectedGealCommand.Execute(null);
+        vm.ValidateSelectedGeal();
         Assert.StartsWith("GEAL VALID", vm.GealValidationSummary);
 
         // Shader/Env panel inspects .env and .mat

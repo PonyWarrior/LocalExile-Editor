@@ -197,7 +197,7 @@
                      Text="{Binding PackagerOutputPreview}"
                      IsReadOnly="True"
                      AcceptsReturn="True"
-                     TextWrapping="NoWrap"
+                     TextWrapping="Wrap"
                      FontFamily="{StaticResource MonoFont}"
                      FontSize="12"
                      Background="{DynamicResource SurfaceCanvas}"

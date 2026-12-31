@@ -487,7 +487,32 @@ public sealed class GraphViewModel : ViewModelBase
         "None",
     ];
     private bool _showAlignmentGuides;
+    private bool? _atlasPreviewModeOverride;
     private readonly HashSet<string> _selectedNodeIds = new(StringComparer.OrdinalIgnoreCase);
+    private CopiedSubgraph? _copiedSubgraph;
+    private int _pasteGeneration;
+
+    private sealed record CopiedSubgraphNode(
+        string LocalKey,
+        string Label,
+        double RelativeX,
+        double RelativeY,
+        string? NodeType,
+        string? Stage);
+
+    private sealed record CopiedSubgraphEdge(
+        string SourceLocalKey,
+        string TargetLocalKey,
+        string? SourcePort,
+        string? TargetPort,
+        bool Bidirectional);
+
+    private sealed record CopiedSubgraph(
+        string Format,
+        IReadOnlyList<CopiedSubgraphNode> Nodes,
+        IReadOnlyList<CopiedSubgraphEdge> Edges,
+        double OriginX,
+        double OriginY);
     private bool _updatingMultiSelection;
 
     public GraphViewModel(
@@ -514,9 +539,6 @@ public sealed class GraphViewModel : ViewModelBase
         UndoCommand = undoCommand ?? new RelayCommand(static () => { }, static () => false);
         RedoCommand = redoCommand ?? new RelayCommand(static () => { }, static () => false);
 
-        SaveAndHotReloadCommand = new AsyncRelayCommand(
-            () => onSaveAndHotReload is not null ? onSaveAndHotReload() : Task.Run(SaveToWorkspace),
-            onError: ex => StatusMessage = $"Save & Hot Reload error: {ex.Message}");
         PrimarySaveCommand = new AsyncRelayCommand(
             async () =>
             {
@@ -542,6 +564,7 @@ public sealed class GraphViewModel : ViewModelBase
             }
         });
         ToggleAlignmentGuidesCommand = new RelayCommand(() => ShowAlignmentGuides = !ShowAlignmentGuides);
+        ToggleAtlasPreviewModeCommand = new RelayCommand(() => SetAtlasPreviewMode(!IsAtlasPsg));
         FindPassiveUsagesCommand = new RelayCommand(() =>
         {
             string? query = !string.IsNullOrWhiteSpace(_loadedPassiveEffect?.Id)
@@ -552,8 +575,6 @@ public sealed class GraphViewModel : ViewModelBase
                 _onFindUsages?.Invoke(query);
             }
         });
-        CloseQuickAddCommand = new RelayCommand(CloseQuickAdd);
-        CommitQuickAddCommand = new RelayCommand(p => CommitQuickAdd(p as QuickAddItem));
 
         _addNodeAtContextCommand = new RelayCommand(
             () => AddNodeAt(_contextMenuWorldX, _contextMenuWorldY),
@@ -638,9 +659,7 @@ public sealed class GraphViewModel : ViewModelBase
         SaveToWorkspaceCommand = new RelayCommand(SaveToWorkspace);
         JumpToPassiveSkillsCommand = new RelayCommand(JumpToPassiveSkills);
         AddNodeCommand = new RelayCommand(AddNode);
-        RemoveSelectedNodeCommand = new RelayCommand(RemoveSelectedNode);
         ConnectSelectedNodeCommand = new RelayCommand(ConnectSelectedNode);
-        DisconnectSelectedNodeCommand = new RelayCommand(DisconnectSelectedNode);
         ApplyNodePropertyCommand = new RelayCommand(ApplyNodeProperty);
 
         RefreshGraphAssets();
@@ -747,8 +766,25 @@ public sealed class GraphViewModel : ViewModelBase
         : "Show orbit & group center alignment guides";
 
     public bool IsAtlasPsg => IsPsgLoaded
-        && SelectedGraphAsset is not null
-        && SelectedGraphAsset.VirtualPath.Contains("atlas", StringComparison.OrdinalIgnoreCase);
+        && (_atlasPreviewModeOverride
+            ?? (SelectedGraphAsset is not null
+                && SelectedGraphAsset.VirtualPath.Contains("atlas", StringComparison.OrdinalIgnoreCase)));
+
+    public string PreviewTreeModeLabel => IsAtlasPsg ? "Atlas" : "Passive";
+
+    public void SetAtlasPreviewMode(bool? isAtlas)
+    {
+        if (_atlasPreviewModeOverride == isAtlas)
+        {
+            return;
+        }
+
+        _atlasPreviewModeOverride = isAtlas;
+        OnPropertyChanged(nameof(IsAtlasPsg));
+        OnPropertyChanged(nameof(PreviewTreeModeLabel));
+        OnPropertyChanged(nameof(IsPassivePreviewClassVisible));
+        VisualChanged?.Invoke(this, EventArgs.Empty);
+    }
 
     public byte[]? TryReadAssetBytes(string virtualPath)
     {
@@ -808,6 +844,7 @@ public sealed class GraphViewModel : ViewModelBase
         "fxgraph" => "Search FX node type (Enter to add)…",
         "psg" => "Search passive skill or press Enter for new node…",
         "dgr" or "tgr" => "Room / tile tag (Enter to add)…",
+        "mat" => "Texture (.dds) or FXGraph (.fxgraph) path (Enter to add)…",
         _ => "Quick add node…",
     };
 
@@ -816,6 +853,8 @@ public sealed class GraphViewModel : ViewModelBase
     public string PassiveSyncStatusLabel => IsServerDbSyncConfigured ? "Synced with server DB" : "Client tooltip only";
     public bool HasSelectedNode => SelectedNode is not null;
     public bool HasNoSelectedNode => SelectedNode is null;
+    public IReadOnlyList<GraphPropertyItem> SelectedNodeProperties =>
+        SelectedNode is not null ? SelectedNode.Properties : Array.Empty<GraphPropertyItem>();
     public bool HasSelectedNodeConnections => SelectedNodeConnections.Count > 0;
     public bool HasNoSelectedNodeConnections => SelectedNodeConnections.Count == 0;
     public string ConnectionsSectionHeader => $"Connections ({SelectedNodeConnections.Count})";
@@ -866,7 +905,7 @@ public sealed class GraphViewModel : ViewModelBase
 
     public bool HasContextTargetNode => (_contextMenuTargetNode ?? SelectedNode) is not null;
 
-    public bool CanDisconnectContextEdge => (_contextMenuTargetEdge ?? SelectedEdge) is not null && !IsMatLoaded;
+    public bool CanDisconnectContextEdge => (_contextMenuTargetEdge ?? SelectedEdge) is not null;
 
     public string DisconnectContextEdgeHeader
     {
@@ -937,7 +976,7 @@ public sealed class GraphViewModel : ViewModelBase
     public bool IsNonPsgLoaded => !IsPsgLoaded;
     public bool IsFxGraphLoaded => string.Equals(LoadedFormat, "fxgraph", StringComparison.OrdinalIgnoreCase);
     public bool IsMatLoaded => string.Equals(LoadedFormat, "mat", StringComparison.OrdinalIgnoreCase);
-    public bool CanAddNode => SelectedGraphAsset is not null && !IsMatLoaded;
+    public bool CanAddNode => SelectedGraphAsset is not null;
     public bool IsSpatialGraphLoaded => string.Equals(LoadedFormat, "dgr", StringComparison.OrdinalIgnoreCase)
         || string.Equals(LoadedFormat, "tgr", StringComparison.OrdinalIgnoreCase);
     public bool CanJumpToPassiveSkills => IsPsgLoaded && SelectedNode is not null;
@@ -1095,7 +1134,8 @@ public sealed class GraphViewModel : ViewModelBase
                 OnPropertyChanged(nameof(IsNonPsgLoaded));
                 OnPropertyChanged(nameof(IsInGamePreviewActive));
                 OnPropertyChanged(nameof(IsAtlasPsg));
-        OnPropertyChanged(nameof(IsPassivePreviewClassVisible));
+                OnPropertyChanged(nameof(PreviewTreeModeLabel));
+                OnPropertyChanged(nameof(IsPassivePreviewClassVisible));
                 OnPropertyChanged(nameof(IsFxGraphLoaded));
                 OnPropertyChanged(nameof(IsMatLoaded));
                 OnPropertyChanged(nameof(CanAddNode));
@@ -1198,6 +1238,7 @@ public sealed class GraphViewModel : ViewModelBase
                 OnPropertyChanged(nameof(SelectedNodeCount));
                 OnPropertyChanged(nameof(HasSelectedNode));
                 OnPropertyChanged(nameof(HasNoSelectedNode));
+                OnPropertyChanged(nameof(SelectedNodeProperties));
                 OnPropertyChanged(nameof(CanJumpToPassiveSkills));
                 OnPropertyChanged(nameof(ShowPassiveEffectSection));
                 NotifyContextMenuCommandsChanged();
@@ -1370,7 +1411,6 @@ public sealed class GraphViewModel : ViewModelBase
     public ICommand SearchNodesCommand { get; }
     public ICommand ValidateGraphCommand { get; }
     public ICommand SaveToWorkspaceCommand { get; }
-    public ICommand SaveAndHotReloadCommand { get; }
     public ICommand PrimarySaveCommand { get; }
     public ICommand UndoCommand { get; }
     public ICommand RedoCommand { get; }
@@ -1379,9 +1419,8 @@ public sealed class GraphViewModel : ViewModelBase
     public ICommand ToggleMiniMapCommand { get; }
     public ICommand ToggleInGamePreviewCommand { get; }
     public ICommand ToggleAlignmentGuidesCommand { get; }
+    public ICommand ToggleAtlasPreviewModeCommand { get; }
     public ICommand FindPassiveUsagesCommand { get; }
-    public ICommand CloseQuickAddCommand { get; }
-    public ICommand CommitQuickAddCommand { get; }
     public ICommand AddNodeAtContextCommand { get; }
     public ICommand ConnectContextToSelectedCommand { get; }
     public ICommand DisconnectContextFromSelectedCommand { get; }
@@ -1396,9 +1435,7 @@ public sealed class GraphViewModel : ViewModelBase
     public ICommand ResetPassiveSkillsToDefaultCommand { get; }
     public ICommand RestartServerCommand { get; }
     public ICommand AddNodeCommand { get; }
-    public ICommand RemoveSelectedNodeCommand { get; }
     public ICommand ConnectSelectedNodeCommand { get; }
-    public ICommand DisconnectSelectedNodeCommand { get; }
     public ICommand ApplyNodePropertyCommand { get; }
 
     public void UpdateViewportSize(double width, double height)
@@ -1589,6 +1626,7 @@ public sealed class GraphViewModel : ViewModelBase
         SearchStatusText = string.Empty;
         SelectedNode = null;
         SelectedEdge = null;
+        _atlasPreviewModeOverride = null;
         CloseQuickAdd();
         LoadedFormat = string.Empty;
 
@@ -2952,6 +2990,40 @@ public sealed class GraphViewModel : ViewModelBase
             return true;
         }
 
+        if (_selectedNodeIds.Count > 1 && SelectedGraphAsset is not null)
+        {
+            List<string> idsToDelete = _selectedNodeIds.ToList();
+            try
+            {
+                AssetOperationResult<GraphDocumentResult> res = _assets.Graph.Edit(
+                    SelectedGraphAsset.VirtualPath,
+                    new GraphEditRequest("batch_delete_nodes", NodeIds: idsToDelete));
+
+                if (res.Ok && res.Data is not null)
+                {
+                    ApplyDocument(res.Data);
+                    ClearSelection();
+                    UpdateSelectedAssetSource("workspace");
+                    if (IsPsgLoaded)
+                    {
+                        TrySyncPsgToServerDb(SelectedGraphAsset.VirtualPath);
+                    }
+                    RefreshRevisions();
+                    _onTransactionChanged();
+                    StatusMessage = $"Removed {idsToDelete.Count} node(s).";
+                    return true;
+                }
+
+                StatusMessage = $"Remove nodes failed: {res.ErrorMessage}";
+                return false;
+            }
+            catch (Exception ex)
+            {
+                StatusMessage = $"Remove nodes error: {ex.Message}";
+                return false;
+            }
+        }
+
         if (SelectedNode is not null)
         {
             RemoveSelectedNode();
@@ -2959,6 +3031,156 @@ public sealed class GraphViewModel : ViewModelBase
         }
 
         return false;
+    }
+
+    public bool HasCopiedSubgraph => _copiedSubgraph is not null && _copiedSubgraph.Nodes.Count > 0;
+
+    public bool CopySelection()
+    {
+        if (SelectedGraphAsset is null)
+        {
+            return false;
+        }
+
+        List<GraphNodeViewModel> selectedNodes = Nodes
+            .Where(n => _selectedNodeIds.Contains(n.Id))
+            .ToList();
+        if (selectedNodes.Count == 0 && SelectedNode is not null)
+        {
+            selectedNodes.Add(SelectedNode);
+        }
+
+        if (selectedNodes.Count == 0)
+        {
+            StatusMessage = "Select one or more nodes to copy.";
+            return false;
+        }
+
+        double originX = selectedNodes.Average(static n => n.X);
+        double originY = selectedNodes.Average(static n => n.Y);
+        var idToKey = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var copiedNodes = new List<CopiedSubgraphNode>(selectedNodes.Count);
+
+        for (int i = 0; i < selectedNodes.Count; i++)
+        {
+            GraphNodeViewModel n = selectedNodes[i];
+            string localKey = $"n{i}";
+            idToKey[n.Id] = localKey;
+            string? nodeType = n.Properties.FirstOrDefault(static p => string.Equals(p.Key, "type", StringComparison.OrdinalIgnoreCase))?.Value;
+            string? stage = n.Properties.FirstOrDefault(static p => string.Equals(p.Key, "stage", StringComparison.OrdinalIgnoreCase))?.Value;
+            copiedNodes.Add(new CopiedSubgraphNode(
+                localKey,
+                n.Label,
+                n.X - originX,
+                n.Y - originY,
+                string.IsNullOrWhiteSpace(nodeType) ? null : nodeType,
+                string.IsNullOrWhiteSpace(stage) ? null : stage));
+        }
+
+        var copiedEdges = new List<CopiedSubgraphEdge>();
+        var seenPairs = new HashSet<string>(StringComparer.Ordinal);
+        foreach (GraphEdgeViewModel e in Edges)
+        {
+            if (idToKey.TryGetValue(e.SourceId, out string? srcKey)
+                && idToKey.TryGetValue(e.TargetId, out string? dstKey)
+                && !string.Equals(srcKey, dstKey, StringComparison.Ordinal))
+            {
+                string edgeSig = $"{srcKey}->{dstKey}";
+                if (seenPairs.Add(edgeSig))
+                {
+                    copiedEdges.Add(new CopiedSubgraphEdge(srcKey, dstKey, SourcePort: null, TargetPort: null, Bidirectional: false));
+                }
+            }
+        }
+
+        _copiedSubgraph = new CopiedSubgraph(LoadedFormat, copiedNodes, copiedEdges, originX, originY);
+        _pasteGeneration = 0;
+        OnPropertyChanged(nameof(HasCopiedSubgraph));
+        StatusMessage = $"Copied {copiedNodes.Count} node(s) and {copiedEdges.Count} internal edge(s).";
+        return true;
+    }
+
+    public bool PasteSelection(double? targetCenterX = null, double? targetCenterY = null)
+    {
+        if (SelectedGraphAsset is null || _copiedSubgraph is null || _copiedSubgraph.Nodes.Count == 0)
+        {
+            return false;
+        }
+
+        if (!string.Equals(_copiedSubgraph.Format, LoadedFormat, StringComparison.OrdinalIgnoreCase))
+        {
+            StatusMessage = $"Cannot paste '{_copiedSubgraph.Format}' nodes into '{LoadedFormat}' graph.";
+            return false;
+        }
+
+        _pasteGeneration++;
+        double centerX = targetCenterX ?? (_copiedSubgraph.OriginX + (120.0 * _pasteGeneration));
+        double centerY = targetCenterY ?? (_copiedSubgraph.OriginY + (80.0 * _pasteGeneration));
+
+        var subNodes = _copiedSubgraph.Nodes.Select(n => new GraphSubgraphNodeItem(
+            n.LocalKey,
+            NodeType: n.NodeType,
+            Label: n.Label,
+            X: Math.Round(centerX + n.RelativeX, 2),
+            Y: Math.Round(centerY + n.RelativeY, 2),
+            Stage: n.Stage)).ToList();
+
+        var subEdges = _copiedSubgraph.Edges.Select(e => new GraphSubgraphEdgeItem(
+            e.SourceLocalKey,
+            e.TargetLocalKey,
+            e.SourcePort,
+            e.TargetPort,
+            e.Bidirectional)).ToList();
+
+        var beforeIds = new HashSet<string>(Nodes.Select(static n => n.Id), StringComparer.OrdinalIgnoreCase);
+
+        try
+        {
+            AssetOperationResult<GraphDocumentResult> res = _assets.Graph.Edit(
+                SelectedGraphAsset.VirtualPath,
+                new GraphEditRequest("paste_subgraph", SubgraphNodes: subNodes, SubgraphEdges: subEdges));
+
+            if (res.Ok && res.Data is not null)
+            {
+                ApplyDocument(res.Data);
+                List<string> pastedIds = Nodes
+                    .Where(n => !beforeIds.Contains(n.Id))
+                    .Select(static n => n.Id)
+                    .ToList();
+                if (pastedIds.Count > 0)
+                {
+                    SelectNodes(pastedIds);
+                }
+
+                UpdateSelectedAssetSource("workspace");
+                if (IsPsgLoaded)
+                {
+                    TrySyncPsgToServerDb(SelectedGraphAsset.VirtualPath);
+                }
+                RefreshRevisions();
+                _onTransactionChanged();
+                StatusMessage = $"Pasted {pastedIds.Count} node(s) ({subEdges.Count} edge(s)).";
+                return true;
+            }
+
+            StatusMessage = $"Paste failed: {res.ErrorMessage}";
+            return false;
+        }
+        catch (Exception ex)
+        {
+            StatusMessage = $"Paste error: {ex.Message}";
+            return false;
+        }
+    }
+
+    public bool DuplicateSelection()
+    {
+        if (!CopySelection())
+        {
+            return false;
+        }
+
+        return PasteSelection();
     }
 
     public void PrepareContextMenu(GraphNodeViewModel? targetNode, double worldX, double worldY, GraphEdgeViewModel? targetEdge = null)
@@ -2984,7 +3206,7 @@ public sealed class GraphViewModel : ViewModelBase
         }
 
         var selectedSnapshot = movedNodes.Select(static n => n.Id).ToList();
-        var targets = new List<(string Id, double X, double Y)>(movedNodes.Count);
+        var batchMoves = new List<GraphNodeMoveItem>(movedNodes.Count);
         foreach (GraphNodeViewModel node in movedNodes)
         {
             double commitX = node.X;
@@ -2997,28 +3219,18 @@ public sealed class GraphViewModel : ViewModelBase
                 commitY = rawY * TerrainServiceScaleY;
             }
 
-            targets.Add((node.Id, commitX, commitY));
+            batchMoves.Add(new GraphNodeMoveItem(node.Id, commitX, commitY));
         }
 
-        GraphDocumentResult? lastDoc = null;
-        int movedCount = 0;
         try
         {
-            foreach ((string id, double cx, double cy) in targets)
-            {
-                AssetOperationResult<GraphDocumentResult> res = _assets.Graph.Edit(
-                    SelectedGraphAsset.VirtualPath,
-                    new GraphEditRequest("move_node", NodeId: id, X: cx, Y: cy));
-                if (res.Ok && res.Data is not null)
-                {
-                    lastDoc = res.Data;
-                    movedCount++;
-                }
-            }
+            AssetOperationResult<GraphDocumentResult> res = _assets.Graph.Edit(
+                SelectedGraphAsset.VirtualPath,
+                new GraphEditRequest("batch_move_nodes", NodeMoves: batchMoves));
 
-            if (lastDoc is not null)
+            if (res.Ok && res.Data is not null)
             {
-                ApplyDocument(lastDoc);
+                ApplyDocument(res.Data);
                 SelectNodes(selectedSnapshot);
                 UpdateSelectedAssetSource("workspace");
                 if (IsPsgLoaded)
@@ -3027,13 +3239,13 @@ public sealed class GraphViewModel : ViewModelBase
                 }
                 RefreshRevisions();
                 _onTransactionChanged();
-                StatusMessage = $"Moved {movedCount} node(s).";
+                StatusMessage = $"Moved {batchMoves.Count} node(s).";
             }
             else
             {
                 LoadSelectedGraph();
                 SelectNodes(selectedSnapshot);
-                StatusMessage = "Move nodes failed.";
+                StatusMessage = $"Move nodes failed: {res.ErrorMessage}";
             }
         }
         catch (Exception ex)
@@ -3054,12 +3266,6 @@ public sealed class GraphViewModel : ViewModelBase
         if (SelectedGraphAsset is null)
         {
             StatusMessage = "Select a graph asset first.";
-            return null;
-        }
-
-        if (IsMatLoaded)
-        {
-            StatusMessage = "Adding nodes is not supported for .mat graphs.";
             return null;
         }
 
