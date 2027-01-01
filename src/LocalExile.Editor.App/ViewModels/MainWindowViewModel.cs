@@ -1976,6 +1976,10 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
             {
                 RefreshActiveViewAfterUndoRedo();
                 StatusMessage = $"Undid {res.Data.TransactionId} ({res.Data.Description}).";
+                if (ActiveSection == EditorWorkspaceSection.GraphsLayouts)
+                {
+                    GraphEditor.SetStatus(StatusMessage);
+                }
             }
             else
             {
@@ -1998,6 +2002,10 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
             {
                 RefreshActiveViewAfterUndoRedo();
                 StatusMessage = $"Redid {res.Data.TransactionId} ({res.Data.Description}).";
+                if (ActiveSection == EditorWorkspaceSection.GraphsLayouts)
+                {
+                    GraphEditor.SetStatus(StatusMessage);
+                }
             }
             else
             {

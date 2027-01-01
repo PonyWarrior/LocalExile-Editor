@@ -101,6 +101,10 @@ public sealed class SandboxRecipeService
             ushort newGraphId = _assets.Data.AllocateFreePassiveSkillGraphId(existingNodeIds);
             bool isAtlas = psgPath.Contains("atlas", StringComparison.OrdinalIgnoreCase);
 
+            // Capture undo watermark so all edits (PassiveSkills.datc64 + .psg) collapse into
+            // a single atomic undoable transaction and roll back completely if any step fails.
+            int startUndoCount = _assets.Session.Transactions.UndoCount;
+
             // 1. Create Keystone row in Data/PassiveSkills.datc64
             AssetOperationResult<PassiveSkillEffectInfo?> ensureRes = _assets.Data.EnsurePassiveSkillRowExists(
                 newGraphId,
@@ -110,6 +114,7 @@ public sealed class SandboxRecipeService
                 isKeystone: true);
             if (!ensureRes.Ok)
             {
+                _assets.Session.Transactions.RollbackSince(_assets.Workspace, startUndoCount);
                 return new SandboxRecipeResult(
                     Ok: false,
                     RecipeId: "create_custom_keystone",
@@ -126,6 +131,8 @@ public sealed class SandboxRecipeService
                     [new PassiveStatEditItem(statId, request.StatValue)]));
             if (!updateRes.Ok || updateRes.Data is null)
             {
+                _assets.Session.Transactions.RollbackSince(_assets.Workspace, startUndoCount);
+                _assets.Graph.InvalidatePassiveSkillMetadataCache();
                 return new SandboxRecipeResult(
                     Ok: false,
                     RecipeId: "create_custom_keystone",
@@ -134,7 +141,7 @@ public sealed class SandboxRecipeService
                     ErrorMessage: updateRes.ErrorMessage);
             }
 
-            // 3. Add group + node to PassiveSkillGraph.psg (and optional edge)
+            // 3. Add group + node to PassiveSkillGraph.psg (and optional bidirectional edge)
             float gx = request.GroupX ?? 0f;
             float gy = request.GroupY ?? 0f;
             if (!request.GroupX.HasValue && !request.GroupY.HasValue && psgDoc.Groups.Count > 0)
@@ -150,7 +157,22 @@ public sealed class SandboxRecipeService
             var newNodeConnections = new List<uint>();
             if (request.ConnectToNodeId.HasValue && existingNodeIds.Contains(request.ConnectToNodeId.Value))
             {
-                newNodeConnections.Add(request.ConnectToNodeId.Value);
+                uint targetId = request.ConnectToNodeId.Value;
+                newNodeConnections.Add(targetId);
+                for (int gi = 0; gi < groups.Count; gi++)
+                {
+                    var nodes = groups[gi].Nodes;
+                    for (int ni = 0; ni < nodes.Count; ni++)
+                    {
+                        if (nodes[ni].Id == targetId && !nodes[ni].Connections.Contains(newGraphId))
+                        {
+                            var copy = nodes.ToList();
+                            copy[ni] = nodes[ni] with { Connections = [.. nodes[ni].Connections, newGraphId] };
+                            groups[gi] = groups[gi] with { Nodes = copy };
+                            break;
+                        }
+                    }
+                }
             }
 
             var newNode = new PassiveSkillGraphNode(newGraphId, Orbit: 0u, OrbitIndex: 0u, newNodeConnections);
@@ -159,7 +181,10 @@ public sealed class SandboxRecipeService
             PassiveSkillGraphDocument updatedDoc = psgDoc with { Groups = groups };
             var psgDiff = new SemanticDiff(
                 $"Recipe: Created custom keystone '{name}' (#{newGraphId}) in {psgPath}.",
-                [new SemanticDiffEntry("added", $"node:{newGraphId}", null, $"{name} ({statId}={request.StatValue})")]);
+                [
+                    new SemanticDiffEntry("added", $"{DataTableService.PassiveSkillsDatPath}:#{newGraphId}", null, $"{name} ({statId}={request.StatValue})"),
+                    new SemanticDiffEntry("added", $"node:{newGraphId}", null, $"{name} ({statId}={request.StatValue})"),
+                ]);
 
             AssetOperationResult<PsgInspectResult> psgRes = _assets.Psg.Save(
                 psgPath,
@@ -169,14 +194,22 @@ public sealed class SandboxRecipeService
                 dryRun: false);
             if (!psgRes.Ok)
             {
+                _assets.Session.Transactions.RollbackSince(_assets.Workspace, startUndoCount);
+                _assets.Graph.InvalidatePassiveSkillMetadataCache();
                 return new SandboxRecipeResult(
                     Ok: false,
                     RecipeId: "create_custom_keystone",
                     Summary: $"Failed to update '{psgPath}': {psgRes.ErrorMessage}",
-                    MutatedPaths: [DataTableService.PassiveSkillsDatPath],
+                    MutatedPaths: [],
                     AllocatedPassiveSkillGraphId: newGraphId,
                     ErrorMessage: psgRes.ErrorMessage);
             }
+
+            // Squash PassiveSkills + PSG writes into one atomic undoable transaction.
+            _assets.Session.Transactions.SquashSince(
+                startUndoCount,
+                $"recipe_custom_keystone:{newGraphId}",
+                psgDiff);
 
             _assets.Graph.InvalidatePassiveSkillMetadataCache();
 

@@ -85,8 +85,17 @@ public sealed class EditorWorkspace : IDisposable
 
         if (!string.IsNullOrWhiteSpace(bundlesRoot))
         {
-            BundlesRoot = Path.GetFullPath(bundlesRoot);
-            _stockArchive = GameArchiveReader.Open(BundlesRoot);
+            BundlesRoot = ResolveBundlesRoot(bundlesRoot);
+            try
+            {
+                _stockArchive = GameArchiveReader.Open(BundlesRoot);
+            }
+            catch (Exception ex) when (ex is IOException or EndOfStreamException or InvalidOperationException
+                                       && ex is not FileNotFoundException
+                                       && ex is not DirectoryNotFoundException)
+            {
+                throw WrapStockArchiveException(ex, BundlesRoot);
+            }
         }
     }
 
@@ -285,7 +294,7 @@ public sealed class EditorWorkspace : IDisposable
             return true;
         }
 
-        if (_stockArchive is not null && _stockArchive.TryReadFile(canonical, out byte[] stockData))
+        if (_stockArchive is not null && TryReadFromStockArchive(canonical, out byte[] stockData))
         {
             if (stockData.Length > MaxReadBytes)
             {
@@ -317,7 +326,7 @@ public sealed class EditorWorkspace : IDisposable
     public bool TryReadStockBytes(string virtualPath, out byte[] data)
     {
         string canonical = NormalizeVirtualPath(virtualPath);
-        if (_stockArchive is not null && _stockArchive.TryReadFile(canonical, out byte[] stockData))
+        if (_stockArchive is not null && TryReadFromStockArchive(canonical, out byte[] stockData))
         {
             data = stockData;
             return true;
@@ -325,6 +334,113 @@ public sealed class EditorWorkspace : IDisposable
 
         data = [];
         return false;
+    }
+
+    /// <summary>
+    /// Accepts either a PoE client root directory containing <c>Bundles2/_.index.bin</c>
+    /// or a direct <c>Bundles2</c> directory containing <c>_.index.bin</c>.
+    /// </summary>
+    public static string ResolveBundlesRoot(string bundlesRoot)
+    {
+        string full = Path.GetFullPath(bundlesRoot);
+        if (Directory.Exists(full)
+            && !File.Exists(Path.Combine(full, "Bundles2", "_.index.bin"))
+            && File.Exists(Path.Combine(full, "_.index.bin")))
+        {
+            string? parent = Path.GetDirectoryName(full);
+            if (!string.IsNullOrEmpty(parent)
+                && File.Exists(Path.Combine(parent, "Bundles2", "_.index.bin")))
+            {
+                return parent;
+            }
+        }
+
+        return full;
+    }
+
+    private bool TryReadFromStockArchive(string canonical, out byte[] data)
+    {
+        try
+        {
+            return _stockArchive!.TryReadFile(canonical, out data);
+        }
+        catch (Exception ex) when (ex is IOException or EndOfStreamException or InvalidOperationException)
+        {
+            throw WrapStockArchiveException(ex, canonical);
+        }
+    }
+
+    private EditorException WrapStockArchiveException(Exception ex, string context)
+    {
+        bool looksLikeOozFailure =
+            ex is EndOfStreamException
+            || ex.Message.Contains("pipe has been ended", StringComparison.OrdinalIgnoreCase)
+            || ex.Message.Contains("ooz_worker", StringComparison.OrdinalIgnoreCase)
+            || ex.Message.Contains("Selkie/Leviathan", StringComparison.OrdinalIgnoreCase);
+
+        if (!looksLikeOozFailure)
+        {
+            return new EditorException(
+                EditorErrorCodes.InternalError,
+                $"Failed to read stock archive for '{context}': {ex.Message}");
+        }
+
+        string? oozWorker = FindOozWorkerScript();
+        if (!string.IsNullOrEmpty(oozWorker))
+        {
+            string oozDir = Path.GetDirectoryName(oozWorker) ?? string.Empty;
+            string oozWasmPkg = Path.Combine(oozDir, "node_modules", "ooz-wasm");
+            if (!Directory.Exists(oozWasmPkg))
+            {
+                return new EditorException(
+                    EditorErrorCodes.InternalError,
+                    $"ERR_MODULE_NOT_FOUND: Cannot find package 'ooz-wasm' imported from '{oozWorker}' while reading '{context}'. " +
+                    $"Run 'npm ci' in '{oozDir}' or set LOCALEXILE_OOZ_WORKER to a checkout with node_modules installed. (Original error: {ex.Message})");
+            }
+        }
+
+        return new EditorException(
+            EditorErrorCodes.InternalError,
+            $"Bundles2 Oodle decompression failed for '{context}': {ex.Message}. " +
+            "Ensure Node.js and 'node_modules/ooz-wasm' are installed in Tools/ooz (run 'npm ci'), or set LOCALEXILE_OOZ_WORKER.");
+    }
+
+    private string? FindOozWorkerScript()
+    {
+        string? envWorker = Environment.GetEnvironmentVariable("LOCALEXILE_OOZ_WORKER");
+        if (!string.IsNullOrWhiteSpace(envWorker) && File.Exists(envWorker))
+        {
+            return Path.GetFullPath(envWorker);
+        }
+
+        string?[] startDirs = [BundlesRoot, AppContext.BaseDirectory, WorkspaceRoot];
+        foreach (string? start in startDirs)
+        {
+            if (string.IsNullOrWhiteSpace(start))
+            {
+                continue;
+            }
+
+            string? dir = Path.GetFullPath(start);
+            for (int depth = 0; depth < 8 && !string.IsNullOrEmpty(dir); depth++)
+            {
+                string candidate = Path.Combine(dir, "Tools", "ooz", "ooz_worker.mjs");
+                if (File.Exists(candidate))
+                {
+                    return candidate;
+                }
+
+                string serverCandidate = Path.Combine(dir, "server", "Tools", "ooz", "ooz_worker.mjs");
+                if (File.Exists(serverCandidate))
+                {
+                    return serverCandidate;
+                }
+
+                dir = Path.GetDirectoryName(dir);
+            }
+        }
+
+        return null;
     }
 
     public void EnsureWritesAllowed()

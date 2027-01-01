@@ -381,7 +381,7 @@ public sealed class RealWorldCoreAndAssetStressTests : IDisposable
         Assert.Equal(5, impact.TotalFiles);
         Assert.Equal(1, impact.HotReloadableCount);
         Assert.Equal(3, impact.ClientRestartCount);
-        Assert.Equal(1, impact.ServerRestartCount);
+        Assert.Equal(3, impact.ServerRestartCount);
         Assert.Equal("Client + Server Restart", impact.SummaryBadgeText);
 
         // 7. SandboxRecipeService: CreateCustomKeystone, BuffPassiveSkill, SwapLoadingScreen

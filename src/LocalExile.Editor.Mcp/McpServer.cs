@@ -42,11 +42,20 @@ public sealed class McpServer
     };
 
     private readonly IAssetService _assets;
+    private readonly string? _defaultServerDbPath;
 
-    public McpServer(IAssetService assets)
+    public McpServer(IAssetService assets, string? defaultServerDbPath = null)
     {
         _assets = assets ?? throw new ArgumentNullException(nameof(assets));
+        _defaultServerDbPath = string.IsNullOrWhiteSpace(defaultServerDbPath) ? null : defaultServerDbPath;
     }
+
+    private string? ResolveServerDbPath(JsonObject args)
+        => GetString(args, "serverDbPath") ?? _defaultServerDbPath;
+
+    private string RequireServerDbPath(JsonObject args)
+        => ResolveServerDbPath(args)
+           ?? throw new EditorException(EditorErrorCodes.InvalidArgument, "Missing required argument 'serverDbPath' (or launch with --server-db).");
 
     public async Task RunAsync(TextReader input, TextWriter output, CancellationToken cancellationToken = default)
     {
@@ -942,7 +951,7 @@ public sealed class McpServer
 
     private object HandleWorkspaceResetAll(JsonObject args)
     {
-        string? serverDbPath = GetString(args, "serverDbPath");
+        string? serverDbPath = ResolveServerDbPath(args);
         ServerPassiveSyncService? sync = !string.IsNullOrWhiteSpace(serverDbPath)
             ? new ServerPassiveSyncService(serverDbPath, _assets.Workspace.WorkspaceRoot)
             : null;
@@ -999,7 +1008,7 @@ public sealed class McpServer
             OutputDirectory: RequireString(args, "outputDirectory"),
             CreateZip: GetBool(args, "createZip") ?? false,
             ConvertDatToPatchJson: GetBool(args, "convertDatToPatchJson") ?? true,
-            ServerDbPath: GetString(args, "serverDbPath"));
+            ServerDbPath: ResolveServerDbPath(args));
 
         ModPackageResult res = _assets.ModPackager.PackageMod(req);
         if (!res.Ok)
@@ -1031,7 +1040,7 @@ public sealed class McpServer
 
     private object HandleWorkspacePreflight(JsonObject args)
     {
-        string? serverDbPath = GetString(args, "serverDbPath");
+        string? serverDbPath = ResolveServerDbPath(args);
         bool revertBroken = GetBool(args, "revertBroken") ?? false;
         PreflightReport report = _assets.Preflight.ValidateWorkspace(serverDbPath);
 
@@ -1056,7 +1065,7 @@ public sealed class McpServer
     private object HandleServerPassiveSync(JsonObject args)
     {
         _assets.Workspace.EnsureWritesAllowed();
-        string serverDbPath = RequireString(args, "serverDbPath");
+        string serverDbPath = RequireServerDbPath(args);
         string? mode = GetString(args, "mode")?.Trim().ToLowerInvariant();
         uint? graphId = GetUInt(args, "passiveSkillGraphId");
         string? psgPath = GetString(args, "psgPath");
@@ -1145,7 +1154,7 @@ public sealed class McpServer
     private object HandleServerPassiveRestore(JsonObject args)
     {
         _assets.Workspace.EnsureWritesAllowed();
-        string serverDbPath = RequireString(args, "serverDbPath");
+        string serverDbPath = RequireServerDbPath(args);
         string scope = (GetString(args, "scope") ?? "all").Trim().ToLowerInvariant();
         string? psgPath = GetString(args, "psgPath");
 
@@ -1263,7 +1272,7 @@ public sealed class McpServer
     {
         _assets.Workspace.EnsureWritesAllowed();
         string recipe = RequireString(args, "recipe").Trim().ToLowerInvariant();
-        string? serverDbPath = GetString(args, "serverDbPath");
+        string? serverDbPath = ResolveServerDbPath(args);
         ServerPassiveSyncService? sync = !string.IsNullOrWhiteSpace(serverDbPath)
             ? new ServerPassiveSyncService(serverDbPath, _assets.Workspace.WorkspaceRoot)
             : null;

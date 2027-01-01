@@ -362,7 +362,7 @@ public sealed class DataTableEditorViewModel : ViewModelBase
             Databases.Add(entry.VirtualPath);
         }
 
-        foreach (WorkspaceFileEntry entry in _assets.Workspace.ListFilesByExtensions(DatExtensions, limit: 500, includeStock: true))
+        foreach (WorkspaceFileEntry entry in _assets.Workspace.ListFilesByExtensions(DatExtensions, limit: 10000, includeStock: true))
         {
             if (!Databases.Contains(entry.VirtualPath, StringComparer.OrdinalIgnoreCase))
             {

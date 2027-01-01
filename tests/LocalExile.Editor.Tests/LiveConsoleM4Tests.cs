@@ -197,11 +197,14 @@ public sealed class LiveConsoleM4Tests : IDisposable
         Assert.Equal(ReloadImpactKind.HotReloadable, txt.Kind);
 
         ReloadImpactClassification psg = ReloadImpactClassifier.Classify("Metadata/PassiveSkillGraph.psg");
-        Assert.Equal(ReloadImpactKind.RequiresClientRestart, psg.Kind);
+        Assert.Equal(ReloadImpactKind.RequiresClientAndServerRestart, psg.Kind);
         Assert.True(psg.RequiresClientRestart);
+        Assert.True(psg.RequiresServerRestart);
 
         ReloadImpactClassification dat = ReloadImpactClassifier.Classify("Data/PassiveSkills.datc64");
-        Assert.Equal(ReloadImpactKind.RequiresClientRestart, dat.Kind);
+        Assert.Equal(ReloadImpactKind.RequiresClientAndServerRestart, dat.Kind);
+        Assert.True(dat.RequiresClientRestart);
+        Assert.True(dat.RequiresServerRestart);
 
         ReloadImpactClassification clientDb = ReloadImpactClassifier.Classify("data/client.db");
         Assert.Equal(ReloadImpactKind.RequiresServerRestart, clientDb.Kind);
@@ -215,7 +218,7 @@ public sealed class LiveConsoleM4Tests : IDisposable
         Assert.Equal(3, summary.TotalFiles);
         Assert.Equal(1, summary.HotReloadableCount);
         Assert.Equal(1, summary.ClientRestartCount);
-        Assert.Equal(1, summary.ServerRestartCount);
+        Assert.Equal(2, summary.ServerRestartCount);
         Assert.Equal("Client + Server Restart", summary.SummaryBadgeText);
     }
 
@@ -240,7 +243,8 @@ public sealed class LiveConsoleM4Tests : IDisposable
         Assert.Equal("Hot-Reload", ddsItem.ReloadBadgeText);
 
         Assert.True(psgItem.RequiresClientRestart);
-        Assert.Equal("Client Restart", psgItem.ReloadBadgeText);
+        Assert.True(psgItem.RequiresServerRestart);
+        Assert.Equal("Client + Server Restart", psgItem.ReloadBadgeText);
 
         Assert.True(dbItem.RequiresServerRestart);
         Assert.Equal("Server Restart", dbItem.ReloadBadgeText);

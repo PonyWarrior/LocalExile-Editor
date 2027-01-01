@@ -258,7 +258,7 @@ public sealed class RevisionHistoryAndResetTests : IDisposable
         for (int i = 0; i < nodeIds.Length; i++)
         {
             uint[] conns = i + 1 < nodeIds.Length ? [nodeIds[i + 1]] : [];
-            nodes.Add(new PassiveSkillGraphNode(nodeIds[i], 0u, (uint)i, conns));
+            nodes.Add(new PassiveSkillGraphNode(nodeIds[i], 1u, (uint)i, conns));
         }
 
         var doc = new PassiveSkillGraphDocument(

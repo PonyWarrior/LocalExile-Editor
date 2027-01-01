@@ -47,7 +47,8 @@ public sealed record PsgEditRequest(
     uint? BackgroundOverride = null,
     byte? JewelPositionReference = null,
     IReadOnlyList<PsgGroupMove>? GroupMoves = null,
-    IReadOnlyList<uint>? NodeIds = null);
+    IReadOnlyList<uint>? NodeIds = null,
+    bool Bidirectional = false);
 
 public sealed record PsgValidateResult(
     string VirtualPath,
@@ -169,6 +170,16 @@ public sealed class PsgService
         }
 
         int idx = RequireGroupIndex(groupIndex, doc.Groups.Count);
+        EditorDiagnostic? orbitDiag = ValidateOrbit(doc.Orbits, orbit, orbitIndex, canonical, nodeId);
+        if (orbitDiag is not null)
+        {
+            return AssetOperationResult<PsgInspectResult>.Failure(
+                EditorErrorCodes.ValidationFailed,
+                orbitDiag.Message,
+                [orbitDiag],
+                dryRun: dryRun);
+        }
+
         var groups = doc.Groups.ToList();
         PassiveSkillGraphGroup g = groups[idx];
         var added = new PassiveSkillGraphNode(nodeId, orbit, orbitIndex, []);
@@ -305,6 +316,12 @@ public sealed class PsgService
                 {
                     duplicates.Add(n.Id);
                 }
+
+                EditorDiagnostic? orbitDiag = ValidateOrbit(doc.Orbits, n.Orbit, n.OrbitIndex, canonical, n.Id);
+                if (orbitDiag is not null)
+                {
+                    diags.Add(orbitDiag);
+                }
             }
         }
 
@@ -348,10 +365,19 @@ public sealed class PsgService
             }
         }
 
-        // Cross-asset referential integrity: when Data/PassiveSkills.datc64 is readable in workspace/bundles,
-        // every node ID in the .psg must exist as a PassiveSkillGraphId in Data/PassiveSkills.datc64.
-        HashSet<uint>? knownPassiveSkillIds = TryLoadKnownPassiveSkillGraphIds(workspace);
-        if (knownPassiveSkillIds is not null)
+        // Cross-asset referential integrity: when Data/PassiveSkills.datc64 is readable in workspace/bundles
+        // (or when a stock archive is attached), every node ID in the .psg must exist as a PassiveSkillGraphId.
+        HashSet<uint>? knownPassiveSkillIds = TryLoadKnownPassiveSkillGraphIds(workspace, out bool passiveSkillsUnavailableWithStock);
+        if (passiveSkillsUnavailableWithStock)
+        {
+            diags.Add(new EditorDiagnostic(
+                "PSG_UNKNOWN_PASSIVE_SKILL",
+                "error",
+                canonical,
+                DataTableService.PassiveSkillsDatPath,
+                $"Unable to validate PSG node IDs against {DataTableService.PassiveSkillsDatPath}: table could not be loaded from overlay or stock archive."));
+        }
+        else if (knownPassiveSkillIds is not null)
         {
             var unknownIds = new List<uint>();
             foreach (uint id in existing)
@@ -389,10 +415,12 @@ public sealed class PsgService
         return diags;
     }
 
-    private static HashSet<uint>? TryLoadKnownPassiveSkillGraphIds(EditorWorkspace workspace)
+    private static HashSet<uint>? TryLoadKnownPassiveSkillGraphIds(EditorWorkspace workspace, out bool unavailableWithStock)
     {
+        unavailableWithStock = false;
         if (!workspace.TryReadBytes(DataTableService.PassiveSkillsDatPath, out byte[] datBytes, out _))
         {
+            unavailableWithStock = workspace.HasStockArchive && workspace.BundlesRoot is not null;
             return null;
         }
 
@@ -425,6 +453,42 @@ public sealed class PsgService
             // If PassiveSkills.datc64 itself is corrupt, let DAT validation / preflight report that file.
             return null;
         }
+    }
+
+    public static EditorDiagnostic? ValidateOrbit(
+        IReadOnlyList<byte> orbits,
+        uint orbit,
+        uint orbitIndex,
+        string canonical,
+        uint nodeId)
+    {
+        if (orbits.Count == 0)
+        {
+            return null;
+        }
+
+        if (orbit >= (uint)orbits.Count)
+        {
+            return new EditorDiagnostic(
+                "PSG_INVALID_ORBIT",
+                "error",
+                canonical,
+                $"node:{nodeId}",
+                $"Node {nodeId} has invalid orbit {orbit} (valid range: 0..{orbits.Count - 1}).");
+        }
+
+        int capacity = orbits[(int)orbit];
+        if (orbitIndex >= (uint)capacity)
+        {
+            return new EditorDiagnostic(
+                "PSG_INVALID_ORBIT_INDEX",
+                "error",
+                canonical,
+                $"node:{nodeId}",
+                $"Node {nodeId} has invalid orbitIndex {orbitIndex} for orbit {orbit} (valid range: 0..{Math.Max(0, capacity - 1)}).");
+        }
+
+        return null;
     }
 
     public AssetOperationResult<PsgInspectResult> Edit(string virtualPath, PsgEditRequest req, bool dryRun = false)
@@ -561,10 +625,23 @@ public sealed class PsgService
                     throw new EditorException(EditorErrorCodes.InvalidArgument, "'nodeId' is required for add_node.");
                 }
 
+                uint nodeId = req.NodeId.Value;
+                uint orbit = req.Orbit ?? 0u;
+                uint orbitIndex = req.OrbitIndex ?? 0u;
+                EditorDiagnostic? orbitDiag = ValidateOrbit(doc.Orbits, orbit, orbitIndex, canonical, nodeId);
+                if (orbitDiag is not null)
+                {
+                    return AssetOperationResult<PsgInspectResult>.Failure(
+                        EditorErrorCodes.ValidationFailed,
+                        orbitDiag.Message,
+                        [orbitDiag],
+                        dryRun: dryRun);
+                }
+
                 int idx = RequireGroupIndex(req.GroupIndex, groups.Count);
                 PassiveSkillGraphGroup g = groups[idx];
                 var nodes = g.Nodes.ToList();
-                var added = new PassiveSkillGraphNode(req.NodeId.Value, req.Orbit ?? 0u, req.OrbitIndex ?? 0u, []);
+                var added = new PassiveSkillGraphNode(nodeId, orbit, orbitIndex, []);
                 nodes.Add(added);
                 groups[idx] = g with { Nodes = nodes };
                 changes.Add(new SemanticDiffEntry("added", $"groups[{idx}].node:{added.Id}", null, $"orbit={added.Orbit}, idx={added.OrbitIndex}"));
@@ -626,6 +703,20 @@ public sealed class PsgService
                 }
 
                 changes.Add(new SemanticDiffEntry("added", $"edge:{from}->{to}", null, $"{from}->{to}"));
+
+                if (req.Bidirectional)
+                {
+                    if (!UpdateNode(groups, to, n =>
+                        n.Connections.Contains(from)
+                            ? n
+                            : n with { Connections = [.. n.Connections, from] }))
+                    {
+                        throw new EditorException(EditorErrorCodes.NotFound, $"Target node {to} not found in '{canonical}'.");
+                    }
+
+                    changes.Add(new SemanticDiffEntry("added", $"edge:{to}->{from}", null, $"{to}->{from}"));
+                }
+
                 break;
             }
 
@@ -633,11 +724,36 @@ public sealed class PsgService
             {
                 uint from = RequireNodeId(req.NodeId, "nodeId");
                 uint to = RequireNodeId(req.TargetNodeId, "targetNodeId");
-                bool foundFrom = UpdateNode(groups, from, n => n with { Connections = n.Connections.Where(c => c != to).ToList() });
-                bool foundTo = UpdateNode(groups, to, n => n with { Connections = n.Connections.Where(c => c != from).ToList() });
+                bool removedFrom = false;
+                bool removedTo = false;
+                bool foundFrom = UpdateNode(groups, from, n =>
+                {
+                    if (!n.Connections.Contains(to))
+                    {
+                        return n;
+                    }
+
+                    removedFrom = true;
+                    return n with { Connections = n.Connections.Where(c => c != to).ToList() };
+                });
+                bool foundTo = UpdateNode(groups, to, n =>
+                {
+                    if (!n.Connections.Contains(from))
+                    {
+                        return n;
+                    }
+
+                    removedTo = true;
+                    return n with { Connections = n.Connections.Where(c => c != from).ToList() };
+                });
                 if (!foundFrom && !foundTo)
                 {
                     throw new EditorException(EditorErrorCodes.NotFound, $"Neither node {from} nor {to} found in '{canonical}'.");
+                }
+
+                if (!removedFrom && !removedTo)
+                {
+                    throw new EditorException(EditorErrorCodes.NotFound, $"No edge exists between node {from} and node {to} in '{canonical}'.");
                 }
 
                 changes.Add(new SemanticDiffEntry("removed", $"edge:{from}<->{to}", $"{from}<->{to}", null));
@@ -647,12 +763,16 @@ public sealed class PsgService
             case "add_root":
             {
                 uint id = RequireNodeId(req.NodeId, "nodeId");
+                bool nodeExists = groups.Any(g => g.Nodes.Any(n => n.Id == id));
                 if (!roots.Contains(id))
                 {
                     roots.Add(id);
+                    if (nodeExists)
+                    {
+                        changes.Add(new SemanticDiffEntry("added", $"roots:{id}", null, id.ToString()));
+                    }
                 }
 
-                changes.Add(new SemanticDiffEntry("added", $"roots:{id}", null, id.ToString()));
                 break;
             }
 

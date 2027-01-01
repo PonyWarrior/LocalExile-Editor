@@ -250,7 +250,7 @@ public sealed class ServerPassiveSyncAndRestartTests : IDisposable
         vmLive.SavePassiveEffectCommand.Execute(null);
 
         Assert.Equal(
-            "Saved PassiveSkills.datc64 + synced server game.db. Restart Server + Client to apply in-game.",
+            "Saved PassiveSkills.datc64 + synced server live-client.db. Restart Server + Client to apply in-game.",
             vmLive.PassiveEffectStatusMessage);
 
         PassiveDbRow syncedRow = ReadPassiveRow(dbPath, 100);

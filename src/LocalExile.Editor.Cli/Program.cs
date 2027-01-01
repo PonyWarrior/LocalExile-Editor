@@ -172,7 +172,7 @@ public static class Program
     private static readonly HashSet<string> KnownBoolFlags = new(StringComparer.OrdinalIgnoreCase)
     {
         "allow-writes", "read-only", "dry-run", "json", "fail-on-warning",
-        "resolve-inheritance", "bidirectional", "remove", "revert-broken",
+        "resolve-inheritance", "bidirectional", "create-passive-row", "remove", "revert-broken",
         "zip", "no-dat-patch", "allow-delete-workspace-only", "no-stock", "allow-insert",
         "help", "h",
     };
@@ -430,15 +430,31 @@ public static class Program
             }
             case "edit":
             {
+                string action = parsed.RequireOption("action");
+                if (string.Equals(action, "add_node", StringComparison.OrdinalIgnoreCase)
+                    && parsed.HasFlag("create-passive-row"))
+                {
+                    var graphReq = new GraphEditRequest(
+                        Action: "add_node",
+                        NodeId: parsed.GetUInt("node-id")?.ToString(CultureInfo.InvariantCulture),
+                        X: parsed.GetFloat("x"),
+                        Y: parsed.GetFloat("y"),
+                        GroupIndex: parsed.GetInt("group-index"),
+                        Orbit: parsed.GetUInt("orbit"),
+                        OrbitIndex: parsed.GetUInt("orbit-index"));
+                    return EmitOperationResult(assets.Graph.Edit(path, graphReq, dryRun), failOnWarning);
+                }
+
                 var req = new PsgEditRequest(
-                    Action: parsed.RequireOption("action"),
+                    Action: action,
                     NodeId: parsed.GetUInt("node-id"),
                     TargetNodeId: parsed.GetUInt("target-node-id"),
                     GroupIndex: parsed.GetInt("group-index"),
                     X: parsed.GetFloat("x"),
                     Y: parsed.GetFloat("y"),
                     Orbit: parsed.GetUInt("orbit"),
-                    OrbitIndex: parsed.GetUInt("orbit-index"));
+                    OrbitIndex: parsed.GetUInt("orbit-index"),
+                    Bidirectional: parsed.HasFlag("bidirectional"));
                 return EmitOperationResult(assets.Psg.Edit(path, req, dryRun), failOnWarning);
             }
             default:

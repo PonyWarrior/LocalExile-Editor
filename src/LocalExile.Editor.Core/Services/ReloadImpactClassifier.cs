@@ -5,6 +5,7 @@ public enum ReloadImpactKind
     HotReloadable,
     RequiresClientRestart,
     RequiresServerRestart,
+    RequiresClientAndServerRestart,
 }
 
 public sealed record ReloadImpactClassification(
@@ -13,8 +14,8 @@ public sealed record ReloadImpactClassification(
     string Reason)
 {
     public bool IsHotReloadable => Kind == ReloadImpactKind.HotReloadable;
-    public bool RequiresClientRestart => Kind == ReloadImpactKind.RequiresClientRestart;
-    public bool RequiresServerRestart => Kind == ReloadImpactKind.RequiresServerRestart;
+    public bool RequiresClientRestart => Kind is ReloadImpactKind.RequiresClientRestart or ReloadImpactKind.RequiresClientAndServerRestart;
+    public bool RequiresServerRestart => Kind is ReloadImpactKind.RequiresServerRestart or ReloadImpactKind.RequiresClientAndServerRestart;
 }
 
 public sealed record WorkspaceReloadImpactSummary(
@@ -114,22 +115,22 @@ public static class ReloadImpactClassifier
                 "Server database change (client.db) requires restarting the LocalExile server.");
         }
 
-        // Startup-cached client assets require a Client restart.
+        // Passive/Atlas graphs (.psg) and data tables (.datc64/.datcl64) are read by both PoE client and LocalExile server.
         if (string.Equals(ext, ".psg", StringComparison.OrdinalIgnoreCase))
         {
             return new ReloadImpactClassification(
-                ReloadImpactKind.RequiresClientRestart,
-                "Client Restart",
-                "Passive/Atlas tree (.psg) is startup-cached by PoE; client restart required.");
+                ReloadImpactKind.RequiresClientAndServerRestart,
+                "Client + Server Restart",
+                "Passive/Atlas tree (.psg) affects both server graph DB and client cache; restart server and client.");
         }
 
         if (string.Equals(ext, ".datc64", StringComparison.OrdinalIgnoreCase)
             || string.Equals(ext, ".datcl64", StringComparison.OrdinalIgnoreCase))
         {
             return new ReloadImpactClassification(
-                ReloadImpactKind.RequiresClientRestart,
-                "Client Restart",
-                "Data table (.datc64) is startup-cached by PoE; client restart required.");
+                ReloadImpactKind.RequiresClientAndServerRestart,
+                "Client + Server Restart",
+                "Data table (.datc64) affects both server DB and client cache; restart server and client.");
         }
 
         if (string.Equals(norm, "art/uiimages1.txt", StringComparison.OrdinalIgnoreCase))
@@ -175,6 +176,10 @@ public static class ReloadImpactClassifier
             ReloadImpactClassification cls = Classify(rawPath);
             switch (cls.Kind)
             {
+                case ReloadImpactKind.RequiresClientAndServerRestart:
+                    client.Add(rawPath);
+                    server.Add(rawPath);
+                    break;
                 case ReloadImpactKind.RequiresServerRestart:
                     server.Add(rawPath);
                     break;
@@ -187,8 +192,9 @@ public static class ReloadImpactClassifier
             }
         }
 
+        int totalUnique = hot.Count + new HashSet<string>(client.Concat(server), StringComparer.OrdinalIgnoreCase).Count;
         return new WorkspaceReloadImpactSummary(
-            TotalFiles: hot.Count + client.Count + server.Count,
+            TotalFiles: totalUnique,
             HotReloadableCount: hot.Count,
             ClientRestartCount: client.Count,
             ServerRestartCount: server.Count,

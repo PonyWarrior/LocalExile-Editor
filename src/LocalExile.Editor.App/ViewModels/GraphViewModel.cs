@@ -434,6 +434,7 @@ public sealed class GraphViewModel : ViewModelBase
     private string _searchStatusText = string.Empty;
 
     private string _newNodeIdInput = string.Empty;
+    private bool _connectBidirectional = true;
     private string _newNodeTypeInput = "ConstantFloat";
     private string _connectTargetNodeIdInput = string.Empty;
     private GraphPropertyItem? _selectedPropertyItem;
@@ -659,6 +660,8 @@ public sealed class GraphViewModel : ViewModelBase
         SaveToWorkspaceCommand = new RelayCommand(SaveToWorkspace);
         JumpToPassiveSkillsCommand = new RelayCommand(JumpToPassiveSkills);
         AddNodeCommand = new RelayCommand(AddNode);
+        AddGroupCommand = new RelayCommand(AddGroup, () => IsPsgLoaded);
+        SyncServerPassiveNowCommand = new RelayCommand(SyncServerPassiveNow, () => IsPsgLoaded && IsServerDbSyncConfigured);
         ConnectSelectedNodeCommand = new RelayCommand(ConnectSelectedNode);
         ApplyNodePropertyCommand = new RelayCommand(ApplyNodeProperty);
 
@@ -1365,6 +1368,10 @@ public sealed class GraphViewModel : ViewModelBase
         : $"{Math.Round(Zoom * 100.0)}%";
 
     public string NewNodeIdInput { get => _newNodeIdInput; set => SetField(ref _newNodeIdInput, value); }
+    public bool ConnectBidirectional { get => _connectBidirectional; set => SetField(ref _connectBidirectional, value); }
+    private string ServerDbDisplayName => !string.IsNullOrWhiteSpace(_serverPassiveSync?.ServerDbPath)
+        ? Path.GetFileName(_serverPassiveSync.ServerDbPath)
+        : "client.db";
     public string NewNodeTypeInput { get => _newNodeTypeInput; set => SetField(ref _newNodeTypeInput, value); }
     public string ConnectTargetNodeIdInput { get => _connectTargetNodeIdInput; set => SetField(ref _connectTargetNodeIdInput, value); }
 
@@ -1435,6 +1442,8 @@ public sealed class GraphViewModel : ViewModelBase
     public ICommand ResetPassiveSkillsToDefaultCommand { get; }
     public ICommand RestartServerCommand { get; }
     public ICommand AddNodeCommand { get; }
+    public ICommand AddGroupCommand { get; }
+    public ICommand SyncServerPassiveNowCommand { get; }
     public ICommand ConnectSelectedNodeCommand { get; }
     public ICommand ApplyNodePropertyCommand { get; }
 
@@ -2250,12 +2259,12 @@ public sealed class GraphViewModel : ViewModelBase
 
                 if (serverGraphRestored && serverGraphReset is not null)
                 {
-                    resetParts.Add($"server client.db graph ({serverGraphReset.RowsRestored:N0} nodes)");
+                    resetParts.Add($"server {ServerDbDisplayName} graph ({serverGraphReset.RowsRestored:N0} nodes)");
                 }
 
                 if (serverRestored && serverReset is not null)
                 {
-                    resetParts.Add($"server game.db ({serverReset.RowsRestored} row(s))");
+                    resetParts.Add($"server {ServerDbDisplayName} ({serverReset.RowsRestored} row(s))");
                 }
 
                 string summary = psgReset && !passiveReset && !serverRestored && !serverGraphRestored
@@ -2498,7 +2507,7 @@ public sealed class GraphViewModel : ViewModelBase
                 NotifyPassiveSkillsResetState();
                 if (syncRes.Synced)
                 {
-                    SetPassiveEffectStatus("Saved PassiveSkills.datc64 + synced server game.db. Restart Server + Client to apply in-game.");
+                    SetPassiveEffectStatus($"Saved PassiveSkills.datc64 + synced server {ServerDbDisplayName}. Restart Server + Client to apply in-game.");
                 }
                 else
                 {
@@ -2873,6 +2882,8 @@ public sealed class GraphViewModel : ViewModelBase
         }
     }
 
+    internal void SetStatus(string message) => StatusMessage = message;
+
     public void AddNode()
     {
         if (SelectedGraphAsset is null)
@@ -2883,29 +2894,63 @@ public sealed class GraphViewModel : ViewModelBase
 
         try
         {
+            int targetGroupIndex = 0;
+            if (IsPsgLoaded
+                && SelectedNode is not null
+                && TryGetNodeProperty(SelectedNode, "groupIndex", out string? grpStr)
+                && int.TryParse(grpStr, NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsedGrp)
+                && parsedGrp >= 0)
+            {
+                targetGroupIndex = parsedGrp;
+            }
+
+            var existingIds = new HashSet<string>(Nodes.Select(static n => n.Id), StringComparer.OrdinalIgnoreCase);
+            string? requestedNodeId = string.IsNullOrWhiteSpace(NewNodeIdInput) ? null : NewNodeIdInput.Trim();
+
             AssetOperationResult<GraphDocumentResult> res = _assets.Graph.Edit(
                 SelectedGraphAsset.VirtualPath,
                 new GraphEditRequest(
                     "add_node",
-                    NodeId: string.IsNullOrWhiteSpace(NewNodeIdInput) ? null : NewNodeIdInput.Trim(),
+                    NodeId: requestedNodeId,
                     NodeType: string.IsNullOrWhiteSpace(NewNodeTypeInput) ? "ConstantFloat" : NewNodeTypeInput.Trim(),
                     Label: string.IsNullOrWhiteSpace(NewNodeIdInput) ? "room" : NewNodeIdInput.Trim(),
                     X: 140.0 * (Nodes.Count % 4),
                     Y: 110.0 * (Nodes.Count / 4),
-                    GroupIndex: 0));
+                    GroupIndex: targetGroupIndex));
 
             if (res.Ok && res.Data is not null)
             {
                 ApplyDocument(res.Data);
+                string? newNodeId = res.Data.Nodes.FirstOrDefault(n => !existingIds.Contains(n.Id))?.Id ?? requestedNodeId;
+                if (!string.IsNullOrEmpty(newNodeId))
+                {
+                    SelectNode(newNodeId);
+                }
+
                 UpdateSelectedAssetSource("workspace");
                 if (IsPsgLoaded)
                 {
+                    if (_serverPassiveSync is { IsConfigured: true }
+                        && !string.IsNullOrEmpty(newNodeId)
+                        && uint.TryParse(newNodeId, NumberStyles.Integer, CultureInfo.InvariantCulture, out uint newGraphId))
+                    {
+                        PassiveSkillEffectInfo? newEffect = _assets.Data.GetPassiveSkillEffect(newGraphId);
+                        if (newEffect is not null)
+                        {
+                            _serverPassiveSync.SyncPassiveSkillEffect(newEffect, allowInsert: true);
+                        }
+                    }
+
                     TrySyncPsgToServerDb(SelectedGraphAsset.VirtualPath);
                     NotifyPassiveSkillsResetState();
                 }
+
                 RefreshRevisions();
                 _onTransactionChanged();
-                StatusMessage = $"Added node to '{SelectedGraphAsset.VirtualPath}' ({Nodes.Count:N0} total).";
+                VisualChanged?.Invoke(this, EventArgs.Empty);
+                StatusMessage = !string.IsNullOrEmpty(newNodeId)
+                    ? $"Added node '{newNodeId}' (group {targetGroupIndex}) to '{SelectedGraphAsset.VirtualPath}' ({Nodes.Count:N0} total)."
+                    : $"Added node to '{SelectedGraphAsset.VirtualPath}' ({Nodes.Count:N0} total).";
             }
             else
             {
@@ -2915,6 +2960,119 @@ public sealed class GraphViewModel : ViewModelBase
         catch (Exception ex)
         {
             StatusMessage = $"Add node error: {ex.Message}";
+        }
+    }
+
+    private static bool TryGetNodeProperty(GraphNodeViewModel node, string key, out string? value)
+    {
+        foreach (GraphPropertyItem item in node.Properties)
+        {
+            if (string.Equals(item.Key, key, StringComparison.OrdinalIgnoreCase))
+            {
+                value = item.Value;
+                return true;
+            }
+        }
+
+        value = null;
+        return false;
+    }
+
+    public void AddGroup()
+    {
+        if (SelectedGraphAsset is null || !IsPsgLoaded)
+        {
+            StatusMessage = "Select a .psg passive or atlas tree first.";
+            return;
+        }
+
+        try
+        {
+            float gx = 0f;
+            float gy = 0f;
+            if (SelectedNode is not null
+                && TryGetNodeProperty(SelectedNode, "groupX", out string? sx)
+                && TryGetNodeProperty(SelectedNode, "groupY", out string? sy)
+                && float.TryParse(sx, NumberStyles.Float, CultureInfo.InvariantCulture, out float px)
+                && float.TryParse(sy, NumberStyles.Float, CultureInfo.InvariantCulture, out float py))
+            {
+                gx = px + 240f;
+                gy = py;
+            }
+            else if (Groups.Count > 0)
+            {
+                GraphGroupViewModel last = Groups[^1];
+                gx = (float)(last.X + 240.0);
+                gy = (float)last.Y;
+            }
+
+            int newIdx = Groups.Count;
+            AssetOperationResult<PsgInspectResult> res = _assets.Psg.Edit(
+                SelectedGraphAsset.VirtualPath,
+                new PsgEditRequest("add_group", X: gx, Y: gy));
+
+            if (res.Ok)
+            {
+                ReloadCurrentGraphPreservingView(SelectedNode?.Id);
+                UpdateSelectedAssetSource("workspace");
+                TrySyncPsgToServerDb(SelectedGraphAsset.VirtualPath);
+                RefreshRevisions();
+                _onTransactionChanged();
+                VisualChanged?.Invoke(this, EventArgs.Empty);
+                StatusMessage = $"Added group {newIdx} at ({gx:0.#}, {gy:0.#}) to '{SelectedGraphAsset.VirtualPath}' ({Groups.Count:N0} total).";
+            }
+            else
+            {
+                StatusMessage = $"Add group failed: {res.ErrorMessage}";
+            }
+        }
+        catch (Exception ex)
+        {
+            StatusMessage = $"Add group error: {ex.Message}";
+        }
+    }
+
+    public void SyncServerPassiveNow()
+    {
+        if (SelectedGraphAsset is null || !IsPsgLoaded)
+        {
+            StatusMessage = "Select a .psg graph first.";
+            return;
+        }
+
+        if (_serverPassiveSync is not { IsConfigured: true })
+        {
+            StatusMessage = "Server DB sync is not configured (launch with --server-db).";
+            return;
+        }
+
+        try
+        {
+            var parts = new List<string>(2);
+            if (_loadedPassiveEffect is not null)
+            {
+                ServerPassiveSyncResult passiveSync = _serverPassiveSync.SyncPassiveSkillEffect(_loadedPassiveEffect, allowInsert: true);
+                parts.Add(passiveSync.Synced
+                    ? $"passive #{_loadedPassiveEffect.PassiveSkillGraphId}"
+                    : $"passive skipped ({passiveSync.Message})");
+            }
+
+            ServerPassiveGraphSyncResult? graphSync = TrySyncPsgToServerDb(SelectedGraphAsset.VirtualPath);
+            if (graphSync is not null)
+            {
+                parts.Add(graphSync.Synced
+                    ? $"graph ({graphSync.NodesWritten:N0} nodes)"
+                    : $"graph skipped ({graphSync.Message})");
+            }
+
+            NotifyPassiveSkillsResetState();
+            StatusMessage = parts.Count > 0
+                ? $"Synced to {ServerDbDisplayName}: {string.Join(" + ", parts)}."
+                : $"Nothing synced to {ServerDbDisplayName}.";
+        }
+        catch (Exception ex)
+        {
+            StatusMessage = $"Server sync error: {ex.Message}";
         }
     }
 
@@ -3554,7 +3712,7 @@ public sealed class GraphViewModel : ViewModelBase
             string dstId = targetNodeId.Trim();
             AssetOperationResult<GraphDocumentResult> res = _assets.Graph.Edit(
                 SelectedGraphAsset.VirtualPath,
-                new GraphEditRequest("connect_edge", NodeId: srcId, TargetNodeId: dstId));
+                new GraphEditRequest("connect_edge", NodeId: srcId, TargetNodeId: dstId, Bidirectional: ConnectBidirectional));
 
             if (res.Ok && res.Data is not null)
             {
@@ -3568,7 +3726,7 @@ public sealed class GraphViewModel : ViewModelBase
                 }
                 RefreshRevisions();
                 _onTransactionChanged();
-                StatusMessage = $"Connected '{srcId}' -> '{dstId}'.";
+                StatusMessage = $"Connected '{srcId}' {(ConnectBidirectional ? "<->" : "->")} '{dstId}'.";
             }
             else
             {

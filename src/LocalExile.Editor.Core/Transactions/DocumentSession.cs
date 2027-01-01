@@ -49,6 +49,78 @@ public sealed class TransactionLog
     public int UndoCount { get { lock (_gate) return _undoStack.Count; } }
     public int RedoCount { get { lock (_gate) return _redoStack.Count; } }
 
+    /// <summary>
+    /// Collapses the most recent transactions pushed after <paramref name="startUndoCount"/> into a single
+    /// atomic undoable transaction preserving the earliest before-bytes and latest after-bytes per file.
+    /// </summary>
+    public TransactionRecord? SquashSince(int startUndoCount, string description, SemanticDiff diff)
+    {
+        lock (_gate)
+        {
+            int toSquash = _undoStack.Count - startUndoCount;
+            if (toSquash <= 0)
+            {
+                return null;
+            }
+
+            var popped = new List<TransactionRecord>(toSquash);
+            for (int i = 0; i < toSquash; i++)
+            {
+                TransactionRecord r = _undoStack.Last!.Value;
+                _undoStack.RemoveLast();
+                _undoBytes = Math.Max(0, _undoBytes - EstimateRecordBytes(r));
+                popped.Add(r);
+            }
+
+            // Oldest first so ExistedBefore/BeforeBytes come from the earliest touch
+            // and AfterBytes come from the latest touch of each virtual path.
+            popped.Reverse();
+            var mergedByPath = new Dictionary<string, FileChangeRecord>(StringComparer.OrdinalIgnoreCase);
+            var orderedPaths = new List<string>();
+            foreach (TransactionRecord rec in popped)
+            {
+                foreach (FileChangeRecord ch in rec.Changes)
+                {
+                    if (mergedByPath.TryGetValue(ch.VirtualPath, out FileChangeRecord? existing))
+                    {
+                        mergedByPath[ch.VirtualPath] = existing with { AfterBytes = ch.AfterBytes };
+                    }
+                    else
+                    {
+                        mergedByPath[ch.VirtualPath] = ch;
+                        orderedPaths.Add(ch.VirtualPath);
+                    }
+                }
+            }
+
+            var mergedChanges = orderedPaths.Select(p => mergedByPath[p]).ToList();
+            var atomic = new TransactionRecord(
+                popped[^1].Id,
+                description,
+                DateTimeOffset.UtcNow,
+                mergedChanges,
+                diff);
+            _undoStack.AddLast(atomic);
+            _undoBytes += EstimateRecordBytes(atomic);
+            TrimUndoHistoryLocked();
+            return atomic;
+        }
+    }
+
+    /// <summary>Reverts all transactions pushed after <paramref name="startUndoCount"/> and clears them from redo history.</summary>
+    public void RollbackSince(EditorWorkspace workspace, int startUndoCount)
+    {
+        while (UndoCount > startUndoCount)
+        {
+            Undo(workspace);
+        }
+
+        lock (_gate)
+        {
+            _redoStack.Clear();
+        }
+    }
+
     public string NextId()
     {
         lock (_gate)

@@ -9,6 +9,7 @@ public static class Program
     {
         string? workspaceDir = null;
         string? bundlesDir = null;
+        string? serverDbPath = null;
         bool allowWrites = false;
 
         for (int i = 0; i < args.Length; i++)
@@ -21,6 +22,9 @@ public static class Program
                 case "--bundles" when i + 1 < args.Length:
                     bundlesDir = args[++i];
                     break;
+                case "--server-db" when i + 1 < args.Length:
+                    serverDbPath = args[++i];
+                    break;
                 case "--read-only":
                     allowWrites = false;
                     break;
@@ -28,7 +32,7 @@ public static class Program
                     allowWrites = true;
                     break;
                 case "--help" or "-h":
-                    Console.Error.WriteLine("Usage: le-editor-mcp --workspace <dir> [--bundles <dir>] [--read-only | --allow-writes]");
+                    Console.Error.WriteLine("Usage: le-editor-mcp --workspace <dir> [--bundles <dir>] [--server-db <path>] [--read-only | --allow-writes]");
                     return 0;
                 default:
                     Console.Error.WriteLine($"Unknown or incomplete argument: {args[i]}");
@@ -40,7 +44,7 @@ public static class Program
 
         using var workspace = new EditorWorkspace(workspaceDir, bundlesDir, allowWrites);
         using var assets = new AssetService(workspace);
-        var server = new McpServer(assets);
+        var server = new McpServer(assets, serverDbPath);
 
         using var cts = new CancellationTokenSource();
         Console.CancelKeyPress += (_, e) =>

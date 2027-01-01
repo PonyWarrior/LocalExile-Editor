@@ -488,7 +488,7 @@ public sealed class McpCliParityTests : IDisposable
         });
         Assert.Equal(1, impact["data"]!["summary"]!["hotReloadableCount"]!.GetValue<int>());
         Assert.Equal(1, impact["data"]!["summary"]!["clientRestartCount"]!.GetValue<int>());
-        Assert.Equal(1, impact["data"]!["summary"]!["serverRestartCount"]!.GetValue<int>());
+        Assert.Equal(2, impact["data"]!["summary"]!["serverRestartCount"]!.GetValue<int>());
 
         // stat_descriptions_search
         JsonObject statSearch = CallToolOk(server, "stat_descriptions_search", new JsonObject

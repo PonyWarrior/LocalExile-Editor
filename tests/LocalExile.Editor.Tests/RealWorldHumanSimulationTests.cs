@@ -881,9 +881,10 @@ public sealed class RealWorldHumanSimulationTests : IDisposable
         Assert.Equal(1, fakeClientRunner.StartCalls);
 
         // Test ServerRestartConfig via LiveBridge.RestartServerAsync
+        int serverCallsBefore = fakeServerRunner.RunCalls;
         bool serverRestarted = await mainVm.LiveBridge.RestartServerAsync(TimeSpan.FromMilliseconds(500));
         Assert.True(serverRestarted);
-        Assert.Equal(1, fakeServerRunner.RunCalls);
+        Assert.Equal(serverCallsBefore + 1, fakeServerRunner.RunCalls);
 
         // Test ClientRestartGuard PID mismatch refuses to kill unrelated process
         ClientRestartGuard.WritePidFile(fakePidFile, 99999);
