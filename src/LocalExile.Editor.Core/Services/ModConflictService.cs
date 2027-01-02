@@ -1,4 +1,5 @@
 using LocalExile.Client.AssetPipeline.Dat64;
+using LocalExile.Editor.Core.Diagnostics;
 using LocalExile.Editor.Core.Workspace;
 
 namespace LocalExile.Editor.Core.Services;
@@ -59,8 +60,15 @@ public sealed class ModConflictService
         Dictionary<string, HashSet<string>> otherPatchModifiedTargets = new(StringComparer.OrdinalIgnoreCase);
         string? normalizedOtherRoot = null;
 
-        if (!string.IsNullOrWhiteSpace(otherModFolder) && Directory.Exists(otherModFolder))
+        if (!string.IsNullOrWhiteSpace(otherModFolder))
         {
+            if (!Directory.Exists(otherModFolder))
+            {
+                throw new EditorException(
+                    EditorErrorCodes.NotFound,
+                    $"Compared mod folder does not exist: '{otherModFolder}'.");
+            }
+
             normalizedOtherRoot = Path.GetFullPath(otherModFolder);
             IndexOtherModFolder(normalizedOtherRoot, otherOverlayFiles, otherPatchModifiedTargets);
         }

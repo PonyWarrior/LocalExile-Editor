@@ -2,6 +2,7 @@ using System.IO.Compression;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
 using LocalExile.Client.AssetPipeline.Dat64;
 using LocalExile.Editor.Core.Workspace;
 
@@ -28,7 +29,8 @@ public sealed record ModPackageResult(
     int DatPatchTableCount,
     string? ModJson,
     IReadOnlyList<PreflightIssue> PreflightErrors,
-    string Summary);
+    string Summary,
+    IReadOnlyList<PreflightIssue>? Warnings = null);
 
 /// <summary>
 /// One-click packager that validates the workspace with <see cref="WorkspacePreflightService"/>,
@@ -38,6 +40,10 @@ public sealed record ModPackageResult(
 /// </summary>
 public sealed class ModPackagerService
 {
+    private static readonly Regex SemverRegex = new(
+        @"^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
     private static readonly JsonSerializerOptions WriteJsonOptions = new()
     {
         WriteIndented = true,
@@ -80,6 +86,15 @@ public sealed class ModPackagerService
 
         string name = string.IsNullOrWhiteSpace(request.Name) ? modId : request.Name.Trim();
         string version = string.IsNullOrWhiteSpace(request.Version) ? "1.0.0" : request.Version.Trim();
+        var warnings = new List<PreflightIssue>();
+        if (!SemverRegex.IsMatch(version))
+        {
+            warnings.Add(new PreflightIssue(
+                "mod.json",
+                "warning",
+                $"PKG_INVALID_VERSION: Mod version '{version}' is not valid semver (expected X.Y.Z[-prerelease][+build])."));
+        }
+
         string author = string.IsNullOrWhiteSpace(request.Author) ? "Modder" : request.Author.Trim();
         string description = (request.Description ?? string.Empty).Trim();
         string minClientVersion = string.IsNullOrWhiteSpace(request.MinClientVersion) ? "0.5.0" : request.MinClientVersion.Trim();
@@ -257,6 +272,10 @@ public sealed class ModPackagerService
         string destSummary = zipPath is not null
             ? $"Packaged mod '{name}' ({modId} v{version}) -> {zipPath} ({packagedAssets.Count} overlay asset(s), {datPatchTableCount} .datpatch table(s))."
             : $"Packaged mod '{name}' ({modId} v{version}) -> {stagingFolder} ({packagedAssets.Count} overlay asset(s), {datPatchTableCount} .datpatch table(s)).";
+        if (warnings.Count > 0)
+        {
+            destSummary += $" Warning: {string.Join(" ", warnings.Select(static w => w.Message))}";
+        }
 
         return new ModPackageResult(
             Ok: true,
@@ -267,7 +286,8 @@ public sealed class ModPackagerService
             DatPatchTableCount: datPatchTableCount,
             ModJson: modJson,
             PreflightErrors: [],
-            Summary: destSummary);
+            Summary: destSummary,
+            Warnings: warnings);
     }
 
     internal static bool IsExcludedFromPackage(string virtualPath)

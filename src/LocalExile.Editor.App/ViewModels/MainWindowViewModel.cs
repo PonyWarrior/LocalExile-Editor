@@ -1364,7 +1364,11 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
             return;
         }
 
-        SelectTab(tab);
+        if (!ReferenceEquals(ActiveTab, tab))
+        {
+            SelectTab(tab);
+        }
+
         SaveActiveView();
         PendingCloseTab = null;
         CloseTab(tab, force: true);

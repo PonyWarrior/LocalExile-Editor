@@ -1029,6 +1029,7 @@ public sealed class DataTableEditorViewModel : ViewModelBase
             if (!res.Ok)
             {
                 StatusMessage = $"Stage SQL failed ({res.ErrorCode}): {res.ErrorMessage}";
+                SqlResultText = StatusMessage;
                 return;
             }
 

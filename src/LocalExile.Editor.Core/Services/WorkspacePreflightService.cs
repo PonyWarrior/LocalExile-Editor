@@ -45,15 +45,33 @@ public sealed class WorkspacePreflightService
     {
         IReadOnlyList<WorkspaceFileEntry> overrides = _workspace.ListFiles(limit: 5000, includeStock: false);
         var issues = new List<PreflightIssue>();
+        var scannedDbFullPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         foreach (WorkspaceFileEntry entry in overrides)
         {
+            string ext = Path.GetExtension(entry.VirtualPath);
+            if (ext.Equals(".db", StringComparison.OrdinalIgnoreCase)
+                || ext.Equals(".sqlite", StringComparison.OrdinalIgnoreCase)
+                || ext.Equals(".sqlite3", StringComparison.OrdinalIgnoreCase))
+            {
+                try
+                {
+                    scannedDbFullPaths.Add(Path.GetFullPath(_workspace.ResolveWorkspaceFullPath(entry.VirtualPath)));
+                }
+                catch
+                {
+                    // Validation below reports any path resolution error.
+                }
+            }
+
             ValidateWorkspaceFile(entry.VirtualPath, issues);
         }
 
         if (!string.IsNullOrWhiteSpace(serverDbPath) && File.Exists(serverDbPath))
         {
-            if (!ServerPassiveSyncService.QuickCheckDatabase(serverDbPath, out string dbMsg))
+            string resolvedServerDb = Path.GetFullPath(serverDbPath);
+            if (!scannedDbFullPaths.Contains(resolvedServerDb)
+                && !ServerPassiveSyncService.QuickCheckDatabase(serverDbPath, out string dbMsg))
             {
                 issues.Add(new PreflightIssue(
                     Path.GetFileName(serverDbPath),

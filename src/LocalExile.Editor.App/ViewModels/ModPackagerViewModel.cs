@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using System.Text;
 using System.Windows.Input;
 using LocalExile.Client.AssetPipeline.Codecs;
+using LocalExile.Editor.Core.Diagnostics;
 using LocalExile.Editor.Core.Diff;
 using LocalExile.Editor.Core.Services;
 
@@ -398,7 +399,21 @@ public sealed class ModPackagerViewModel : ViewModelBase, IDisposable
         ConflictItems.Clear();
         SelectedConflictDiffLines.Clear();
         string? otherFolder = string.IsNullOrWhiteSpace(CompareModFolder) ? null : CompareModFolder.Trim();
-        ModConflictReport report = _assets.ModConflicts.Analyze(otherFolder);
+        ModConflictReport report;
+        try
+        {
+            report = _assets.ModConflicts.Analyze(otherFolder);
+        }
+        catch (EditorException ex)
+        {
+            ConflictCount = 0;
+            DriftCount = 0;
+            CleanCount = 0;
+            ConflictSummary = $"Error ({ex.ErrorCode}): {ex.Message}";
+            OnPropertyChanged(nameof(HasNoConflictItems));
+            SelectedConflictItem = null;
+            return new ModConflictReport(otherFolder, 0, 0, 0, ConflictSummary, []);
+        }
 
         foreach (ModConflictItem item in report.Items)
         {
