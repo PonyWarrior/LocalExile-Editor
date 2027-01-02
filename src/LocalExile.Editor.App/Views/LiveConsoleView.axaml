@@ -430,6 +430,22 @@
                        FontFamily="{StaticResource MonoFont}"
                        FontSize="12" />
             </StackPanel>
+
+            <Border Classes="SectionDivider" />
+
+            <!-- SQL Staging Quick Jump (M097) -->
+            <StackPanel Spacing="4">
+              <TextBlock Text="Live Database Staging"
+                         FontSize="12"
+                         FontWeight="SemiBold"
+                         Foreground="{DynamicResource TextPrimary}" />
+              <Button Classes="SubtleButton"
+                      Content="Open SQL Staging (world.db)"
+                      Command="{Binding OpenSqlStagingCommand}"
+                      HorizontalAlignment="Stretch"
+                      HorizontalContentAlignment="Center"
+                      ToolTip.Tip="Jump to Live Client / Server Inspector -> SQL Staging (world.db)" />
+            </StackPanel>
           </StackPanel>
         </ScrollViewer>
       </Border>

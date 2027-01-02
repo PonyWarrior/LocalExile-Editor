@@ -44,6 +44,20 @@ public sealed class DatPatchExportService
     }
 
     /// <summary>
+    /// Returns <c>false</c> for LECE offline-only content-registry tables (<c>NC028</c>),
+    /// such as <c>PassiveSkills</c>, which Waypoint cannot install via <c>.datpatch.json</c>.
+    /// </summary>
+    public static bool IsWaypointDatPatchSupported(string tableName)
+    {
+        if (string.IsNullOrWhiteSpace(tableName))
+        {
+            return false;
+        }
+
+        return !Dat64SchemaRegistry.IsOfflineOnlyTable(tableName.Trim());
+    }
+
+    /// <summary>
     /// Exports a minimal LECE <c>.datpatch.json</c> diff for a single workspace <c>.datc64</c> file.
     /// </summary>
     public DatPatchTableExportResult ExportTablePatch(string virtualPath, string modId = "workspace-mod")

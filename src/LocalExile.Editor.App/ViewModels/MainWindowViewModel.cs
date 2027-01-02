@@ -295,7 +295,12 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
             RunWorkspacePreflight,
             () => _assets.Workspace.ListFiles(limit: 5000, includeStock: false)
                 .Select(static f => f.VirtualPath)
-                .ToList());
+                .ToList(),
+            onOpenSqlStaging: () =>
+            {
+                ActiveSection = EditorWorkspaceSection.LiveInspector;
+                LiveBridge.SelectedTabIndex = 3;
+            });
         CommandPalette = new CommandPaletteViewModel(
             _assets,
             OpenAssetFromPalette,

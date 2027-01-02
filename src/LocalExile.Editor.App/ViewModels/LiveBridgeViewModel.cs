@@ -85,6 +85,16 @@ public sealed partial class LiveBridgeViewModel : ViewModelBase, IDisposable
     private string _stageSqlText = string.Empty;
     private bool _stageSqlReloadAfterApply = true;
     private string _stageSqlResultText = "Enter SQL statements to dry-run or apply against live world.db.";
+    private int _selectedTabIndex;
+    private string _diagnosticsResultText = "Run a LECE diagnostic endpoint (/drift, /panels, /tabs, /results, /logs, /stats, /packets), /wait, or /screenshot.";
+    private string _logsLimitText = "200";
+    private string _waitConditionText = "in_game";
+    private string _waitValueText = string.Empty;
+    private string _waitTimeoutMsText = "5000";
+    private bool _screenshotIncludeOverlay = true;
+    private string _screenshotTimeoutMsText = "3000";
+    private string _screenshotPathText = string.Empty;
+    private string _screenshotSummaryText = "No screenshot captured yet.";
 
     public LiveBridgeViewModel(
         LiveMcpOptions? liveOptions = null,
@@ -139,6 +149,15 @@ public sealed partial class LiveBridgeViewModel : ViewModelBase, IDisposable
         InspectEntityCommand = new AsyncRelayCommand(() => InspectEntityAsync(), onError: reportError);
         DryRunStageSqlCommand = new AsyncRelayCommand(() => StageSqlAsync(dryRun: true), onError: reportError);
         ApplyStageSqlCommand = new AsyncRelayCommand(() => StageSqlAsync(dryRun: false), () => AllowWrites, reportError);
+        RefreshLeceDriftCommand = new AsyncRelayCommand(() => FetchLeceDiagnosticAsync("/drift", "drift"), onError: reportError);
+        RefreshLecePanelsCommand = new AsyncRelayCommand(() => FetchLeceDiagnosticAsync("/panels", "panels"), onError: reportError);
+        RefreshLeceTabsCommand = new AsyncRelayCommand(() => FetchLeceDiagnosticAsync("/tabs", "tabs"), onError: reportError);
+        RefreshLeceResultsCommand = new AsyncRelayCommand(() => FetchLeceDiagnosticAsync("/results", "results"), onError: reportError);
+        RefreshLeceLogsCommand = new AsyncRelayCommand(() => RefreshLeceLogsAsync(), onError: reportError);
+        RefreshLeceStatsCommand = new AsyncRelayCommand(() => FetchLeceDiagnosticAsync("/stats", "stats"), onError: reportError);
+        RefreshLecePacketsCommand = new AsyncRelayCommand(() => FetchLeceDiagnosticAsync("/packets", "packets"), onError: reportError);
+        WaitLeceConditionCommand = new AsyncRelayCommand(() => WaitLeceConditionAsync(), onError: reportError);
+        CaptureLeceScreenshotCommand = new AsyncRelayCommand(() => CaptureLeceScreenshotAsync(), onError: reportError);
     }
 
     public bool AllowWrites { get; }
@@ -213,6 +232,16 @@ public sealed partial class LiveBridgeViewModel : ViewModelBase, IDisposable
     public string StageSqlText { get => _stageSqlText; set => SetField(ref _stageSqlText, value); }
     public bool StageSqlReloadAfterApply { get => _stageSqlReloadAfterApply; set => SetField(ref _stageSqlReloadAfterApply, value); }
     public string StageSqlResultText { get => _stageSqlResultText; private set => SetField(ref _stageSqlResultText, value); }
+    public int SelectedTabIndex { get => _selectedTabIndex; set => SetField(ref _selectedTabIndex, value); }
+    public string DiagnosticsResultText { get => _diagnosticsResultText; private set => SetField(ref _diagnosticsResultText, value); }
+    public string LogsLimitText { get => _logsLimitText; set => SetField(ref _logsLimitText, value); }
+    public string WaitConditionText { get => _waitConditionText; set => SetField(ref _waitConditionText, value); }
+    public string WaitValueText { get => _waitValueText; set => SetField(ref _waitValueText, value); }
+    public string WaitTimeoutMsText { get => _waitTimeoutMsText; set => SetField(ref _waitTimeoutMsText, value); }
+    public bool ScreenshotIncludeOverlay { get => _screenshotIncludeOverlay; set => SetField(ref _screenshotIncludeOverlay, value); }
+    public string ScreenshotTimeoutMsText { get => _screenshotTimeoutMsText; set => SetField(ref _screenshotTimeoutMsText, value); }
+    public string ScreenshotPathText { get => _screenshotPathText; set => SetField(ref _screenshotPathText, value); }
+    public string ScreenshotSummaryText { get => _screenshotSummaryText; private set => SetField(ref _screenshotSummaryText, value); }
 
     public LivePlayerEntry? SelectedLivePlayer
     {
@@ -272,6 +301,15 @@ public sealed partial class LiveBridgeViewModel : ViewModelBase, IDisposable
     public ICommand InspectEntityCommand { get; }
     public ICommand DryRunStageSqlCommand { get; }
     public ICommand ApplyStageSqlCommand { get; }
+    public ICommand RefreshLeceDriftCommand { get; }
+    public ICommand RefreshLecePanelsCommand { get; }
+    public ICommand RefreshLeceTabsCommand { get; }
+    public ICommand RefreshLeceResultsCommand { get; }
+    public ICommand RefreshLeceLogsCommand { get; }
+    public ICommand RefreshLeceStatsCommand { get; }
+    public ICommand RefreshLecePacketsCommand { get; }
+    public ICommand WaitLeceConditionCommand { get; }
+    public ICommand CaptureLeceScreenshotCommand { get; }
 
     public async Task ConnectAsync(CancellationToken ct = default)
     {
@@ -797,6 +835,263 @@ public sealed partial class LiveBridgeViewModel : ViewModelBase, IDisposable
         {
             // Ignore transient read error while Gateway writes its new token file.
         }
+    }
+
+    public async Task<JsonNode?> FetchLeceDiagnosticAsync(string relativePath, string label, CancellationToken ct = default)
+    {
+        (CancellationTokenSource linkedCts, long generation) = BeginOperation(ct);
+        using (linkedCts)
+        {
+            CancellationToken token = linkedCts.Token;
+            if (token.IsCancellationRequested)
+            {
+                return null;
+            }
+
+            (LiveEndpointConfig? clientEp, _, _, _, _) = ResolveCurrentEndpoints();
+            if (clientEp is null)
+            {
+                RunOnUiThread(() => StatusMessage = $"Configure LECE client endpoint before querying {relativePath}.");
+                return null;
+            }
+
+            try
+            {
+                using var bridge = new LiveBridgeClient(clientEp, null);
+                JsonNode? resp = await bridge.GetClientJsonAsync(relativePath, token).ConfigureAwait(false);
+                if (!IsCurrentGeneration(generation) || token.IsCancellationRequested)
+                {
+                    return null;
+                }
+
+                string json = resp?.ToJsonString(PrettyJson) ?? "{}";
+                RunOnUiThread(() =>
+                {
+                    if (!IsCurrentGeneration(generation))
+                    {
+                        return;
+                    }
+
+                    DiagnosticsResultText = json;
+                    LiveDetailsText = json;
+                    AppendEventLogCore($"[LECE {label.ToUpperInvariant()}] GET {relativePath}");
+                    StatusMessage = $"Fetched LECE {label} ({relativePath}).";
+                });
+                return resp;
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+                return null;
+            }
+            catch (Exception ex)
+            {
+                if (IsCurrentGeneration(generation))
+                {
+                    RunOnUiThread(() =>
+                    {
+                        string msg = $"LECE {label} ({relativePath}) failed: {ex.Message}";
+                        DiagnosticsResultText = msg;
+                        StatusMessage = msg;
+                    });
+                }
+
+                return null;
+            }
+        }
+    }
+
+    public Task<JsonNode?> RefreshLeceLogsAsync(int? limitOverride = null, CancellationToken ct = default)
+    {
+        int? limit = limitOverride;
+        if (!limit.HasValue && int.TryParse(LogsLimitText?.Trim(), out int parsed) && parsed > 0)
+        {
+            limit = parsed;
+        }
+
+        string path = limit.HasValue ? $"/logs?limit={limit.Value}" : "/logs";
+        return FetchLeceDiagnosticAsync(path, "logs", ct);
+    }
+
+    public async Task<JsonNode?> WaitLeceConditionAsync(CancellationToken ct = default)
+    {
+        string condition = (WaitConditionText ?? string.Empty).Trim();
+        if (string.IsNullOrEmpty(condition))
+        {
+            RunOnUiThread(() => StatusMessage = "Enter a LECE wait condition (e.g. in_game, area, mod_loaded).");
+            return null;
+        }
+
+        (CancellationTokenSource linkedCts, long generation) = BeginOperation(ct);
+        using (linkedCts)
+        {
+            CancellationToken token = linkedCts.Token;
+            if (token.IsCancellationRequested)
+            {
+                return null;
+            }
+
+            (LiveEndpointConfig? clientEp, _, _, _, _) = ResolveCurrentEndpoints();
+            if (clientEp is null)
+            {
+                RunOnUiThread(() => StatusMessage = "Configure LECE client endpoint before waiting on a condition.");
+                return null;
+            }
+
+            var body = new JsonObject { ["condition"] = condition };
+            if (!string.IsNullOrWhiteSpace(WaitValueText))
+            {
+                body["value"] = WaitValueText.Trim();
+            }
+
+            if (int.TryParse(WaitTimeoutMsText?.Trim(), out int timeoutMs) && timeoutMs > 0)
+            {
+                body["timeoutMs"] = Math.Clamp(timeoutMs, 50, 60_000);
+            }
+
+            try
+            {
+                using var bridge = new LiveBridgeClient(clientEp, null);
+                JsonNode? resp = await bridge.PostClientJsonAsync("/wait", body, token).ConfigureAwait(false);
+                if (!IsCurrentGeneration(generation) || token.IsCancellationRequested)
+                {
+                    return null;
+                }
+
+                string json = resp?.ToJsonString(PrettyJson) ?? "{}";
+                RunOnUiThread(() =>
+                {
+                    if (!IsCurrentGeneration(generation))
+                    {
+                        return;
+                    }
+
+                    DiagnosticsResultText = json;
+                    LiveDetailsText = json;
+                    AppendEventLogCore($"[LECE WAIT] {condition}");
+                    StatusMessage = $"LECE wait '{condition}' completed.";
+                });
+                return resp;
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+                return null;
+            }
+            catch (Exception ex)
+            {
+                if (IsCurrentGeneration(generation))
+                {
+                    RunOnUiThread(() =>
+                    {
+                        string msg = $"LECE wait '{condition}' failed: {ex.Message}";
+                        DiagnosticsResultText = msg;
+                        StatusMessage = msg;
+                    });
+                }
+
+                return null;
+            }
+        }
+    }
+
+    public async Task<JsonNode?> CaptureLeceScreenshotAsync(CancellationToken ct = default)
+    {
+        (CancellationTokenSource linkedCts, long generation) = BeginOperation(ct);
+        using (linkedCts)
+        {
+            CancellationToken token = linkedCts.Token;
+            if (token.IsCancellationRequested)
+            {
+                return null;
+            }
+
+            (LiveEndpointConfig? clientEp, _, _, _, _) = ResolveCurrentEndpoints();
+            if (clientEp is null)
+            {
+                RunOnUiThread(() => StatusMessage = "Configure LECE client endpoint before capturing a screenshot.");
+                return null;
+            }
+
+            var body = new JsonObject
+            {
+                ["includeOverlay"] = ScreenshotIncludeOverlay,
+            };
+            if (int.TryParse(ScreenshotTimeoutMsText?.Trim(), out int timeoutMs) && timeoutMs > 0)
+            {
+                body["timeoutMs"] = Math.Clamp(timeoutMs, 50, 60_000);
+            }
+
+            if (!string.IsNullOrWhiteSpace(ScreenshotPathText))
+            {
+                body["path"] = ScreenshotPathText.Trim();
+            }
+
+            try
+            {
+                using var bridge = new LiveBridgeClient(clientEp, null);
+                JsonNode? resp = await bridge.PostClientJsonAsync("/screenshot", body, token).ConfigureAwait(false);
+                if (!IsCurrentGeneration(generation) || token.IsCancellationRequested)
+                {
+                    return null;
+                }
+
+                string summary = BuildScreenshotSummary(resp);
+                string json = resp?.ToJsonString(PrettyJson) ?? "{}";
+                RunOnUiThread(() =>
+                {
+                    if (!IsCurrentGeneration(generation))
+                    {
+                        return;
+                    }
+
+                    ScreenshotSummaryText = summary;
+                    DiagnosticsResultText = json;
+                    LiveDetailsText = json;
+                    AppendEventLogCore($"[LECE SCREENSHOT] {summary}");
+                    StatusMessage = summary;
+                });
+                return resp;
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+                return null;
+            }
+            catch (Exception ex)
+            {
+                if (IsCurrentGeneration(generation))
+                {
+                    RunOnUiThread(() =>
+                    {
+                        string msg = $"LECE screenshot failed: {ex.Message}";
+                        ScreenshotSummaryText = msg;
+                        DiagnosticsResultText = msg;
+                        StatusMessage = msg;
+                    });
+                }
+
+                return null;
+            }
+        }
+    }
+
+    private static string BuildScreenshotSummary(JsonNode? resp)
+    {
+        if (resp is JsonObject obj)
+        {
+            string? path = obj["path"]?.ToString();
+            if (!string.IsNullOrWhiteSpace(path))
+            {
+                return $"Captured screenshot -> {path}";
+            }
+
+            string? b64 = obj["pngBase64"]?.ToString() ?? obj["imageBase64"]?.ToString() ?? obj["data"]?.ToString();
+            if (!string.IsNullOrWhiteSpace(b64))
+            {
+                int approxBytes = (b64.Length * 3) / 4;
+                return $"Captured screenshot (base64 PNG, ~{approxBytes} bytes).";
+            }
+        }
+
+        return "Captured screenshot from LECE.";
     }
 
     public void Disconnect()

@@ -66,8 +66,8 @@
       </StackPanel>
     </Border>
 
-    <!-- Tabbed Live Bridge Workspace: Controls/Logs | Players & Entities | Entity Inspector | SQL Staging -->
-    <TabControl Grid.Row="2">
+    <!-- Tabbed Live Bridge Workspace: Controls/Logs | Players & Entities | Entity Inspector | SQL Staging | Diagnostics & Capture -->
+    <TabControl Grid.Row="2" SelectedIndex="{Binding SelectedTabIndex}">
       <!-- Tab 1: Live Controls & SSE Logs -->
       <TabItem Header="Controls &amp; Logs">
         <Grid Margin="0,8,0,0">
@@ -342,6 +342,62 @@
                    AcceptsReturn="True"
                    FontFamily="{StaticResource MonoFont}"
                    Text="{Binding StageSqlResultText}"
+                   Background="{DynamicResource SurfaceCanvas}"
+                   Foreground="{DynamicResource TextPrimary}" />
+        </Grid>
+      </TabItem>
+
+      <!-- Tab 5: LECE Diagnostics & Capture (M092, M094, M095, M096, M098) -->
+      <TabItem Header="Diagnostics &amp; Capture">
+        <Grid Margin="0,8,0,0" RowDefinitions="Auto,8,Auto,8,*">
+          <Border Grid.Row="0"
+                  Background="{DynamicResource SurfaceRaised}"
+                  BorderBrush="{DynamicResource BorderSubtle}"
+                  BorderThickness="1"
+                  CornerRadius="4"
+                  Padding="8">
+            <StackPanel Spacing="6">
+              <TextBlock Text="LECE Inspection &amp; Drift Diagnostics" FontWeight="SemiBold" Foreground="{DynamicResource AccentFg}" />
+              <WrapPanel Orientation="Horizontal">
+                <Button Classes="SubtleButton" Content="Drift (/drift)" Command="{Binding RefreshLeceDriftCommand}" Margin="0,0,6,4" />
+                <Button Classes="SubtleButton" Content="Panels (/panels)" Command="{Binding RefreshLecePanelsCommand}" Margin="0,0,6,4" />
+                <Button Classes="SubtleButton" Content="Tabs (/tabs)" Command="{Binding RefreshLeceTabsCommand}" Margin="0,0,6,4" />
+                <Button Classes="SubtleButton" Content="Results (/results)" Command="{Binding RefreshLeceResultsCommand}" Margin="0,0,6,4" />
+                <Button Classes="SubtleButton" Content="Stats (/stats)" Command="{Binding RefreshLeceStatsCommand}" Margin="0,0,6,4" />
+                <Button Classes="SubtleButton" Content="Packets (/packets)" Command="{Binding RefreshLecePacketsCommand}" Margin="0,0,10,4" />
+                <TextBox Width="70" Margin="0,0,6,4" PlaceholderText="Limit…" Text="{Binding LogsLimitText}" ToolTip.Tip="Max LECE log entries to fetch" />
+                <Button Classes="SubtleButton" Content="Logs (/logs)" Command="{Binding RefreshLeceLogsCommand}" Margin="0,0,0,4" />
+              </WrapPanel>
+            </StackPanel>
+          </Border>
+
+          <Border Grid.Row="2"
+                  Background="{DynamicResource SurfaceRaised}"
+                  BorderBrush="{DynamicResource BorderSubtle}"
+                  BorderThickness="1"
+                  CornerRadius="4"
+                  Padding="8">
+            <StackPanel Spacing="6">
+              <TextBlock Text="Wait Condition &amp; Screenshot Capture" FontWeight="SemiBold" Foreground="{DynamicResource SuccessFg}" />
+              <WrapPanel Orientation="Horizontal">
+                <TextBox Width="150" Margin="0,0,6,4" PlaceholderText="Condition (in_game)…" Text="{Binding WaitConditionText}" />
+                <TextBox Width="140" Margin="0,0,6,4" PlaceholderText="Value (optional)…" Text="{Binding WaitValueText}" />
+                <TextBox Width="90" Margin="0,0,6,4" PlaceholderText="Timeout ms…" Text="{Binding WaitTimeoutMsText}" />
+                <Button Classes="PrimaryButton" Content="Wait (/wait)" Command="{Binding WaitLeceConditionCommand}" Margin="0,0,14,4" />
+                <CheckBox Content="Include overlay" IsChecked="{Binding ScreenshotIncludeOverlay}" Margin="0,0,8,4" VerticalAlignment="Center" />
+                <TextBox Width="80" Margin="0,0,6,4" PlaceholderText="Timeout ms…" Text="{Binding ScreenshotTimeoutMsText}" />
+                <TextBox Width="150" Margin="0,0,6,4" PlaceholderText="Filename (optional)…" Text="{Binding ScreenshotPathText}" />
+                <Button Classes="PrimaryButton" Content="Screenshot (/screenshot)" Command="{Binding CaptureLeceScreenshotCommand}" Margin="0,0,0,4" />
+              </WrapPanel>
+              <TextBlock Text="{Binding ScreenshotSummaryText}" Foreground="{DynamicResource TextSecondary}" FontSize="11" />
+            </StackPanel>
+          </Border>
+
+          <TextBox Grid.Row="4"
+                   IsReadOnly="True"
+                   AcceptsReturn="True"
+                   FontFamily="{StaticResource MonoFont}"
+                   Text="{Binding DiagnosticsResultText}"
                    Background="{DynamicResource SurfaceCanvas}"
                    Foreground="{DynamicResource TextPrimary}" />
         </Grid>

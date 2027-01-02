@@ -153,37 +153,63 @@ public sealed class ModPackagerService
         int datPatchTableCount = 0;
 
         // 3. Optional .datc64 -> minimal LECE .datpatch.json conversion.
+        // Skip LECE offline-only content-registry tables (NC028, e.g. PassiveSkills) so
+        // Waypoint validation passes and raw .datc64 overlays stay in nativeClient.replaces.
         if (request.ConvertDatToPatchJson)
         {
             DatPatchBundleExportResult patchBundle = _datPatchExport.ExportAllModifiedTables(modId);
             if (patchBundle.TableCount > 0)
             {
-                string patchRelPath = $"client/patches/{modId}.datpatch.json";
-                string patchFullPath = Path.Combine(stagingFolder, patchRelPath.Replace('/', Path.DirectorySeparatorChar));
-                Directory.CreateDirectory(Path.GetDirectoryName(patchFullPath)!);
-                File.WriteAllText(patchFullPath, patchBundle.Json, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
-
-                datPatchPaths.Add(patchRelPath);
-                datPatchTableCount = patchBundle.TableCount;
+                var supportedTables = new Dictionary<string, DatTablePatch>(StringComparer.OrdinalIgnoreCase);
 
                 foreach (DatPatchTableExportResult tbl in patchBundle.Tables)
                 {
-                    if (tbl.Document is not null)
+                    if (tbl.Document is null || !tbl.Document.Tables.TryGetValue(tbl.TableName, out DatTablePatch? patch))
                     {
-                        convertedDatPaths.Add(tbl.VirtualPath);
+                        continue;
                     }
+
+                    if (!DatPatchExportService.IsWaypointDatPatchSupported(tbl.TableName))
+                    {
+                        warnings.Add(new PreflightIssue(
+                            tbl.VirtualPath,
+                            "warning",
+                            $"PKG_DATPATCH_NC028_SKIPPED: Content registry table '{tbl.TableName}' is offline-only in LECE (NC028) and cannot be installed by Waypoint via .datpatch.json; keeping raw overlay '{tbl.VirtualPath}' in nativeClient.replaces."));
+                        continue;
+                    }
+
+                    supportedTables[tbl.TableName] = patch;
+                    convertedDatPaths.Add(tbl.VirtualPath);
                 }
 
-                foreach (KeyValuePair<string, DatTablePatch> kv in patchBundle.Document.Tables)
+                if (supportedTables.Count > 0)
                 {
-                    foreach (DatAppendEntry app in kv.Value.Append)
+                    var filteredDoc = new DatPatchDocument
                     {
-                        contentRegistries.Add(new
+                        SchemaVersion = DatPatchDocument.CurrentSchemaVersion,
+                        ModId = patchBundle.ModId,
+                        Tables = supportedTables,
+                    };
+
+                    string patchRelPath = $"client/patches/{modId}.datpatch.json";
+                    string patchFullPath = Path.Combine(stagingFolder, patchRelPath.Replace('/', Path.DirectorySeparatorChar));
+                    Directory.CreateDirectory(Path.GetDirectoryName(patchFullPath)!);
+                    File.WriteAllText(patchFullPath, filteredDoc.ToJson(), new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+
+                    datPatchPaths.Add(patchRelPath);
+                    datPatchTableCount = supportedTables.Count;
+
+                    foreach (KeyValuePair<string, DatTablePatch> kv in supportedTables)
+                    {
+                        foreach (DatAppendEntry app in kv.Value.Append)
                         {
-                            table = kv.Key,
-                            entryId = app.Key,
-                            mode = "append",
-                        });
+                            contentRegistries.Add(new
+                            {
+                                table = kv.Key,
+                                entryId = app.Key,
+                                mode = "append",
+                            });
+                        }
                     }
                 }
             }

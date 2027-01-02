@@ -183,6 +183,7 @@ public sealed class LiveConsoleViewModel : ViewModelBase, IDisposable
     private readonly ILiveConsoleBridge _bridge;
     private readonly Func<PreflightReport> _runPreflight;
     private readonly Func<IReadOnlyList<string>> _getModifiedVirtualPaths;
+    private readonly Action? _onOpenSqlStaging;
     private readonly int _maxLogEntries;
 
     private readonly Queue<LiveLogEntry> _ringBuffer;
@@ -219,11 +220,13 @@ public sealed class LiveConsoleViewModel : ViewModelBase, IDisposable
         ILiveConsoleBridge bridge,
         Func<PreflightReport> runPreflight,
         Func<IReadOnlyList<string>> getModifiedVirtualPaths,
-        int maxLogEntries = DefaultMaxLogEntries)
+        int maxLogEntries = DefaultMaxLogEntries,
+        Action? onOpenSqlStaging = null)
     {
         _bridge = bridge ?? throw new ArgumentNullException(nameof(bridge));
         _runPreflight = runPreflight ?? throw new ArgumentNullException(nameof(runPreflight));
         _getModifiedVirtualPaths = getModifiedVirtualPaths ?? throw new ArgumentNullException(nameof(getModifiedVirtualPaths));
+        _onOpenSqlStaging = onOpenSqlStaging;
         _maxLogEntries = Math.Max(10, maxLogEntries);
         _ringBuffer = new Queue<LiveLogEntry>(_maxLogEntries);
 
@@ -254,6 +257,7 @@ public sealed class LiveConsoleViewModel : ViewModelBase, IDisposable
         });
         ToggleAutoScrollCommand = new RelayCommand(() => IsAutoScrollEnabled = !IsAutoScrollEnabled);
         ClearLogsCommand = new RelayCommand(ClearLogs);
+        OpenSqlStagingCommand = new RelayCommand(() => _onOpenSqlStaging?.Invoke());
         ApplyPresetCommand = new RelayCommand(p =>
         {
             if (p is GmCommandPreset preset)
@@ -453,6 +457,7 @@ public sealed class LiveConsoleViewModel : ViewModelBase, IDisposable
     public ICommand SetSeverityFilterCommand { get; }
     public ICommand ToggleAutoScrollCommand { get; }
     public ICommand ClearLogsCommand { get; }
+    public ICommand OpenSqlStagingCommand { get; }
     public ICommand ApplyPresetCommand { get; }
 
     public event EventHandler<LiveLogEntry>? EntryAppended;
