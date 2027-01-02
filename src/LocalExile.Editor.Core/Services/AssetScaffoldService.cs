@@ -96,7 +96,7 @@ public sealed class AssetScaffoldService
 
     public IReadOnlyList<AssetScaffoldTemplateInfo> ListTemplates() => Templates;
 
-    public AssetOperationResult<AssetScaffoldResult> CreateScaffold(AssetScaffoldRequest request, bool dryRun = false)
+    public AssetOperationResult<AssetScaffoldResult> CreateScaffold(AssetScaffoldRequest request, bool dryRun = false, bool force = false)
     {
         ArgumentNullException.ThrowIfNull(request);
         if (string.IsNullOrWhiteSpace(request.Kind))
@@ -146,6 +146,18 @@ public sealed class AssetScaffoldService
         }
 
         List<string> canonicalPaths = files.Select(f => _session.Workspace.NormalizeVirtualPath(f.VirtualPath)).ToList();
+        if (!force)
+        {
+            List<string> existing = canonicalPaths.Where(p => _session.Workspace.WorkspaceFileExists(p)).ToList();
+            if (existing.Count > 0)
+            {
+                return AssetOperationResult<AssetScaffoldResult>.Failure(
+                    EditorErrorCodes.Conflict,
+                    $"Refusing to overwrite existing workspace file(s) without force: {string.Join(", ", existing)}. Pass force/--force to overwrite.",
+                    dryRun: dryRun);
+            }
+        }
+
         var diffEntries = canonicalPaths.Select(p => new SemanticDiffEntry("added", p, null, "scaffolded")).ToList();
         var diff = new SemanticDiff($"Scaffolded {kind} '{displayName}' ({canonicalPaths.Count} file(s)).", diffEntries);
         var result = new AssetScaffoldResult(kind, request.Id.Trim(), displayName, canonicalPaths, files);

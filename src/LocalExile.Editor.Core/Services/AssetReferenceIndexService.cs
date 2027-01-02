@@ -58,6 +58,13 @@ public sealed class AssetReferenceIndexService
         "data/monstervarieties.datc64",
     ];
 
+    private static readonly string[] PriorityTextDirectories =
+    [
+        "metadata/statdescriptions/",
+        "metadata/passiveskills/",
+        "metadata/items/",
+    ];
+
     private readonly EditorWorkspace _workspace;
     private readonly Dat64SchemaRegistry _schemaRegistry;
 
@@ -162,13 +169,58 @@ public sealed class AssetReferenceIndexService
                 }
             }
 
-            // 3. Scan text/JSON/asset files (workspace + optional stock) using remaining budget
+            // 3. Scan text/JSON/asset files (priority directories first so large archives don't cut off
+            //    metadata/statdescriptions/ alphabetically at MaxFilesToScan).
             if (hits.Count < cap)
             {
-                IReadOnlyList<WorkspaceFileEntry> textFiles = _workspace.ListFilesByExtensions(
-                    TextExtensions,
-                    limit: MaxFilesToScan,
-                    includeStock: includeStock);
+                var seenTextPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var textFiles = new List<WorkspaceFileEntry>();
+
+                foreach (string priorityDir in PriorityTextDirectories)
+                {
+                    if (textFiles.Count >= MaxFilesToScan)
+                    {
+                        break;
+                    }
+
+                    IReadOnlyList<WorkspaceFileEntry> dirMatches = _workspace.ListFilesByExtensions(
+                        TextExtensions,
+                        limit: MaxFilesToScan - textFiles.Count,
+                        includeStock: includeStock,
+                        pathContains: priorityDir);
+
+                    foreach (WorkspaceFileEntry f in dirMatches)
+                    {
+                        if (seenTextPaths.Add(f.VirtualPath))
+                        {
+                            textFiles.Add(f);
+                            if (textFiles.Count >= MaxFilesToScan)
+                            {
+                                break;
+                            }
+                        }
+                    }
+                }
+
+                if (textFiles.Count < MaxFilesToScan)
+                {
+                    IReadOnlyList<WorkspaceFileEntry> generalMatches = _workspace.ListFilesByExtensions(
+                        TextExtensions,
+                        limit: MaxFilesToScan,
+                        includeStock: includeStock);
+
+                    foreach (WorkspaceFileEntry f in generalMatches)
+                    {
+                        if (seenTextPaths.Add(f.VirtualPath))
+                        {
+                            textFiles.Add(f);
+                            if (textFiles.Count >= MaxFilesToScan)
+                            {
+                                break;
+                            }
+                        }
+                    }
+                }
 
                 foreach (WorkspaceFileEntry file in textFiles)
                 {

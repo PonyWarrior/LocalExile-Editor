@@ -96,17 +96,82 @@ public static class SemanticDiffEngine
 
         string[] beforeLines = (beforeText ?? string.Empty).Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n');
         string[] afterLines = (afterText ?? string.Empty).Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n');
+
+        // Trim common prefix and suffix first so LCS runs only on the changed middle slice.
+        int prefix = 0;
+        int minLen = Math.Min(beforeLines.Length, afterLines.Length);
+        while (prefix < minLen && string.Equals(beforeLines[prefix], afterLines[prefix], StringComparison.Ordinal))
+        {
+            prefix++;
+        }
+
+        int beforeEnd = beforeLines.Length;
+        int afterEnd = afterLines.Length;
+        while (beforeEnd > prefix && afterEnd > prefix
+               && string.Equals(beforeLines[beforeEnd - 1], afterLines[afterEnd - 1], StringComparison.Ordinal))
+        {
+            beforeEnd--;
+            afterEnd--;
+        }
+
+        int bLen = beforeEnd - prefix;
+        int aLen = afterEnd - prefix;
         var changes = new List<SemanticDiffEntry>();
 
-        int max = Math.Max(beforeLines.Length, afterLines.Length);
-        for (int i = 0; i < max && changes.Count < maxChanges; i++)
+        if ((long)bLen * aLen <= 250_000L)
         {
-            string? b = i < beforeLines.Length ? beforeLines[i] : null;
-            string? a = i < afterLines.Length ? afterLines[i] : null;
-            if (!string.Equals(b, a, StringComparison.Ordinal))
+            // Standard LCS DP table on the trimmed slice.
+            int[,] dp = new int[bLen + 1, aLen + 1];
+            for (int i = bLen - 1; i >= 0; i--)
             {
-                string kind = b is null ? "added" : a is null ? "removed" : "modified";
-                changes.Add(new SemanticDiffEntry(kind, $"{assetPath}:line:{i + 1}", b, a));
+                for (int j = aLen - 1; j >= 0; j--)
+                {
+                    dp[i, j] = string.Equals(beforeLines[prefix + i], afterLines[prefix + j], StringComparison.Ordinal)
+                        ? dp[i + 1, j + 1] + 1
+                        : Math.Max(dp[i + 1, j], dp[i, j + 1]);
+                }
+            }
+
+            int bi = 0;
+            int aj = 0;
+            while ((bi < bLen || aj < aLen) && changes.Count < maxChanges)
+            {
+                if (bi < bLen && aj < aLen && string.Equals(beforeLines[prefix + bi], afterLines[prefix + aj], StringComparison.Ordinal))
+                {
+                    bi++;
+                    aj++;
+                }
+                else if (bi < bLen && aj < aLen && dp[bi + 1, aj] == dp[bi, aj + 1])
+                {
+                    changes.Add(new SemanticDiffEntry("modified", $"{assetPath}:line:{prefix + aj + 1}", beforeLines[prefix + bi], afterLines[prefix + aj]));
+                    bi++;
+                    aj++;
+                }
+                else if (aj < aLen && (bi == bLen || dp[bi, aj + 1] >= dp[bi + 1, aj]))
+                {
+                    changes.Add(new SemanticDiffEntry("added", $"{assetPath}:line:{prefix + aj + 1}", null, afterLines[prefix + aj]));
+                    aj++;
+                }
+                else
+                {
+                    changes.Add(new SemanticDiffEntry("removed", $"{assetPath}:line:{prefix + bi + 1}", beforeLines[prefix + bi], null));
+                    bi++;
+                }
+            }
+        }
+        else
+        {
+            // Bounded fallback for very large diffs inside the trimmed middle slice.
+            int max = Math.Max(bLen, aLen);
+            for (int i = 0; i < max && changes.Count < maxChanges; i++)
+            {
+                string? b = i < bLen ? beforeLines[prefix + i] : null;
+                string? a = i < aLen ? afterLines[prefix + i] : null;
+                if (!string.Equals(b, a, StringComparison.Ordinal))
+                {
+                    string kind = b is null ? "added" : a is null ? "removed" : "modified";
+                    changes.Add(new SemanticDiffEntry(kind, $"{assetPath}:line:{prefix + i + 1}", b, a));
+                }
             }
         }
 

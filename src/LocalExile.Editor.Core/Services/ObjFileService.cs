@@ -107,7 +107,9 @@ public sealed class ObjFileService
                 },
                 out IReadOnlyList<AssetDiagnostic> inheritDiags);
 
-            diags.AddRange(inheritDiags.Select(d => EditorDiagnostic.FromAssetDiagnostic(d, canonical)));
+            diags.AddRange(inheritDiags
+                .Where(static d => !(d.Code == "OBJ003" && IsNothingParentReference(d.AssetPath ?? string.Empty)))
+                .Select(d => EditorDiagnostic.FromAssetDiagnostic(d, canonical)));
             if (resolved is not null)
             {
                 effective = resolved;
@@ -161,6 +163,11 @@ public sealed class ObjFileService
 
             foreach (string parent in doc.Extends)
             {
+                if (IsNothingParentReference(parent))
+                {
+                    continue;
+                }
+
                 string parentPath = ResolveParentPath(norm, parent);
                 Walk(parentPath, visiting);
             }
@@ -335,8 +342,21 @@ public sealed class ObjFileService
             case "remove_key":
             {
                 string key = RequireNonEmpty(req.Key, "key");
-                entries = RemoveEntry(entries, req.Section, e => (e is ObjKeyValueEntry kv && string.Equals(kv.Key, key, StringComparison.Ordinal))
-                                                              || (e is ObjScriptEntry sc && string.Equals(sc.Key, key, StringComparison.Ordinal)));
+                bool removed = false;
+                entries = RemoveEntry(
+                    entries,
+                    req.Section,
+                    e => (e is ObjKeyValueEntry kv && string.Equals(kv.Key, key, StringComparison.Ordinal))
+                         || (e is ObjScriptEntry sc && string.Equals(sc.Key, key, StringComparison.Ordinal)),
+                    out removed);
+                if (!removed)
+                {
+                    string location = string.IsNullOrWhiteSpace(req.Section) ? key : $"{req.Section}.{key}";
+                    return AssetOperationResult<ObjInspectResult>.Failure(
+                        EditorErrorCodes.NotFound,
+                        $"Key '{location}' was not found in '{canonical}'.",
+                        dryRun: dryRun);
+                }
                 break;
             }
 
@@ -365,10 +385,21 @@ public sealed class ObjFileService
             case "add_section":
             {
                 string sectionName = RequireNonEmpty(req.Section, "section");
-                if (!entries.Any(e => e is ObjSectionEntry s && string.Equals(s.Name, sectionName, StringComparison.Ordinal)))
+                string[] pathParts = SplitSectionPath(sectionName);
+                if (pathParts.Length == 0)
                 {
-                    entries.Add(new ObjSectionEntry(sectionName, []));
+                    throw new EditorException(EditorErrorCodes.InvalidArgument, "'section' is required.");
                 }
+
+                if (SectionExists(entries, pathParts))
+                {
+                    return AssetOperationResult<ObjInspectResult>.Failure(
+                        EditorErrorCodes.Conflict,
+                        $"Section '{sectionName}' already exists in '{canonical}'.",
+                        dryRun: dryRun);
+                }
+
+                entries = EnsureSectionPath(entries, pathParts);
                 break;
             }
 
@@ -385,7 +416,14 @@ public sealed class ObjFileService
             case "remove_extends":
             {
                 string parent = RequireNonEmpty(req.ParentPath, "parentPath");
-                extends.RemoveAll(p => string.Equals(p, parent, StringComparison.OrdinalIgnoreCase));
+                int removedCount = extends.RemoveAll(p => string.Equals(p, parent, StringComparison.OrdinalIgnoreCase));
+                if (removedCount == 0)
+                {
+                    return AssetOperationResult<ObjInspectResult>.Failure(
+                        EditorErrorCodes.NotFound,
+                        $"Parent '{parent}' was not found in extends list of '{canonical}'.",
+                        dryRun: dryRun);
+                }
                 break;
             }
 
@@ -420,7 +458,8 @@ public sealed class ObjFileService
 
     private static List<ObjEntry> UpsertEntry(List<ObjEntry> root, string? sectionName, ObjEntry replacement, Predicate<ObjEntry> match)
     {
-        if (string.IsNullOrWhiteSpace(sectionName))
+        string[] parts = SplitSectionPath(sectionName);
+        if (parts.Length == 0)
         {
             int idx = root.FindIndex(match);
             if (idx >= 0) root[idx] = replacement;
@@ -428,40 +467,139 @@ public sealed class ObjFileService
             return root;
         }
 
-        int secIdx = root.FindIndex(e => e is ObjSectionEntry s && string.Equals(s.Name, sectionName, StringComparison.Ordinal));
-        if (secIdx >= 0 && root[secIdx] is ObjSectionEntry existing)
+        return UpsertEntryAtPath(root, parts, 0, replacement, match);
+    }
+
+    private static List<ObjEntry> UpsertEntryAtPath(List<ObjEntry> current, string[] parts, int depth, ObjEntry replacement, Predicate<ObjEntry> match)
+    {
+        string seg = parts[depth];
+        int secIdx = current.FindIndex(e => e is ObjSectionEntry s && string.Equals(s.Name, seg, StringComparison.Ordinal));
+        bool isLeaf = depth == parts.Length - 1;
+
+        if (secIdx >= 0 && current[secIdx] is ObjSectionEntry existing)
         {
             var children = existing.Entries.ToList();
-            int cIdx = children.FindIndex(match);
-            if (cIdx >= 0) children[cIdx] = replacement;
-            else children.Add(replacement);
-            root[secIdx] = existing with { Entries = children };
+            if (isLeaf)
+            {
+                int cIdx = children.FindIndex(match);
+                if (cIdx >= 0) children[cIdx] = replacement;
+                else children.Add(replacement);
+            }
+            else
+            {
+                children = UpsertEntryAtPath(children, parts, depth + 1, replacement, match);
+            }
+
+            current[secIdx] = existing with { Entries = children };
         }
         else
         {
-            root.Add(new ObjSectionEntry(sectionName, [replacement]));
+            List<ObjEntry> children = isLeaf
+                ? [replacement]
+                : UpsertEntryAtPath([], parts, depth + 1, replacement, match);
+            current.Add(new ObjSectionEntry(seg, children));
         }
 
-        return root;
+        return current;
     }
 
-    private static List<ObjEntry> RemoveEntry(List<ObjEntry> root, string? sectionName, Predicate<ObjEntry> match)
+    private static List<ObjEntry> RemoveEntry(List<ObjEntry> root, string? sectionName, Predicate<ObjEntry> match, out bool removed)
     {
-        if (string.IsNullOrWhiteSpace(sectionName))
+        string[] parts = SplitSectionPath(sectionName);
+        if (parts.Length == 0)
         {
-            root.RemoveAll(match);
+            removed = root.RemoveAll(match) > 0;
             return root;
         }
 
-        int secIdx = root.FindIndex(e => e is ObjSectionEntry s && string.Equals(s.Name, sectionName, StringComparison.Ordinal));
-        if (secIdx >= 0 && root[secIdx] is ObjSectionEntry existing)
+        return RemoveEntryAtPath(root, parts, 0, match, out removed);
+    }
+
+    private static List<ObjEntry> RemoveEntryAtPath(List<ObjEntry> current, string[] parts, int depth, Predicate<ObjEntry> match, out bool removed)
+    {
+        removed = false;
+        string seg = parts[depth];
+        int secIdx = current.FindIndex(e => e is ObjSectionEntry s && string.Equals(s.Name, seg, StringComparison.Ordinal));
+        if (secIdx < 0 || current[secIdx] is not ObjSectionEntry existing)
         {
-            var children = existing.Entries.ToList();
-            children.RemoveAll(match);
-            root[secIdx] = existing with { Entries = children };
+            return current;
         }
 
-        return root;
+        var children = existing.Entries.ToList();
+        if (depth == parts.Length - 1)
+        {
+            removed = children.RemoveAll(match) > 0;
+        }
+        else
+        {
+            children = RemoveEntryAtPath(children, parts, depth + 1, match, out removed);
+        }
+
+        if (removed)
+        {
+            current[secIdx] = existing with { Entries = children };
+        }
+
+        return current;
+    }
+
+    private static bool SectionExists(IReadOnlyList<ObjEntry> root, string[] parts)
+    {
+        IReadOnlyList<ObjEntry> current = root;
+        foreach (string seg in parts)
+        {
+            ObjSectionEntry? found = current.OfType<ObjSectionEntry>()
+                .FirstOrDefault(s => string.Equals(s.Name, seg, StringComparison.Ordinal));
+            if (found is null)
+            {
+                return false;
+            }
+
+            current = found.Entries;
+        }
+
+        return true;
+    }
+
+    private static List<ObjEntry> EnsureSectionPath(List<ObjEntry> current, string[] parts, int depth = 0)
+    {
+        string seg = parts[depth];
+        int secIdx = current.FindIndex(e => e is ObjSectionEntry s && string.Equals(s.Name, seg, StringComparison.Ordinal));
+        bool isLeaf = depth == parts.Length - 1;
+
+        if (secIdx >= 0 && current[secIdx] is ObjSectionEntry existing)
+        {
+            if (!isLeaf)
+            {
+                var children = EnsureSectionPath(existing.Entries.ToList(), parts, depth + 1);
+                current[secIdx] = existing with { Entries = children };
+            }
+        }
+        else
+        {
+            List<ObjEntry> children = isLeaf ? [] : EnsureSectionPath([], parts, depth + 1);
+            current.Add(new ObjSectionEntry(seg, children));
+        }
+
+        return current;
+    }
+
+    private static string[] SplitSectionPath(string? sectionName)
+    {
+        if (string.IsNullOrWhiteSpace(sectionName))
+        {
+            return [];
+        }
+
+        return sectionName.Split('.', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+    }
+
+    private static bool IsNothingParentReference(string parentRef)
+    {
+        string normalized = parentRef.Replace('\\', '/').Trim().TrimStart('/');
+        string fileName = Path.GetFileNameWithoutExtension(normalized);
+        return string.Equals(normalized, "nothing", StringComparison.OrdinalIgnoreCase)
+               || string.Equals(fileName, "nothing", StringComparison.OrdinalIgnoreCase);
     }
 
     private static IReadOnlyList<ObjEntryDto> ToDtos(IReadOnlyList<ObjEntry> entries)

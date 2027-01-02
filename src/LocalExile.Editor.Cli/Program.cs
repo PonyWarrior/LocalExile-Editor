@@ -171,7 +171,7 @@ public static class Program
 
     private static readonly HashSet<string> KnownBoolFlags = new(StringComparer.OrdinalIgnoreCase)
     {
-        "allow-writes", "read-only", "dry-run", "json", "fail-on-warning",
+        "allow-writes", "read-only", "dry-run", "json", "fail-on-warning", "force",
         "resolve-inheritance", "bidirectional", "create-passive-row", "remove", "revert-broken",
         "zip", "no-dat-patch", "allow-delete-workspace-only", "no-stock", "allow-insert",
         "help", "h",

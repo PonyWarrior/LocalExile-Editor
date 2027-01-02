@@ -205,6 +205,12 @@ public sealed class ModPackagerService
         }
 
         // 5. Emit mod.json manifest.
+        // Declare every non-namespaced overlay file in nativeClient.replaces so LECE nativemods.exe
+        // passes PAY003 without triggering PAY004 warnings on Mods/<id>/ paths.
+        List<string> replacesPaths = packagedAssets
+            .Where(p => !IsModNamespacedPath(p, modId))
+            .ToList();
+
         var manifest = new
         {
             id = modId,
@@ -222,6 +228,7 @@ public sealed class ModPackagerService
                 required = false,
                 payloadDir = "client/overlay",
                 overlays = packagedAssets,
+                replaces = replacesPaths,
                 patches = datPatchPaths,
                 contentRegistries,
             },
@@ -285,6 +292,30 @@ public sealed class ModPackagerService
 
         return normalized.EndsWith(".bak", StringComparison.OrdinalIgnoreCase)
             || normalized.Contains(".tmp.", StringComparison.OrdinalIgnoreCase);
+    }
+
+    internal static bool IsModNamespacedPath(string virtualPath, string modId)
+    {
+        string normalized = virtualPath.Replace('\\', '/').Trim().TrimStart('/');
+        string[] parts = normalized.Split('/', StringSplitOptions.RemoveEmptyEntries);
+
+        var allowedNamespaces = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { modId };
+        int dash = modId.LastIndexOf('-');
+        if (dash >= 0 && dash + 1 < modId.Length)
+        {
+            allowedNamespaces.Add(modId[(dash + 1)..]);
+        }
+
+        for (int i = 0; i < parts.Length - 2; i++)
+        {
+            if (parts[i].Equals("mods", StringComparison.OrdinalIgnoreCase)
+                && allowedNamespaces.Contains(parts[i + 1]))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static string SanitizeModId(string? raw)

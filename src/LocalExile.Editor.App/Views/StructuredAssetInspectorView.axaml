@@ -14,6 +14,7 @@
         <Button Classes="SubtleButton" Content="Validate" Command="{Binding ValidateAssetCommand}" />
         <Button Classes="SubtleButton" Content="Validate GEAL" Command="{Binding ValidateGealCommand}" />
         <Button Classes="SubtleButton" Content="Refresh" Command="{Binding RefreshAssetsCommand}" />
+        <CheckBox Content="Resolve Inheritance" IsChecked="{Binding ResolveInheritance}" Foreground="{DynamicResource TextSecondary}" FontSize="12" VerticalAlignment="Center" />
         <CheckBox Content="Dry Run" IsChecked="{Binding IsDryRunPreview}" Foreground="{DynamicResource TextSecondary}" FontSize="12" VerticalAlignment="Center" />
         <TextBlock Text="{Binding StatusMessage}"
                    Foreground="{DynamicResource InfoFg}"
@@ -39,21 +40,37 @@
               Background="{DynamicResource SurfaceRaised}"
               BorderBrush="{DynamicResource BorderSubtle}"
               BorderThickness="1"
-              CornerRadius="4">
-        <ListBox ItemsSource="{Binding Assets}"
-                 SelectedItem="{Binding SelectedAsset}"
-                 Background="Transparent"
-                 ScrollViewer.HorizontalScrollBarVisibility="Auto">
-          <ListBox.ItemTemplate>
-            <DataTemplate>
-              <TextBlock Text="{Binding VirtualPath}"
-                         ToolTip.Tip="{Binding VirtualPath}"
-                         Foreground="{DynamicResource TextPrimary}"
-                         FontSize="12"
-                         TextTrimming="CharacterEllipsis" />
-            </DataTemplate>
-          </ListBox.ItemTemplate>
-        </ListBox>
+              CornerRadius="4"
+              Padding="4">
+        <DockPanel>
+          <Expander DockPanel.Dock="Bottom"
+                    Header="New Scaffold"
+                    IsExpanded="False"
+                    Margin="0,6,0,0"
+                    Foreground="{DynamicResource TextPrimary}">
+            <StackPanel Spacing="4" Margin="0,4,0,0">
+              <ComboBox ItemsSource="{Binding ScaffoldKinds}" SelectedItem="{Binding ScaffoldKind}" HorizontalAlignment="Stretch" />
+              <TextBox PlaceholderText="ID (e.g. my_entity)…" Text="{Binding ScaffoldId}" />
+              <TextBox PlaceholderText="Display Name…" Text="{Binding ScaffoldDisplayName}" />
+              <CheckBox Content="Overwrite existing (--force)" IsChecked="{Binding ScaffoldForce}" Foreground="{DynamicResource TextSecondary}" FontSize="11" />
+              <Button Classes="PrimaryButton" Content="Scaffold Overlay" Command="{Binding ScaffoldAssetCommand}" HorizontalAlignment="Stretch" />
+            </StackPanel>
+          </Expander>
+          <ListBox ItemsSource="{Binding Assets}"
+                   SelectedItem="{Binding SelectedAsset}"
+                   Background="Transparent"
+                   ScrollViewer.HorizontalScrollBarVisibility="Auto">
+            <ListBox.ItemTemplate>
+              <DataTemplate>
+                <TextBlock Text="{Binding VirtualPath}"
+                           ToolTip.Tip="{Binding VirtualPath}"
+                           Foreground="{DynamicResource TextPrimary}"
+                           FontSize="12"
+                           TextTrimming="CharacterEllipsis" />
+              </DataTemplate>
+            </ListBox.ItemTemplate>
+          </ListBox>
+        </DockPanel>
       </Border>
 
       <GridSplitter Grid.Column="1" Classes="PaneSplitter" AutomationProperties.Name="Resize structured asset list" />
@@ -116,14 +133,45 @@
 
       <GridSplitter Grid.Column="3" Classes="PaneSplitter" AutomationProperties.Name="Resize structured fields pane" />
 
-      <!-- Full AST / JSON Inspector -->
-      <TextBox Grid.Column="4"
-               IsReadOnly="True"
-               AcceptsReturn="True"
-               FontFamily="{StaticResource MonoFont}"
-               Text="{Binding StructuredJsonText}"
-               Background="{DynamicResource SurfaceCanvas}"
-               Foreground="{DynamicResource TextPrimary}" />
+      <!-- Full AST / JSON Inspector + Standalone GEAL Validator -->
+      <Grid Grid.Column="4" RowDefinitions="*,6,Auto">
+        <TextBox Grid.Row="0"
+                 IsReadOnly="True"
+                 AcceptsReturn="True"
+                 FontFamily="{StaticResource MonoFont}"
+                 Text="{Binding StructuredJsonText}"
+                 Background="{DynamicResource SurfaceCanvas}"
+                 Foreground="{DynamicResource TextPrimary}" />
+        <Expander Grid.Row="2"
+                  Header="GEAL Snippet Validator"
+                  IsExpanded="False"
+                  Foreground="{DynamicResource TextPrimary}">
+          <StackPanel Spacing="4" Margin="0,4,0,0">
+            <TextBox AcceptsReturn="True"
+                     MinHeight="72"
+                     MaxHeight="130"
+                     FontFamily="{StaticResource MonoFont}"
+                     FontSize="11"
+                     PlaceholderText="Paste GEAL snippet here…"
+                     Text="{Binding GealSnippetInput}"
+                     Background="{DynamicResource SurfaceCanvas}"
+                     Foreground="{DynamicResource TextPrimary}" />
+            <Button Classes="SubtleButton"
+                    Content="Validate GEAL Snippet"
+                    Command="{Binding ValidateGealSnippetCommand}"
+                    HorizontalAlignment="Left" />
+            <TextBox IsReadOnly="True"
+                     AcceptsReturn="True"
+                     MinHeight="56"
+                     MaxHeight="120"
+                     FontFamily="{StaticResource MonoFont}"
+                     FontSize="11"
+                     Text="{Binding GealSnippetOutput}"
+                     Background="{DynamicResource SurfaceCanvas}"
+                     Foreground="{DynamicResource InfoFg}" />
+          </StackPanel>
+        </Expander>
+      </Grid>
     </Grid>
   </Grid>
 </UserControl>

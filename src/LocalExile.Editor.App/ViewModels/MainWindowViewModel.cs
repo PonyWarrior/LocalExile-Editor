@@ -2071,10 +2071,21 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
 
     public void RefreshActiveViewAfterUndoRedo()
     {
+        // Always reload any loaded graph or structured asset so undo/redo never leaves stale state
+        // even when invoked while another section is active.
+        if (GraphEditor.SelectedGraphAsset is not null)
+        {
+            GraphEditor.ReloadCurrentGraphPreservingView();
+        }
+
+        if (StructuredInspector.SelectedAsset is not null)
+        {
+            StructuredInspector.InspectSelected();
+        }
+
         switch (ActiveSection)
         {
             case EditorWorkspaceSection.GraphsLayouts:
-                GraphEditor.ReloadCurrentGraphPreservingView();
                 break;
 
             case EditorWorkspaceSection.DataSqlite:
@@ -2101,7 +2112,6 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
                 break;
 
             case EditorWorkspaceSection.ObjectsGeal:
-                StructuredInspector.InspectSelected();
                 break;
 
             case EditorWorkspaceSection.ShaderEnv:
@@ -2667,6 +2677,15 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
                 SandboxRecipes.EnsureInitialized();
             },
             keywords: "keystone buff passive loading screen template");
+        CommandPalette.RegisterAction(
+            "Scaffold New Asset / Mod",
+            "Open Structured Asset Inspector to scaffold a new Unique, Base Item, Gem, Mod, Entity (.ot/.ao), or LECE mod",
+            () =>
+            {
+                ActiveSection = EditorWorkspaceSection.ObjectsGeal;
+                StatusMessage = "Ready to scaffold a new asset or mod overlay in Structured Inspector.";
+            },
+            keywords: "scaffold template new unique base item gem ot ao mod");
         CommandPalette.RegisterAction(
             "Open Items & Uniques Card Editor",
             "Visual card editor with Plain-English Stat Picker and Live PoE Tooltip Preview",

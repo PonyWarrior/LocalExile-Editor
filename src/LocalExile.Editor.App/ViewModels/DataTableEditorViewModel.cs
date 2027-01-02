@@ -744,6 +744,10 @@ public sealed class DataTableEditorViewModel : ViewModelBase
             return;
         }
 
+        // Order paired StatNMin/StatNMax edits so increasing (10..24)->(100..120) applies Max first
+        // and decreasing (100..120)->(10..24) applies Min first, keeping every intermediate state valid.
+        modifiedFields = OrderPairedStatRangeEdits(modifiedFields);
+
         int rowIndex = SelectedRow.RowIndex;
         int startUndoCount = _assets.Session.Transactions.UndoCount;
         var diffEntries = new List<SemanticDiffEntry>();
@@ -821,6 +825,49 @@ public sealed class DataTableEditorViewModel : ViewModelBase
         SelectedRow = FilteredRows.FirstOrDefault(r => r.RowIndex == rowIndex) ?? FilteredRows.FirstOrDefault();
         _onTransactionChanged();
         StatusMessage = $"Updated {applied} DAT64 cell(s) in row #{rowIndex} of '{_activeDatPath}'.";
+    }
+
+    private static List<DataTableRowField> OrderPairedStatRangeEdits(List<DataTableRowField> fields)
+    {
+        if (fields.Count < 2)
+        {
+            return fields;
+        }
+
+        var ordered = new List<DataTableRowField>(fields);
+        var minBefore = new List<DataTableRowField>();
+        var maxBefore = new List<DataTableRowField>();
+        var others = new List<DataTableRowField>();
+
+        foreach (DataTableRowField f in ordered)
+        {
+            if (f.Column.EndsWith("Max", StringComparison.OrdinalIgnoreCase)
+                && f.Column.StartsWith("Stat", StringComparison.OrdinalIgnoreCase)
+                && long.TryParse(f.OriginalValue, out long oldMax)
+                && long.TryParse(f.Value, out long newMax)
+                && newMax > oldMax)
+            {
+                maxBefore.Add(f);
+            }
+            else if (f.Column.EndsWith("Min", StringComparison.OrdinalIgnoreCase)
+                     && f.Column.StartsWith("Stat", StringComparison.OrdinalIgnoreCase)
+                     && long.TryParse(f.OriginalValue, out long oldMin)
+                     && long.TryParse(f.Value, out long newMin)
+                     && newMin < oldMin)
+            {
+                minBefore.Add(f);
+            }
+            else
+            {
+                others.Add(f);
+            }
+        }
+
+        var result = new List<DataTableRowField>(ordered.Count);
+        result.AddRange(maxBefore);
+        result.AddRange(minBefore);
+        result.AddRange(others);
+        return result;
     }
 
     private static bool IsDatPath(string? path)

@@ -41,7 +41,14 @@ public sealed class StructuredAssetInspectorViewModel : ViewModelBase
     private string _editKeyInput = string.Empty;
     private string _editValueInput = string.Empty;
     private bool _isDryRunPreview;
+    private bool _resolveInheritance;
     private string _dryRunDiffPreview = string.Empty;
+    private string _gealSnippetInput = string.Empty;
+    private string _gealSnippetOutput = string.Empty;
+    private string _scaffoldKind = AssetScaffoldKind.EntityOtAo;
+    private string _scaffoldId = string.Empty;
+    private string _scaffoldDisplayName = string.Empty;
+    private bool _scaffoldForce;
     private string _structuredJsonText = "Select a .ui, .env, .ot/.ao/.it, .geal, .mat, .fxgraph, .ffx, .arm, .tsi, or .tgt asset.";
     private string _statusMessage = "Ready";
 
@@ -50,9 +57,16 @@ public sealed class StructuredAssetInspectorViewModel : ViewModelBase
         _assets = assets ?? throw new ArgumentNullException(nameof(assets));
         _onTransactionChanged = onTransactionChanged ?? throw new ArgumentNullException(nameof(onTransactionChanged));
 
+        foreach (AssetScaffoldTemplateInfo t in _assets.Scaffolds.ListTemplates())
+        {
+            ScaffoldKinds.Add(t.Kind);
+        }
+
         RefreshAssetsCommand = new RelayCommand(RefreshAssets);
         ValidateAssetCommand = new RelayCommand(ValidateSelectedAsset);
         ValidateGealCommand = new RelayCommand(ValidateSelectedGeal);
+        ValidateGealSnippetCommand = new RelayCommand(ValidateGealSnippet);
+        ScaffoldAssetCommand = new RelayCommand(RunScaffoldAsset);
         PreviewStructuredEditCommand = new RelayCommand(() => ExecuteStructuredEdit(dryRunOverride: true));
         ApplyStructuredEditCommand = new RelayCommand(ApplyStructuredEdit);
         _ = onSaveAndHotReload;
@@ -64,6 +78,7 @@ public sealed class StructuredAssetInspectorViewModel : ViewModelBase
     public ObservableCollection<StructuredFieldItem> FilteredFields { get; } = [];
     public ObservableCollection<EditorDiagnostic> Diagnostics { get; } = [];
     public ObservableCollection<string> AvailableActions { get; } = [];
+    public ObservableCollection<string> ScaffoldKinds { get; } = [];
 
     public WorkspaceFileEntry? SelectedAsset
     {
@@ -118,21 +133,40 @@ public sealed class StructuredAssetInspectorViewModel : ViewModelBase
     public string EditKeyInput { get => _editKeyInput; set => SetField(ref _editKeyInput, value); }
     public string EditValueInput { get => _editValueInput; set => SetField(ref _editValueInput, value); }
     public bool IsDryRunPreview { get => _isDryRunPreview; set => SetField(ref _isDryRunPreview, value); }
+    public bool ResolveInheritance
+    {
+        get => _resolveInheritance;
+        set
+        {
+            if (SetField(ref _resolveInheritance, value) && SelectedAsset is not null)
+            {
+                InspectSelected();
+            }
+        }
+    }
     public string DryRunDiffPreview { get => _dryRunDiffPreview; private set => SetField(ref _dryRunDiffPreview, value); }
     public bool HasDryRunDiffPreview => !string.IsNullOrWhiteSpace(_dryRunDiffPreview);
+    public string GealSnippetInput { get => _gealSnippetInput; set => SetField(ref _gealSnippetInput, value); }
+    public string GealSnippetOutput { get => _gealSnippetOutput; private set => SetField(ref _gealSnippetOutput, value); }
+    public string ScaffoldKind { get => _scaffoldKind; set => SetField(ref _scaffoldKind, value); }
+    public string ScaffoldId { get => _scaffoldId; set => SetField(ref _scaffoldId, value); }
+    public string ScaffoldDisplayName { get => _scaffoldDisplayName; set => SetField(ref _scaffoldDisplayName, value); }
+    public bool ScaffoldForce { get => _scaffoldForce; set => SetField(ref _scaffoldForce, value); }
     public string StructuredJsonText { get => _structuredJsonText; private set => SetField(ref _structuredJsonText, value); }
     public string StatusMessage { get => _statusMessage; private set => SetField(ref _statusMessage, value); }
 
     public ICommand RefreshAssetsCommand { get; }
     public ICommand ValidateAssetCommand { get; }
     public ICommand ValidateGealCommand { get; }
+    public ICommand ValidateGealSnippetCommand { get; }
+    public ICommand ScaffoldAssetCommand { get; }
     public ICommand PreviewStructuredEditCommand { get; }
     public ICommand ApplyStructuredEditCommand { get; }
 
     public void RefreshAssets()
     {
         Assets.Clear();
-        foreach (WorkspaceFileEntry entry in _assets.Workspace.ListFilesByExtensions(SupportedExtensions, limit: 200))
+        foreach (WorkspaceFileEntry entry in _assets.Workspace.ListFilesByExtensions(SupportedExtensions, limit: 50000))
         {
             Assets.Add(entry);
         }
@@ -153,7 +187,14 @@ public sealed class StructuredAssetInspectorViewModel : ViewModelBase
     {
         WorkspaceFileEntry? match = Assets.FirstOrDefault(
             a => string.Equals(a.VirtualPath, virtualPath, StringComparison.OrdinalIgnoreCase));
-        SelectedAsset = match ?? new WorkspaceFileEntry(virtualPath, "workspace", -1, Path.GetExtension(virtualPath));
+        WorkspaceFileEntry target = match ?? new WorkspaceFileEntry(virtualPath, "workspace", -1, Path.GetExtension(virtualPath));
+        bool sameValue = Equals(_selectedAsset, target);
+        SelectedAsset = target;
+        if (sameValue)
+        {
+            // Force a fresh disk read when reloading the same virtual path (WorkspaceFileEntry is a record).
+            InspectSelected();
+        }
     }
 
     public void InspectSelected()
@@ -201,7 +242,7 @@ public sealed class StructuredAssetInspectorViewModel : ViewModelBase
                 case ".it":
                 case ".itc":
                 {
-                    ObjInspectResult obj = _assets.Obj.Inspect(path, resolveInheritance: false);
+                    ObjInspectResult obj = _assets.Obj.Inspect(path, resolveInheritance: ResolveInheritance);
                     inspected = obj;
                     CollectObjFields(obj.Entries, string.Empty);
                     AddDiagnostics(obj.Diagnostics);
@@ -323,6 +364,75 @@ public sealed class StructuredAssetInspectorViewModel : ViewModelBase
         {
             StatusMessage = $"GEAL validation error: {ex.Message}";
         }
+    }
+
+    public void ValidateGealSnippet()
+    {
+        try
+        {
+            GealValidateResult result = _assets.Obj.ValidateGeal(scriptSource: GealSnippetInput ?? string.Empty);
+            Diagnostics.Clear();
+            AddDiagnostics(result.Diagnostics);
+
+            if (result.Valid)
+            {
+                GealSnippetOutput = string.IsNullOrWhiteSpace(result.FormattedSource)
+                    ? $"VALID ({result.ScriptCount} script(s), 0 error(s))."
+                    : $"VALID ({result.ScriptCount} script(s), 0 error(s)).\n\n{result.FormattedSource}";
+                StatusMessage = $"GEAL snippet VALID ({result.ScriptCount} script(s), 0 error(s)).";
+            }
+            else
+            {
+                string errors = string.Join("\n", result.Diagnostics.Select(static d => $"[{d.Severity}] {d.Code}: {d.Message}"));
+                GealSnippetOutput = $"INVALID ({result.Diagnostics.Count} diagnostic(s)):\n{errors}";
+                StatusMessage = $"GEAL snippet INVALID ({result.Diagnostics.Count} diagnostic(s)).";
+            }
+        }
+        catch (Exception ex)
+        {
+            GealSnippetOutput = $"GEAL validation error: {ex.Message}";
+            StatusMessage = GealSnippetOutput;
+        }
+    }
+
+    public void RunScaffoldAsset()
+    {
+        if (string.IsNullOrWhiteSpace(ScaffoldId))
+        {
+            StatusMessage = "Enter a Scaffold ID before creating an overlay.";
+            return;
+        }
+
+        string displayName = string.IsNullOrWhiteSpace(ScaffoldDisplayName) ? ScaffoldId.Trim() : ScaffoldDisplayName.Trim();
+        var req = new AssetScaffoldRequest(
+            Kind: string.IsNullOrWhiteSpace(ScaffoldKind) ? AssetScaffoldKind.EntityOtAo : ScaffoldKind,
+            Id: ScaffoldId.Trim(),
+            DisplayName: displayName);
+
+        AssetOperationResult<AssetScaffoldResult> res = _assets.Scaffolds.CreateScaffold(req, dryRun: IsDryRunPreview, force: ScaffoldForce);
+        if (!res.Ok || res.Data is null)
+        {
+            StatusMessage = $"Scaffold failed ({res.ErrorCode}): {res.ErrorMessage}";
+            return;
+        }
+
+        if (IsDryRunPreview)
+        {
+            DryRunDiffPreview = FormatDiffPreview(res.Diff);
+            OnPropertyChanged(nameof(HasDryRunDiffPreview));
+            StatusMessage = $"Scaffold dry-run OK ({res.Data.CreatedPaths.Count} file(s)).";
+            return;
+        }
+
+        RefreshAssets();
+        string? firstSupported = res.Data.CreatedPaths.FirstOrDefault(p => SupportedExtensions.Contains(Path.GetExtension(p)));
+        if (firstSupported is not null)
+        {
+            LoadAssetByPath(firstSupported);
+        }
+
+        _onTransactionChanged();
+        StatusMessage = $"Scaffolded {res.Data.Kind} '{res.Data.DisplayName}' ({res.Data.CreatedPaths.Count} file(s)).";
     }
 
     public void ApplyStructuredEdit() => ExecuteStructuredEdit(dryRunOverride: null);
@@ -608,7 +718,8 @@ public sealed class StructuredAssetInspectorViewModel : ViewModelBase
         {
             if (entry.Kind == "section" && entry.Name is not null && entry.Entries is not null)
             {
-                CollectObjFields(entry.Entries, entry.Name);
+                string nextSection = string.IsNullOrEmpty(section) ? entry.Name : $"{section}.{entry.Name}";
+                CollectObjFields(entry.Entries, nextSection);
             }
             else if (entry.Kind == "kv" && entry.Key is not null)
             {
