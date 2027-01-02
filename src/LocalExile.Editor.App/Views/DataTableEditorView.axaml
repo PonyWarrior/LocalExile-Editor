@@ -34,6 +34,14 @@
           <Button Classes="SubtleButton" Content="Prev" Command="{Binding PreviousDatPageCommand}" />
           <TextBlock Classes="MonoTabular" Text="{Binding DatPageSummary}" Foreground="{DynamicResource TextSecondary}" FontSize="11" VerticalAlignment="Center" />
           <Button Classes="SubtleButton" Content="Next" Command="{Binding NextDatPageCommand}" />
+          <ComboBox Width="70"
+                    ItemsSource="{Binding DatPageSizeOptions}"
+                    SelectedItem="{Binding DatPageSize}"
+                    FontSize="11"
+                    Padding="4,2"
+                    VerticalAlignment="Center"
+                    ToolTip.Tip="DAT64 page size"
+                    AutomationProperties.Name="DAT64 page size" />
           <Button Classes="SubtleButton" Content="+ Row" Command="{Binding InsertDatRowCommand}" ToolTip.Tip="Insert new DAT64 row (clones selected row)" />
           <Button Classes="SubtleButton" Content="- Row" Command="{Binding DeleteDatRowCommand}" ToolTip.Tip="Delete selected DAT64 row" />
         </StackPanel>
@@ -149,8 +157,18 @@
                 <Grid ColumnDefinitions="*,6,*">
                   <Button Grid.Column="0"
                           Classes="SubtleButton"
+                          Content="Dry-Run"
+                          Command="{Binding DryRunDatRowChangesCommand}"
+                          IsVisible="{Binding IsDatMode}"
+                          IsEnabled="{Binding HasModifiedRowFields}"
+                          HorizontalAlignment="Stretch"
+                          HorizontalContentAlignment="Center"
+                          ToolTip.Tip="Validate modified DAT64 cells without committing" />
+                  <Button Grid.Column="0"
+                          Classes="SubtleButton"
                           Content="Stage SQL"
                           Command="{Binding StageRowEditCommand}"
+                          IsVisible="{Binding IsSqliteMode}"
                           IsEnabled="{Binding HasModifiedRowFields}"
                           HorizontalAlignment="Stretch"
                           HorizontalContentAlignment="Center" />

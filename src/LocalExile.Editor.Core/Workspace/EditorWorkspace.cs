@@ -534,7 +534,7 @@ public sealed class EditorWorkspace : IDisposable
             ? null
             : (extension.StartsWith('.') ? extension : "." + extension);
 
-        int max = Math.Clamp(limit, 1, 5000);
+        int max = Math.Clamp(limit, 1, 50000);
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var results = new List<WorkspaceFileEntry>();
 
@@ -607,7 +607,7 @@ public sealed class EditorWorkspace : IDisposable
         }
 
         string? filter = string.IsNullOrWhiteSpace(pathContains) ? null : pathContains.Trim();
-        int max = Math.Clamp(limit, 1, 5000);
+        int max = Math.Clamp(limit, 1, 50000);
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var results = new List<WorkspaceFileEntry>();
 

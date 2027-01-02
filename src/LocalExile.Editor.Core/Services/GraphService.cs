@@ -987,6 +987,37 @@ public sealed class GraphService
                 dryRun: dryRun);
         }
 
+        uint orbit = req.Orbit ?? 0u;
+        uint orbitIndex = req.OrbitIndex ?? 0u;
+        bool createNewGroup = !req.GroupIndex.HasValue
+                              && req.X.HasValue && req.Y.HasValue
+                              && double.IsFinite(req.X.Value) && double.IsFinite(req.Y.Value);
+
+        // Validate groupIndex, orbit, and orbitIndex BEFORE creating any PassiveSkills.datc64 row
+        // so failed validation never leaks orphan rows.
+        if (!createNewGroup)
+        {
+            int targetGroupIdx = req.GroupIndex ?? 0;
+            if (targetGroupIdx < 0 || targetGroupIdx >= doc.Groups.Count)
+            {
+                throw new EditorException(
+                    EditorErrorCodes.InvalidArgument,
+                    $"Group index {targetGroupIdx} is out of bounds (group count: {doc.Groups.Count}).");
+            }
+        }
+
+        EditorDiagnostic? orbitDiag = PsgService.ValidateOrbit(doc.Orbits, orbit, orbitIndex, canonical, nodeId);
+        if (orbitDiag is not null)
+        {
+            return AssetOperationResult<PsgInspectResult>.Failure(
+                EditorErrorCodes.ValidationFailed,
+                orbitDiag.Message,
+                [orbitDiag],
+                dryRun: dryRun);
+        }
+
+        int undoWatermark = _session.Transactions.UndoCount;
+        bool createdPassiveRow = false;
         if (_data is not null && nodeId is >= 1u and < ushort.MaxValue)
         {
             bool isAtlas = canonical.Contains("atlas", StringComparison.OrdinalIgnoreCase);
@@ -1003,20 +1034,18 @@ public sealed class GraphService
 
             if (ensureRes.Mutated is { Count: > 0 } && !dryRun)
             {
+                createdPassiveRow = true;
                 InvalidatePassiveSkillMetadataCache();
             }
         }
 
-        uint orbit = req.Orbit ?? 0u;
-        uint orbitIndex = req.OrbitIndex ?? 0u;
         HashSet<uint>? pendingValidIds = dryRun && _data is not null ? [nodeId] : null;
+        AssetOperationResult<PsgInspectResult> psgResult;
 
-        if (!req.GroupIndex.HasValue
-            && req.X.HasValue && req.Y.HasValue
-            && double.IsFinite(req.X.Value) && double.IsFinite(req.Y.Value))
+        if (createNewGroup)
         {
-            float gx = (float)req.X.Value;
-            float gy = (float)req.Y.Value;
+            float gx = (float)req.X!.Value;
+            float gy = (float)req.Y!.Value;
             var groups = doc.Groups.ToList();
             int newGroupIdx = groups.Count;
             var newNode = new PassiveSkillGraphNode(nodeId, orbit, orbitIndex, []);
@@ -1030,17 +1059,27 @@ public sealed class GraphService
                     new SemanticDiffEntry("added", $"groups[{newGroupIdx}]", null, $"({gx:0.##}, {gy:0.##})"),
                     new SemanticDiffEntry("added", $"groups[{newGroupIdx}].node:{nodeId}", null, $"orbit={orbit}, idx={orbitIndex}"),
                 ]);
-            return _psg.Save(canonical, updated, "psg_add_node_at_pos", diff, dryRun, pendingValidIds);
+            psgResult = _psg.Save(canonical, updated, "psg_add_node_at_pos", diff, dryRun, pendingValidIds);
+        }
+        else
+        {
+            psgResult = _psg.AddNode(
+                canonical,
+                nodeId,
+                groupIndex: req.GroupIndex ?? 0,
+                orbit: orbit,
+                orbitIndex: orbitIndex,
+                dryRun: dryRun,
+                pendingValidPassiveSkillIds: pendingValidIds);
         }
 
-        return _psg.AddNode(
-            canonical,
-            nodeId,
-            groupIndex: req.GroupIndex ?? 0,
-            orbit: orbit,
-            orbitIndex: orbitIndex,
-            dryRun: dryRun,
-            pendingValidPassiveSkillIds: pendingValidIds);
+        if (!psgResult.Ok && createdPassiveRow && !dryRun)
+        {
+            _session.Transactions.RollbackSince(_session.Workspace, undoWatermark);
+            InvalidatePassiveSkillMetadataCache();
+        }
+
+        return psgResult;
     }
 
     private AssetOperationResult<GraphDocumentResult> EditTerrainGraph(string canonical, GraphEditRequest req, string action, bool dryRun)

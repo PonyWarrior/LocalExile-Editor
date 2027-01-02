@@ -25,255 +25,249 @@
   </UserControl.Styles>
 
   <Grid RowDefinitions="Auto,8,*">
-    <!-- Crisp Single-Row Graph Toolbar (5 logical groups separated by dividers) -->
+    <!-- Clean 2-Row Graph Toolbar (zero overlap at 1440x880 and narrower widths) -->
     <Border Grid.Row="0"
             Background="{DynamicResource SurfaceRaised}"
             BorderBrush="{DynamicResource BorderSubtle}"
             BorderThickness="1"
             CornerRadius="4"
             Padding="8,5">
-      <Grid ColumnDefinitions="Auto,*,Auto">
-        <!-- Left Groups: 1. Panel Toggles | 2. History | 3. View -->
-        <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="3" VerticalAlignment="Center">
-          <!-- 1. Panel Toggles -->
-          <Button Classes="IconButton"
-                  Classes.active="{Binding IsAssetListExpanded}"
-                  Command="{Binding ToggleAssetListCommand}"
-                  ToolTip.Tip="{Binding AssetListToggleTooltip}"
-                  AutomationProperties.Name="Toggle graph file list">
-            <PathIcon Width="14" Height="14"
-                      Data="M3,4 H9 V20 H3 Z M11,4 H21 V20 H11 Z M5,6 V18 H7 V6 Z" />
-          </Button>
-          <Button Classes="IconButton"
-                  Classes.active="{Binding IsInspectorExpanded}"
-                  Command="{Binding ToggleInspectorCommand}"
-                  ToolTip.Tip="{Binding InspectorToggleTooltip}"
-                  AutomationProperties.Name="Toggle node inspector">
-            <PathIcon Width="14" Height="14"
-                      Data="M3,4 H13 V20 H3 Z M15,4 H21 V20 H15 Z M17,6 V18 H19 V6 Z" />
-          </Button>
+      <Grid RowDefinitions="Auto,6,Auto">
+        <!-- Row 0: Panel Toggles | History | View | Preview ... Revisions | Reset | Primary Save -->
+        <Grid Grid.Row="0" ColumnDefinitions="Auto,*,Auto">
+          <!-- Left Groups: 1. Panel Toggles | 2. History | 3. View | 3b. In-Game Preview -->
+          <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="3" VerticalAlignment="Center">
+            <!-- 1. Panel Toggles -->
+            <Button Classes="IconButton"
+                    Classes.active="{Binding IsAssetListExpanded}"
+                    Command="{Binding ToggleAssetListCommand}"
+                    ToolTip.Tip="{Binding AssetListToggleTooltip}"
+                    AutomationProperties.Name="Toggle graph file list">
+              <PathIcon Width="14" Height="14"
+                        Data="M3,4 H9 V20 H3 Z M11,4 H21 V20 H11 Z M5,6 V18 H7 V6 Z" />
+            </Button>
+            <Button Classes="IconButton"
+                    Classes.active="{Binding IsInspectorExpanded}"
+                    Command="{Binding ToggleInspectorCommand}"
+                    ToolTip.Tip="{Binding InspectorToggleTooltip}"
+                    AutomationProperties.Name="Toggle node inspector">
+              <PathIcon Width="14" Height="14"
+                        Data="M3,4 H13 V20 H3 Z M15,4 H21 V20 H15 Z M17,6 V18 H19 V6 Z" />
+            </Button>
 
-          <Border Classes="ToolbarSeparator" />
+            <Border Classes="ToolbarSeparator" />
 
-          <!-- 2. History (Undo / Redo) -->
-          <Button Classes="IconButton"
-                  Command="{Binding UndoCommand}"
-                  ToolTip.Tip="Undo (Ctrl+Z)"
-                  AutomationProperties.Name="Undo">
-            <PathIcon Width="13" Height="13"
-                      Data="M12.5,8 C9.85,8 7.45,8.99 5.6,10.6 L2,7 V16 H11 L7.38,12.38 C8.77,11.22 10.54,10.5 12.5,10.5 C16.04,10.5 19.05,12.81 20.1,16 L22.47,15.22 C21.08,11.03 17.15,8 12.5,8 Z" />
-          </Button>
-          <Button Classes="IconButton"
-                  Command="{Binding RedoCommand}"
-                  ToolTip.Tip="Redo (Ctrl+Y)"
-                  AutomationProperties.Name="Redo">
-            <PathIcon Width="13" Height="13"
-                      Data="M18.4,10.6 C16.55,8.99 14.15,8 11.5,8 C6.85,8 2.92,11.03 1.54,15.22 L3.9,16 C4.95,12.81 7.95,10.5 11.5,10.5 C13.45,10.5 15.23,11.22 16.62,12.38 L13,16 H22 V7 L18.4,10.6 Z" />
-          </Button>
+            <!-- 2. History (Undo / Redo) -->
+            <Button Classes="IconButton"
+                    Command="{Binding UndoCommand}"
+                    ToolTip.Tip="Undo (Ctrl+Z)"
+                    AutomationProperties.Name="Undo">
+              <PathIcon Width="13" Height="13"
+                        Data="M12.5,8 C9.85,8 7.45,8.99 5.6,10.6 L2,7 V16 H11 L7.38,12.38 C8.77,11.22 10.54,10.5 12.5,10.5 C16.04,10.5 19.05,12.81 20.1,16 L22.47,15.22 C21.08,11.03 17.15,8 12.5,8 Z" />
+            </Button>
+            <Button Classes="IconButton"
+                    Command="{Binding RedoCommand}"
+                    ToolTip.Tip="Redo (Ctrl+Y)"
+                    AutomationProperties.Name="Redo">
+              <PathIcon Width="13" Height="13"
+                        Data="M18.4,10.6 C16.55,8.99 14.15,8 11.5,8 C6.85,8 2.92,11.03 1.54,15.22 L3.9,16 C4.95,12.81 7.95,10.5 11.5,10.5 C13.45,10.5 15.23,11.22 16.62,12.38 L13,16 H22 V7 L18.4,10.6 Z" />
+            </Button>
 
-          <Border Classes="ToolbarSeparator" />
+            <Border Classes="ToolbarSeparator" />
 
-          <!-- 3. View (Zoom - / Fit / Zoom +) -->
-          <Button Classes="IconButton"
-                  Command="{Binding ZoomOutCommand}"
-                  ToolTip.Tip="Zoom out (Ctrl+-)"
-                  AutomationProperties.Name="Zoom out">
-            <PathIcon Width="12" Height="12" Data="M4,11 H20 V13 H4 Z" />
-          </Button>
-          <Button Classes="SubtleButton"
-                  Content="Fit"
-                  Click="OnFitViewClicked"
-                  Padding="7,4"
-                  FontSize="12"
-                  ToolTip.Tip="Fit graph to viewport (Ctrl+0 / Shift+F)" />
-          <Button Classes="IconButton"
-                  Command="{Binding ZoomInCommand}"
-                  ToolTip.Tip="Zoom in (Ctrl++)"
-                  AutomationProperties.Name="Zoom in">
-            <PathIcon Width="12" Height="12" Data="M11,4 H13 V11 H20 V13 H13 V20 H11 V13 H4 V11 H11 Z" />
-          </Button>
-          <TextBlock Classes="MonoTabular"
-                     Text="{Binding ZoomPercentText}"
-                     Foreground="{DynamicResource AccentFg}"
-                     FontSize="12"
-                     VerticalAlignment="Center"
-                     MinWidth="34"
-                     Margin="2,0,2,0" />
+            <!-- 3. View (Zoom - / Fit / Zoom +) -->
+            <Button Classes="IconButton"
+                    Command="{Binding ZoomOutCommand}"
+                    ToolTip.Tip="Zoom out (Ctrl+-)"
+                    AutomationProperties.Name="Zoom out">
+              <PathIcon Width="12" Height="12" Data="M4,11 H20 V13 H4 Z" />
+            </Button>
+            <Button Classes="SubtleButton"
+                    Content="Fit"
+                    Click="OnFitViewClicked"
+                    Padding="7,4"
+                    FontSize="12"
+                    ToolTip.Tip="Fit graph to viewport (Ctrl+0 / Shift+F)" />
+            <Button Classes="IconButton"
+                    Command="{Binding ZoomInCommand}"
+                    ToolTip.Tip="Zoom in (Ctrl++)"
+                    AutomationProperties.Name="Zoom in">
+              <PathIcon Width="12" Height="12" Data="M11,4 H13 V11 H20 V13 H13 V20 H11 V13 H4 V11 H11 Z" />
+            </Button>
+            <TextBlock Classes="MonoTabular"
+                       Text="{Binding ZoomPercentText}"
+                       Foreground="{DynamicResource AccentFg}"
+                       FontSize="12"
+                       VerticalAlignment="Center"
+                       MinWidth="34"
+                       Margin="2,0,2,0" />
 
-          <Border Classes="ToolbarSeparator"
-                  IsVisible="{Binding IsPsgLoaded}" />
+            <Border Classes="ToolbarSeparator"
+                    IsVisible="{Binding IsPsgLoaded}" />
 
-          <!-- 3b. In-Game Preview (P) + Alignment Guides (PSG only) -->
-          <Button Classes="ext-chip"
-                  Classes.active="{Binding IsInGamePreview}"
-                  IsVisible="{Binding IsPsgLoaded}"
-                  Command="{Binding ToggleInGamePreviewCommand}"
-                  Padding="8,4"
-                  FontSize="12"
-                  Content="In-Game Preview"
-                  ToolTip.Tip="Toggle authentic In-Game Passive/Atlas Tree Preview (P)"
-                  AutomationProperties.Name="Toggle In-Game Preview" />
-          <Button Classes="ext-chip"
-                  Classes.active="{Binding ShowAlignmentGuides}"
-                  IsVisible="{Binding IsInGamePreviewActive}"
-                  Command="{Binding ToggleAlignmentGuidesCommand}"
-                  Padding="7,4"
-                  FontSize="11"
-                  Content="Guides"
-                  ToolTip.Tip="Show orbit rings and group center crosshairs for node alignment"
-                  AutomationProperties.Name="Toggle alignment guides" />
-          <Button Classes="ext-chip"
-                  Classes.active="{Binding IsAtlasPsg}"
-                  IsVisible="{Binding IsInGamePreviewActive}"
-                  Command="{Binding ToggleAtlasPreviewModeCommand}"
-                  Padding="7,4"
-                  FontSize="11"
-                  Content="{Binding PreviewTreeModeLabel}"
-                  ToolTip.Tip="Switch between Passive Tree and Atlas Tree preview art (auto-detected from path)"
-                  AutomationProperties.Name="Toggle Passive or Atlas preview mode" />
-          <ComboBox IsVisible="{Binding IsPassivePreviewClassVisible}"
-                    ItemsSource="{Binding PreviewClassOptions}"
-                    SelectedItem="{Binding PreviewClass}"
-                    MinWidth="88"
-                    Padding="6,2"
+            <!-- 3b. In-Game Preview (P) + Alignment Guides (PSG only) -->
+            <Button Classes="ext-chip"
+                    Classes.active="{Binding IsInGamePreview}"
+                    IsVisible="{Binding IsPsgLoaded}"
+                    Command="{Binding ToggleInGamePreviewCommand}"
+                    Padding="8,4"
+                    FontSize="12"
+                    Content="In-Game Preview"
+                    ToolTip.Tip="Toggle authentic In-Game Passive/Atlas Tree Preview (P)"
+                    AutomationProperties.Name="Toggle In-Game Preview" />
+            <Button Classes="ext-chip"
+                    Classes.active="{Binding ShowAlignmentGuides}"
+                    IsVisible="{Binding IsInGamePreviewActive}"
+                    Command="{Binding ToggleAlignmentGuidesCommand}"
+                    Padding="7,4"
                     FontSize="11"
-                    VerticalAlignment="Center"
-                    ToolTip.Tip="Active Class Start portrait in In-Game Preview"
-                    AutomationProperties.Name="Preview class portrait" />
-        </StackPanel>
+                    Content="Guides"
+                    ToolTip.Tip="Show orbit rings and group center crosshairs for node alignment"
+                    AutomationProperties.Name="Toggle alignment guides" />
+            <Button Classes="ext-chip"
+                    Classes.active="{Binding IsAtlasPsg}"
+                    IsVisible="{Binding IsInGamePreviewActive}"
+                    Command="{Binding ToggleAtlasPreviewModeCommand}"
+                    Padding="7,4"
+                    FontSize="11"
+                    Content="{Binding PreviewTreeModeLabel}"
+                    ToolTip.Tip="Switch between Passive Tree and Atlas Tree preview art (auto-detected from path)"
+                    AutomationProperties.Name="Toggle Passive or Atlas preview mode" />
+            <ComboBox IsVisible="{Binding IsPassivePreviewClassVisible}"
+                      ItemsSource="{Binding PreviewClassOptions}"
+                      SelectedItem="{Binding PreviewClass}"
+                      MinWidth="88"
+                      Padding="6,2"
+                      FontSize="11"
+                      VerticalAlignment="Center"
+                      ToolTip.Tip="Active Class Start portrait in In-Game Preview"
+                      AutomationProperties.Name="Preview class portrait" />
+          </StackPanel>
 
-        <!-- Center: Responsive Search Filter (shrinks cleanly so right actions never clip) -->
-        <Grid Grid.Column="1"
-              ColumnDefinitions="*,Auto,Auto"
-              VerticalAlignment="Center"
-              HorizontalAlignment="Left"
-              MaxWidth="310"
-              Margin="6,0">
-          <TextBox Grid.Column="0"
-                   x:Name="NodeSearchBox"
-                   MinWidth="84"
-                   MaxWidth="180"
-                   HorizontalAlignment="Stretch"
-                   PlaceholderText="Search node… (Ctrl+F)"
-                   Text="{Binding NodeSearchQuery}"
-                   KeyDown="OnNodeSearchKeyDown"
-                   FontSize="12" />
-          <Button Grid.Column="1"
-                  Classes="SubtleButton"
-                  Content="Find"
-                  Command="{Binding SearchNodesCommand}"
-                  Padding="7,4"
-                  Margin="4,0,0,0"
-                  FontSize="12" />
-          <TextBlock Grid.Column="2"
-                     Classes="MonoTabular"
-                     Text="{Binding SearchStatusText}"
-                     Foreground="{DynamicResource AccentFg}"
-                     VerticalAlignment="Center"
-                     FontSize="11"
-                     MaxWidth="72"
-                     TextTrimming="CharacterEllipsis"
-                     Margin="4,0,0,0" />
+          <!-- Right Groups: 4. Revisions & Reset | 5. Primary Save -->
+          <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+            <Button Classes="SubtleButton"
+                    Content="History ▾"
+                    Padding="8,4"
+                    FontSize="12"
+                    ToolTip.Tip="Persistent revision history &amp; validation"
+                    AutomationProperties.Name="Graph revision history">
+              <Button.Flyout>
+                <Flyout Placement="BottomEdgeAlignedRight">
+                  <StackPanel Width="290" Spacing="8" Margin="4">
+                    <TextBlock Text="Saved Revisions"
+                               FontWeight="SemiBold"
+                               FontSize="12"
+                               Foreground="{DynamicResource TextPrimary}" />
+                    <ComboBox ItemsSource="{Binding Revisions}"
+                              SelectedItem="{Binding SelectedRevision}"
+                              PlaceholderText="No saved revisions yet…"
+                              HorizontalAlignment="Stretch">
+                      <ComboBox.ItemTemplate>
+                        <DataTemplate>
+                          <TextBlock Text="{Binding DisplayText}" FontSize="11" TextTrimming="CharacterEllipsis" />
+                        </DataTemplate>
+                      </ComboBox.ItemTemplate>
+                    </ComboBox>
+                    <Button Classes="PrimaryButton"
+                            Content="Restore Selected Revision"
+                            Command="{Binding RestoreRevisionCommand}"
+                            IsEnabled="{Binding CanRestoreRevision}"
+                            HorizontalAlignment="Stretch"
+                            ToolTip.Tip="Restore selected revision into workspace (saves safety snapshot first)" />
+                    <Border Classes="SectionDivider" />
+                    <Button Classes="SubtleButton"
+                            Content="Validate PSG"
+                            IsVisible="{Binding IsPsgLoaded}"
+                            Command="{Binding ValidateGraphCommand}"
+                            HorizontalAlignment="Stretch" />
+                    <Button Classes="SubtleButton"
+                            Content="Save to Workspace Only"
+                            Command="{Binding SaveToWorkspaceCommand}"
+                            HorizontalAlignment="Stretch" />
+                    <Button Classes="SubtleButton"
+                            Content="Reset Camera (100%)"
+                            Command="{Binding ResetViewCommand}"
+                            HorizontalAlignment="Stretch" />
+                  </StackPanel>
+                </Flyout>
+              </Button.Flyout>
+            </Button>
+
+            <Button Classes="DangerButton"
+                    Content="Reset to Default"
+                    Command="{Binding ResetToDefaultCommand}"
+                    IsEnabled="{Binding CanResetToDefault}"
+                    Padding="8,4"
+                    FontSize="12"
+                    ToolTip.Tip="Reset .psg layout, PassiveSkills.datc64, and server DB to stock" />
+
+            <Border Classes="ToolbarSeparator" />
+
+            <!-- 5. Single Primary Save CTA -->
+            <Button Classes="PrimaryButton"
+                    Content="{Binding PrimarySaveLabel}"
+                    Command="{Binding PrimarySaveCommand}"
+                    Padding="9,4"
+                    FontSize="12"
+                    ToolTip.Tip="Save graph edits (Ctrl+S) / Save &amp; Hot Reload (Ctrl+Shift+S)" />
+          </StackPanel>
         </Grid>
 
-        <!-- Right Groups: 4. Quick Add + Revisions & Reset | 5. Primary Save -->
-        <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
-          <!-- Promoted Quick Add controls (previously buried in History flyout) -->
-          <TextBox x:Name="NewNodeIdBox"
-                   Width="76"
-                   PlaceholderText="Node ID"
-                   Text="{Binding NewNodeIdInput}"
-                   IsEnabled="{Binding CanAddNode}"
-                   FontSize="11"
-                   Padding="6,3"
-                   VerticalAlignment="Center"
-                   ToolTip.Tip="Optional target Node ID for Add Node (leave blank to auto-allocate)"
-                   AutomationProperties.Name="New node ID input" />
-          <Button Classes="SubtleButton"
-                  Content="Add Node"
-                  IsEnabled="{Binding CanAddNode}"
-                  Command="{Binding AddNodeCommand}"
-                  Padding="8,4"
-                  FontSize="12"
-                  ToolTip.Tip="Add a new node (to selected group if a PSG node is selected, with matching PassiveSkills row)"
-                  AutomationProperties.Name="Add node" />
-          <Button Classes="SubtleButton"
-                  Content="Add Group"
-                  IsVisible="{Binding IsPsgLoaded}"
-                  IsEnabled="{Binding CanAddNode}"
-                  Command="{Binding AddGroupCommand}"
-                  Padding="8,4"
-                  FontSize="12"
-                  ToolTip.Tip="Create a new PSG group near the selected node"
-                  AutomationProperties.Name="Add group" />
-          <Border Classes="ToolbarSeparator" />
-          <!-- 4. Revisions Flyout + Validate + Reset -->
-          <Button Classes="SubtleButton"
-                  Content="History ▾"
-                  Padding="8,4"
-                  FontSize="12"
-                  ToolTip.Tip="Persistent revision history &amp; validation"
-                  AutomationProperties.Name="Graph revision history">
-            <Button.Flyout>
-              <Flyout Placement="BottomEdgeAlignedRight">
-                <StackPanel Width="290" Spacing="8" Margin="4">
-                  <TextBlock Text="Saved Revisions"
-                             FontWeight="SemiBold"
-                             FontSize="12"
-                             Foreground="{DynamicResource TextPrimary}" />
-                  <ComboBox ItemsSource="{Binding Revisions}"
-                            SelectedItem="{Binding SelectedRevision}"
-                            PlaceholderText="No saved revisions yet…"
-                            HorizontalAlignment="Stretch">
-                    <ComboBox.ItemTemplate>
-                      <DataTemplate>
-                        <TextBlock Text="{Binding DisplayText}" FontSize="11" TextTrimming="CharacterEllipsis" />
-                      </DataTemplate>
-                    </ComboBox.ItemTemplate>
-                  </ComboBox>
-                  <Button Classes="PrimaryButton"
-                          Content="Restore Selected Revision"
-                          Command="{Binding RestoreRevisionCommand}"
-                          IsEnabled="{Binding CanRestoreRevision}"
-                          HorizontalAlignment="Stretch"
-                          ToolTip.Tip="Restore selected revision into workspace (saves safety snapshot first)" />
-                  <Border Classes="SectionDivider" />
-                  <Button Classes="SubtleButton"
-                          Content="Validate PSG"
-                          IsVisible="{Binding IsPsgLoaded}"
-                          Command="{Binding ValidateGraphCommand}"
-                          HorizontalAlignment="Stretch" />
-                  <Button Classes="SubtleButton"
-                          Content="Save to Workspace Only"
-                          Command="{Binding SaveToWorkspaceCommand}"
-                          HorizontalAlignment="Stretch" />
-                  <Button Classes="SubtleButton"
-                          Content="Reset Camera (100%)"
-                          Command="{Binding ResetViewCommand}"
-                          HorizontalAlignment="Stretch" />
-                </StackPanel>
-              </Flyout>
-            </Button.Flyout>
-          </Button>
+        <!-- Row 1: Search / Find ... Quick Add (NewNodeIdBox + Add Node + Add Group) -->
+        <Grid Grid.Row="2" ColumnDefinitions="Auto,*,Auto">
+          <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+            <TextBox x:Name="NodeSearchBox"
+                     Width="220"
+                     PlaceholderText="Search node… (Ctrl+F)"
+                     Text="{Binding NodeSearchQuery}"
+                     KeyDown="OnNodeSearchKeyDown"
+                     FontSize="12" />
+            <Button Classes="SubtleButton"
+                    Content="Find"
+                    Command="{Binding SearchNodesCommand}"
+                    Padding="8,4"
+                    FontSize="12" />
+            <TextBlock Classes="MonoTabular"
+                       Text="{Binding SearchStatusText}"
+                       Foreground="{DynamicResource AccentFg}"
+                       VerticalAlignment="Center"
+                       FontSize="11"
+                       MaxWidth="140"
+                       TextTrimming="CharacterEllipsis"
+                       Margin="4,0,0,0" />
+          </StackPanel>
 
-          <Button Classes="DangerButton"
-                  Content="Reset to Default"
-                  Command="{Binding ResetToDefaultCommand}"
-                  IsEnabled="{Binding CanResetToDefault}"
-                  Padding="8,4"
-                  FontSize="12"
-                  ToolTip.Tip="Reset .psg layout, PassiveSkills.datc64, and server DB to stock" />
-
-          <Border Classes="ToolbarSeparator" />
-
-          <!-- 5. Single Primary Save CTA -->
-          <Button Classes="PrimaryButton"
-                  Content="{Binding PrimarySaveLabel}"
-                  Command="{Binding PrimarySaveCommand}"
-                  Padding="9,4"
-                  FontSize="12"
-                  ToolTip.Tip="Save graph edits (Ctrl+S) / Save &amp; Hot Reload (Ctrl+Shift+S)" />
-        </StackPanel>
+          <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+            <TextBox x:Name="NewNodeIdBox"
+                     Width="90"
+                     PlaceholderText="Node ID"
+                     Text="{Binding NewNodeIdInput}"
+                     IsEnabled="{Binding CanAddNode}"
+                     FontSize="11"
+                     Padding="6,3"
+                     VerticalAlignment="Center"
+                     ToolTip.Tip="Optional target Node ID for Add Node (leave blank to auto-allocate)"
+                     AutomationProperties.Name="New node ID input" />
+            <Button Classes="SubtleButton"
+                    Content="Add Node"
+                    IsEnabled="{Binding CanAddNode}"
+                    Command="{Binding AddNodeCommand}"
+                    Padding="8,4"
+                    FontSize="12"
+                    ToolTip.Tip="Add a new node (to selected group if a PSG node is selected, with matching PassiveSkills row)"
+                    AutomationProperties.Name="Add node" />
+            <Button Classes="SubtleButton"
+                    Content="Add Group"
+                    IsVisible="{Binding IsPsgLoaded}"
+                    IsEnabled="{Binding CanAddNode}"
+                    Command="{Binding AddGroupCommand}"
+                    Padding="8,4"
+                    FontSize="12"
+                    ToolTip.Tip="Create a new PSG group near the selected node"
+                    AutomationProperties.Name="Add group" />
+          </StackPanel>
+        </Grid>
       </Grid>
     </Border>
 

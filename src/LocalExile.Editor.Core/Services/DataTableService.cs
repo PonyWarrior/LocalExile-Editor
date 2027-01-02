@@ -1293,6 +1293,91 @@ public sealed partial class DataTableService
         }
     }
 
+    private static bool IsIdentityDatColumn(string tableName, Dat64TableSchema schema, Dat64ColumnSchema col)
+    {
+        if (col.Name.Equals("HASH32", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        if (col.IsUnique && col.Name.Equals("Id", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        if (tableName.Equals("Stats", StringComparison.OrdinalIgnoreCase)
+            && col.Name.Equals("Id", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        return schema.PrimaryIdColumn is not null
+               && string.Equals(schema.PrimaryIdColumn.Name, col.Name, StringComparison.OrdinalIgnoreCase)
+               && col.IsUnique;
+    }
+
+    private static bool TryValidateModsStatRange(
+        Dat64Table table,
+        int rowIndex,
+        Dat64TableSchema schema,
+        Dat64ColumnSchema col,
+        object? parsedValue,
+        out string? errorMessage)
+    {
+        errorMessage = null;
+        if (parsedValue is null || !col.Name.StartsWith("Stat", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        bool isMin = col.Name.EndsWith("Min", StringComparison.OrdinalIgnoreCase);
+        bool isMax = col.Name.EndsWith("Max", StringComparison.OrdinalIgnoreCase);
+        if (!isMin && !isMax)
+        {
+            return true;
+        }
+
+        string digits = col.Name[4..^3];
+        if (digits.Length == 0 || !digits.All(char.IsDigit))
+        {
+            return true;
+        }
+
+        string peerName = isMin ? $"Stat{digits}Max" : $"Stat{digits}Min";
+        if (!schema.TryResolveColumn(peerName, out Dat64ColumnSchema? peerCol) || peerCol is null)
+        {
+            return true;
+        }
+
+        object? peerObj = ReadCellSafe(table, rowIndex, peerCol);
+        if (peerObj is null)
+        {
+            return true;
+        }
+
+        int newVal;
+        int peerVal;
+        try
+        {
+            newVal = Convert.ToInt32(parsedValue, CultureInfo.InvariantCulture);
+            peerVal = Convert.ToInt32(peerObj, CultureInfo.InvariantCulture);
+        }
+        catch
+        {
+            return true;
+        }
+
+        int minVal = isMin ? newVal : peerVal;
+        int maxVal = isMax ? newVal : peerVal;
+        if (minVal > maxVal)
+        {
+            errorMessage = $"Invalid Mods stat range on row {rowIndex}: Stat{digits}Min ({minVal}) must be <= Stat{digits}Max ({maxVal}).";
+            return false;
+        }
+
+        return true;
+    }
+
     /// <summary>
     /// Strictly validates and edits a single scalar cell in a <c>.datc64</c> / <c>.datcl64</c> table,
     /// verifies round-trip integrity, and commits via <see cref="DocumentSession.CommitSingleFile{T}"/>.
@@ -1304,7 +1389,8 @@ public sealed partial class DataTableService
         string? rawValue,
         string? tableName = null,
         bool dryRun = false,
-        string? schemaDir = null)
+        string? schemaDir = null,
+        bool force = false)
     {
         string canonical = _session.Workspace.NormalizeVirtualPath(virtualPath);
         if (string.IsNullOrWhiteSpace(columnName))
@@ -1369,6 +1455,16 @@ public sealed partial class DataTableService
                 dryRun: dryRun);
         }
 
+        if (!force && IsIdentityDatColumn(resolvedName, schema, col))
+        {
+            string msg = $"Column '{resolvedName}.{col.Name}' is a primary-key/identity column. Pass --force to override.";
+            return AssetOperationResult<DatCellEditResult>.Failure(
+                EditorErrorCodes.ValidationFailed,
+                msg,
+                [new EditorDiagnostic("DAT_IDENTITY_COLUMN", "error", canonical, $"row[{rowIndex}].{col.Name}", msg)],
+                dryRun: dryRun);
+        }
+
         int? targetTableRowCount = ResolveForeignTargetRowCount(canonical, table, col);
         if (!TryValidateDatCellValue(col, rawValue, targetTableRowCount, out object? parsedValue, out string? validationError))
         {
@@ -1376,6 +1472,16 @@ public sealed partial class DataTableService
                 EditorErrorCodes.ValidationFailed,
                 validationError ?? $"Invalid value '{rawValue}' for column '{col.Name}'.",
                 [new EditorDiagnostic("DAT_CELL_TYPE", "error", canonical, $"row[{rowIndex}].{col.Name}", validationError ?? "Invalid cell value.")],
+                dryRun: dryRun);
+        }
+
+        if (resolvedName.Equals("Mods", StringComparison.OrdinalIgnoreCase)
+            && !TryValidateModsStatRange(table, rowIndex, schema, col, parsedValue, out string? rangeError))
+        {
+            return AssetOperationResult<DatCellEditResult>.Failure(
+                EditorErrorCodes.ValidationFailed,
+                rangeError ?? $"Invalid stat range for '{col.Name}'.",
+                [new EditorDiagnostic("DAT_STAT_RANGE", "error", canonical, $"row[{rowIndex}].{col.Name}", rangeError ?? "StatNMin must be <= StatNMax.")],
                 dryRun: dryRun);
         }
 

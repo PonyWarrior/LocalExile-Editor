@@ -92,7 +92,16 @@ public sealed class AssetReferenceIndexService
             // Resolve optional passive skill graph IDs if query is numeric or matches PassiveSkills.Id/Name
             HashSet<uint> matchedPassiveGraphIds = ResolvePassiveGraphIds(trimmed);
 
+            // Reserve category budgets so common queries (e.g. "base_maximum_life") surface hits
+            // across DAT tables, PSG graphs, and text assets instead of saturating on the first file.
+            int datBudget = cap >= 3 ? Math.Max(1, cap / 2) : cap;
+            int psgBudget = cap >= 3 ? Math.Max(1, cap / 4) : cap;
+            int perDatFileCap = Math.Max(1, Math.Min(25, (datBudget + 3) / 4));
+            int perPsgFileCap = Math.Max(1, Math.Min(25, (psgBudget + 1) / 2));
+
             // 1. Scan .datc64 tables (workspace overrides first, then priority stock tables)
+            int datHitsStart = hits.Count;
+            int datLimit = Math.Min(cap, datHitsStart + datBudget);
             var scannedDatPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             IReadOnlyList<WorkspaceFileEntry> workspaceDats = _workspace.ListFilesByExtensions(
                 new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ".datc64" },
@@ -102,18 +111,20 @@ public sealed class AssetReferenceIndexService
             foreach (WorkspaceFileEntry entry in workspaceDats)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                if (hits.Count >= cap) { truncated = true; break; }
+                if (hits.Count >= datLimit) { truncated = true; break; }
                 scannedDatPaths.Add(entry.VirtualPath);
                 filesScanned++;
-                ScanDatTable(entry.VirtualPath, "workspace", trimmed, matchedStatRowIndex, hits, cap, cancellationToken);
+                int fileCap = Math.Min(datLimit, hits.Count + perDatFileCap);
+                ScanDatTable(entry.VirtualPath, "workspace", trimmed, matchedStatRowIndex, hits, fileCap, cancellationToken);
+                if (hits.Count >= fileCap) { truncated = true; }
             }
 
-            if (includeStock && hits.Count < cap)
+            if (includeStock && hits.Count < datLimit)
             {
                 foreach (string datPath in PriorityDatTables)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    if (hits.Count >= cap) { truncated = true; break; }
+                    if (hits.Count >= datLimit) { truncated = true; break; }
                     if (!scannedDatPaths.Add(datPath))
                     {
                         continue;
@@ -125,13 +136,16 @@ public sealed class AssetReferenceIndexService
                     }
 
                     filesScanned++;
-                    ScanDatTable(datPath, "stock", trimmed, matchedStatRowIndex, hits, cap, cancellationToken);
+                    int fileCap = Math.Min(datLimit, hits.Count + perDatFileCap);
+                    ScanDatTable(datPath, "stock", trimmed, matchedStatRowIndex, hits, fileCap, cancellationToken);
+                    if (hits.Count >= fileCap) { truncated = true; }
                 }
             }
 
             // 2. Scan .psg passive skill graphs for matching passive graph IDs
             if (matchedPassiveGraphIds.Count > 0 && hits.Count < cap)
             {
+                int psgLimit = Math.Min(cap, hits.Count + psgBudget);
                 IReadOnlyList<WorkspaceFileEntry> psgFiles = _workspace.ListFilesByExtensions(
                     new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ".psg" },
                     limit: 50,
@@ -140,13 +154,15 @@ public sealed class AssetReferenceIndexService
                 foreach (WorkspaceFileEntry psg in psgFiles)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    if (hits.Count >= cap) { truncated = true; break; }
+                    if (hits.Count >= psgLimit) { truncated = true; break; }
                     filesScanned++;
-                    ScanPsgFile(psg.VirtualPath, psg.Source, matchedPassiveGraphIds, hits, cap, cancellationToken);
+                    int fileCap = Math.Min(psgLimit, hits.Count + perPsgFileCap);
+                    ScanPsgFile(psg.VirtualPath, psg.Source, matchedPassiveGraphIds, hits, fileCap, cancellationToken);
+                    if (hits.Count >= fileCap) { truncated = true; }
                 }
             }
 
-            // 3. Scan text/JSON/asset files (workspace + optional stock)
+            // 3. Scan text/JSON/asset files (workspace + optional stock) using remaining budget
             if (hits.Count < cap)
             {
                 IReadOnlyList<WorkspaceFileEntry> textFiles = _workspace.ListFilesByExtensions(

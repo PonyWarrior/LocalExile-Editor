@@ -142,6 +142,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
     private string _liveStatusDetails = "Click Refresh Live Status to query LECE OverlayControlServer and GameServer.Gateway RPC.";
     private string _statusMessage = "Ready";
     private string _preflightBannerText = string.Empty;
+    private readonly ServerPassiveSyncService? _serverPassiveSync;
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
@@ -224,6 +225,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
         ServerPassiveSyncService? serverPassiveSync = !string.IsNullOrWhiteSpace(serverDbPath)
             ? new ServerPassiveSyncService(serverDbPath, _assets.Workspace.WorkspaceRoot)
             : null;
+        _serverPassiveSync = serverPassiveSync;
 
         UndoCommand = new RelayCommand(ExecuteUndo);
         RedoCommand = new RelayCommand(ExecuteRedo);
@@ -1974,6 +1976,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
             RefreshTransactionState();
             if (res.Ok && res.Data is not null)
             {
+                ResyncServerDbAfterUndoRedo(res.Data, isUndo: true);
                 RefreshActiveViewAfterUndoRedo();
                 StatusMessage = $"Undid {res.Data.TransactionId} ({res.Data.Description}).";
                 if (ActiveSection == EditorWorkspaceSection.GraphsLayouts)
@@ -2000,6 +2003,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
             RefreshTransactionState();
             if (res.Ok && res.Data is not null)
             {
+                ResyncServerDbAfterUndoRedo(res.Data, isUndo: false);
                 RefreshActiveViewAfterUndoRedo();
                 StatusMessage = $"Redid {res.Data.TransactionId} ({res.Data.Description}).";
                 if (ActiveSection == EditorWorkspaceSection.GraphsLayouts)
@@ -2015,6 +2019,53 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
         catch (Exception ex)
         {
             StatusMessage = $"Redo error: {ex.Message}";
+        }
+    }
+
+    private void ResyncServerDbAfterUndoRedo(UndoRedoResult result, bool isUndo)
+    {
+        if (_serverPassiveSync is not { IsConfigured: true })
+        {
+            return;
+        }
+
+        const string recipePrefix = "recipe_custom_keystone:";
+        if (result.Description.StartsWith(recipePrefix, StringComparison.OrdinalIgnoreCase)
+            && int.TryParse(result.Description[recipePrefix.Length..].Trim(), out int graphId)
+            && graphId > 0)
+        {
+            _assets.Graph.InvalidatePassiveSkillMetadataCache();
+            if (isUndo)
+            {
+                _serverPassiveSync.DeleteInsertedPassiveRowByGraphId(graphId);
+            }
+            else
+            {
+                PassiveSkillEffectInfo? info = _assets.Data.GetPassiveSkillEffect((uint)graphId);
+                if (info is not null)
+                {
+                    _serverPassiveSync.SyncPassiveSkillEffect(info, allowInsert: true);
+                }
+            }
+        }
+
+        foreach (string path in result.RestoredPaths)
+        {
+            if (!path.EndsWith(".psg", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            if (_assets.Workspace.WorkspaceFileExists(path))
+            {
+                byte[] psgBytes = _assets.Workspace.ReadBytes(path, out _);
+                var doc = LocalExile.Client.AssetPipeline.Graphs.PassiveSkillGraphCodec.Instance.Parse(psgBytes, path);
+                _serverPassiveSync.SyncGraphToServerDb(path, doc, psgBytes, id => _assets.Data.GetPassiveSkillEffect(id));
+            }
+            else
+            {
+                _serverPassiveSync.RestoreStockGraph(path);
+            }
         }
     }
 

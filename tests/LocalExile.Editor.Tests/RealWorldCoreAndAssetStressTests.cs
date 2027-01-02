@@ -189,14 +189,17 @@ public sealed class RealWorldCoreAndAssetStressTests : IDisposable
 
             if (inspected.SchemaMatched)
             {
-                DatColumnInfo? strCol = inspected.Columns.FirstOrDefault(c => !c.IsArray && c.Type == "String");
+                DatColumnInfo? strCol = inspected.Columns.FirstOrDefault(
+                    c => !c.IsArray && c.Type == "String" && !c.IsUnique && !c.Name.Equals("Id", StringComparison.OrdinalIgnoreCase))
+                    ?? inspected.Columns.FirstOrDefault(c => !c.IsArray && c.Type == "String");
                 if (strCol is not null)
                 {
                     AssetOperationResult<DatCellEditResult> editRes = assets.Data.EditDatCell(
                         datPath,
                         rowIndex: 0,
                         columnName: strCol.Name,
-                        rawValue: "StressTest_329_Edited");
+                        rawValue: "StressTest_329_Edited",
+                        force: strCol.IsUnique || strCol.Name.Equals("Id", StringComparison.OrdinalIgnoreCase));
                     Assert.True(editRes.Ok, $"EditDatCell failed on '{datPath}.{strCol.Name}': {editRes.ErrorMessage}");
 
                     DatInspectResult reloaded = assets.Data.InspectDat(datPath, offset: 0, limit: 1);

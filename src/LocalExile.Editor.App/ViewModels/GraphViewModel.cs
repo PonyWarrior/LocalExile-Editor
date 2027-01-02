@@ -537,8 +537,8 @@ public sealed class GraphViewModel : ViewModelBase
         _serverPassiveSync = serverPassiveSync;
         _canRestartServer = canRestartServer;
         RestartServerCommand = restartServerCommand ?? new RelayCommand(static () => { }, static () => false);
-        UndoCommand = undoCommand ?? new RelayCommand(static () => { }, static () => false);
-        RedoCommand = redoCommand ?? new RelayCommand(static () => { }, static () => false);
+        UndoCommand = undoCommand ?? new RelayCommand(ExecuteLocalUndo, () => _assets.TransactionLog.CanUndo);
+        RedoCommand = redoCommand ?? new RelayCommand(ExecuteLocalRedo, () => _assets.TransactionLog.CanRedo);
 
         PrimarySaveCommand = new AsyncRelayCommand(
             async () =>
@@ -1446,6 +1446,48 @@ public sealed class GraphViewModel : ViewModelBase
     public ICommand SyncServerPassiveNowCommand { get; }
     public ICommand ConnectSelectedNodeCommand { get; }
     public ICommand ApplyNodePropertyCommand { get; }
+
+    private void ExecuteLocalUndo()
+    {
+        AssetOperationResult<UndoRedoResult> res = _assets.Undo();
+        if (res.Ok && res.Data is not null)
+        {
+            ReloadCurrentGraphPreservingView();
+            if (IsPsgLoaded && SelectedGraphAsset is not null)
+            {
+                TrySyncPsgToServerDb(SelectedGraphAsset.VirtualPath);
+            }
+            _onTransactionChanged();
+            (UndoCommand as RelayCommand)?.RaiseCanExecuteChanged();
+            (RedoCommand as RelayCommand)?.RaiseCanExecuteChanged();
+            StatusMessage = $"Undid {res.Data.TransactionId} ({res.Data.Description}).";
+        }
+        else
+        {
+            StatusMessage = $"Undo failed: {res.ErrorMessage}";
+        }
+    }
+
+    private void ExecuteLocalRedo()
+    {
+        AssetOperationResult<UndoRedoResult> res = _assets.Redo();
+        if (res.Ok && res.Data is not null)
+        {
+            ReloadCurrentGraphPreservingView();
+            if (IsPsgLoaded && SelectedGraphAsset is not null)
+            {
+                TrySyncPsgToServerDb(SelectedGraphAsset.VirtualPath);
+            }
+            _onTransactionChanged();
+            (UndoCommand as RelayCommand)?.RaiseCanExecuteChanged();
+            (RedoCommand as RelayCommand)?.RaiseCanExecuteChanged();
+            StatusMessage = $"Redid {res.Data.TransactionId} ({res.Data.Description}).";
+        }
+        else
+        {
+            StatusMessage = $"Redo failed: {res.ErrorMessage}";
+        }
+    }
 
     public void UpdateViewportSize(double width, double height)
     {
@@ -4039,6 +4081,8 @@ public sealed class GraphViewModel : ViewModelBase
                 }
                 RefreshRevisions();
                 _onTransactionChanged();
+                (UndoCommand as RelayCommand)?.RaiseCanExecuteChanged();
+                (RedoCommand as RelayCommand)?.RaiseCanExecuteChanged();
                 StatusMessage = $"Updated '{propKey}' on node '{targetSelectId}'.";
             }
             else

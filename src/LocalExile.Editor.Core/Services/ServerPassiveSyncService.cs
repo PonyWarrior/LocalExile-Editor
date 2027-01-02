@@ -1365,6 +1365,98 @@ public sealed class ServerPassiveSyncService
     /// Restores every backed-up stock <c>PassiveSkills</c> row for the configured server DB
     /// inside an explicit <see cref="SqliteTransaction"/> with rollback on error and clears restored backup entries.
     /// </summary>
+    /// <summary>
+    /// Removes a previously inserted passive skill row (tracked in <see cref="BackupStore.InsertedRows"/>)
+    /// from the configured server SQLite DB by <paramref name="passiveSkillGraphId"/>. Used when undoing
+    /// a sandbox recipe such as <c>create_custom_keystone</c> so undone node IDs do not linger in <c>client.db</c>.
+    /// </summary>
+    public ServerPassiveResetResult DeleteInsertedPassiveRowByGraphId(int passiveSkillGraphId)
+    {
+        if (!IsConfigured || ServerDbPath is null)
+        {
+            return new ServerPassiveResetResult(Attempted: false, Restored: false, RowsRestored: 0, Message: "Server DB is not configured.");
+        }
+
+        if (!File.Exists(ServerDbPath))
+        {
+            return new ServerPassiveResetResult(Attempted: false, Restored: false, RowsRestored: 0, Message: $"Server DB not found at '{ServerDbPath}'.");
+        }
+
+        lock (_gate)
+        {
+            BackupStore store = LoadBackupStoreLocked();
+            try
+            {
+                var csb = new SqliteConnectionStringBuilder
+                {
+                    DataSource = ServerDbPath,
+                    Mode = SqliteOpenMode.ReadWrite,
+                    Pooling = false,
+                    DefaultTimeout = 5,
+                };
+                using var connection = new SqliteConnection(csb.ToString());
+                connection.Open();
+
+                int? rowIndex = null;
+                using (SqliteCommand lookupCmd = connection.CreateCommand())
+                {
+                    lookupCmd.CommandText = "SELECT \"_row\" FROM \"PassiveSkills\" WHERE \"PassiveSkillGraphId\" = $gid LIMIT 1;";
+                    lookupCmd.Parameters.AddWithValue("$gid", passiveSkillGraphId);
+                    object? val = lookupCmd.ExecuteScalar();
+                    if (val is not null && val != DBNull.Value)
+                    {
+                        rowIndex = Convert.ToInt32(val, CultureInfo.InvariantCulture);
+                    }
+                }
+
+                if (!rowIndex.HasValue)
+                {
+                    return new ServerPassiveResetResult(Attempted: true, Restored: true, RowsRestored: 0, Message: $"No server DB row for PassiveSkillGraphId={passiveSkillGraphId}.");
+                }
+
+                if (!store.InsertedRows.TryGetValue(ServerDbPath, out HashSet<int>? insertedRows)
+                    || !insertedRows.Contains(rowIndex.Value))
+                {
+                    return new ServerPassiveResetResult(
+                        Attempted: true,
+                        Restored: false,
+                        RowsRestored: 0,
+                        Message: $"Row {rowIndex.Value} (graph ID {passiveSkillGraphId}) is not tracked as an editor-inserted row; skipped delete.");
+                }
+
+                int deleted;
+                using (SqliteCommand deleteCmd = connection.CreateCommand())
+                {
+                    deleteCmd.CommandText = "DELETE FROM \"PassiveSkills\" WHERE \"_row\" = $rowIndex AND \"PassiveSkillGraphId\" = $gid;";
+                    deleteCmd.Parameters.AddWithValue("$rowIndex", rowIndex.Value);
+                    deleteCmd.Parameters.AddWithValue("$gid", passiveSkillGraphId);
+                    deleted = deleteCmd.ExecuteNonQuery();
+                }
+
+                insertedRows.Remove(rowIndex.Value);
+                if (insertedRows.Count == 0)
+                {
+                    store.InsertedRows.Remove(ServerDbPath);
+                }
+
+                SaveBackupStoreLocked(store);
+                return new ServerPassiveResetResult(
+                    Attempted: true,
+                    Restored: true,
+                    RowsRestored: deleted,
+                    Message: $"Removed undone inserted PassiveSkills row {rowIndex.Value} (graph ID {passiveSkillGraphId}) from server DB.");
+            }
+            catch (Exception ex)
+            {
+                return new ServerPassiveResetResult(
+                    Attempted: true,
+                    Restored: false,
+                    RowsRestored: 0,
+                    Message: $"Failed to remove inserted PassiveSkills row for graph ID {passiveSkillGraphId}: {ex.Message}");
+            }
+        }
+    }
+
     public ServerPassiveResetResult RestoreStockRows()
     {
         if (!IsConfigured || ServerDbPath is null)

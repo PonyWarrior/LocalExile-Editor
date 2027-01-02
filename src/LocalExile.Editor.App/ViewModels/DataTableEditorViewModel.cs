@@ -85,6 +85,7 @@ public sealed class DataTableEditorViewModel : ViewModelBase
     private readonly Stack<int> _datOffsetHistory = new();
     private readonly Dictionary<string, DatColumnInfo> _datColumnsByName = new(StringComparer.OrdinalIgnoreCase);
     private readonly RelayCommand _applyRowChangesCommand;
+    private readonly RelayCommand _dryRunDatRowChangesCommand;
     private readonly RelayCommand _stageRowEditCommand;
     private readonly RelayCommand _resetRowEditsCommand;
     private readonly RelayCommand _findRowUsagesCommand;
@@ -136,6 +137,7 @@ public sealed class DataTableEditorViewModel : ViewModelBase
             () => onSaveAndHotReload is not null ? onSaveAndHotReload() : Task.Run(() => ExecuteStageSql(dryRun: false)),
             onError: ex => StatusMessage = $"Hot-reload error: {ex.Message}");
         _applyRowChangesCommand = new RelayCommand(ApplyRowChanges, () => HasModifiedRowFields);
+        _dryRunDatRowChangesCommand = new RelayCommand(() => ApplyDatRowChanges(dryRun: true), () => IsDatMode && HasModifiedRowFields);
         _stageRowEditCommand = new RelayCommand(StageSelectedRowEdit, () => HasModifiedRowFields && !IsDatMode);
         _resetRowEditsCommand = new RelayCommand(ResetRowEdits, () => HasModifiedRowFields);
         _findRowUsagesCommand = new RelayCommand(FindSelectedRowUsages, () => SelectedRow is not null);
@@ -145,6 +147,7 @@ public sealed class DataTableEditorViewModel : ViewModelBase
         _deleteDatRowCommand = new RelayCommand(DeleteSelectedDatRow, () => IsDatMode && SelectedRow is not null);
 
         ApplyRowChangesCommand = _applyRowChangesCommand;
+        DryRunDatRowChangesCommand = _dryRunDatRowChangesCommand;
         StageRowEditCommand = _stageRowEditCommand;
         ResetRowEditsCommand = _resetRowEditsCommand;
         FindRowUsagesCommand = _findRowUsagesCommand;
@@ -166,6 +169,8 @@ public sealed class DataTableEditorViewModel : ViewModelBase
     public bool IsDatMode => !string.IsNullOrWhiteSpace(_activeDatPath) || IsDatPath(_selectedDatabase);
     public bool IsSqliteMode => !IsDatMode;
     public int DatPageOffset { get => _datPageOffset; private set => SetField(ref _datPageOffset, value); }
+    public IReadOnlyList<int> DatPageSizeOptions { get; } = [25, 50, 100, 200, 500];
+
     public int DatPageSize
     {
         get => _datPageSize;
@@ -315,6 +320,7 @@ public sealed class DataTableEditorViewModel : ViewModelBase
     public ICommand StageSqlApplyCommand { get; }
     public ICommand ApplySqlAndHotReloadCommand { get; }
     public ICommand ApplyRowChangesCommand { get; }
+    public ICommand DryRunDatRowChangesCommand { get; }
     public ICommand StageRowEditCommand { get; }
     public ICommand ResetRowEditsCommand { get; }
     public ICommand FindRowUsagesCommand { get; }
@@ -362,7 +368,7 @@ public sealed class DataTableEditorViewModel : ViewModelBase
             Databases.Add(entry.VirtualPath);
         }
 
-        foreach (WorkspaceFileEntry entry in _assets.Workspace.ListFilesByExtensions(DatExtensions, limit: 10000, includeStock: true))
+        foreach (WorkspaceFileEntry entry in _assets.Workspace.ListFilesByExtensions(DatExtensions, limit: 50000, includeStock: true))
         {
             if (!Databases.Contains(entry.VirtualPath, StringComparer.OrdinalIgnoreCase))
             {
@@ -723,7 +729,7 @@ public sealed class DataTableEditorViewModel : ViewModelBase
         }
     }
 
-    private void ApplyDatRowChanges()
+    private void ApplyDatRowChanges(bool dryRun = false)
     {
         if (string.IsNullOrWhiteSpace(_activeDatPath) || SelectedRow is null)
         {
@@ -739,6 +745,8 @@ public sealed class DataTableEditorViewModel : ViewModelBase
         }
 
         int rowIndex = SelectedRow.RowIndex;
+        int startUndoCount = _assets.Session.Transactions.UndoCount;
+        var diffEntries = new List<SemanticDiffEntry>();
         int applied = 0;
 
         foreach (DataTableRowField field in modifiedFields)
@@ -755,13 +763,20 @@ public sealed class DataTableEditorViewModel : ViewModelBase
                     _activeDatPath,
                     rowIndex,
                     field.Column,
-                    elements);
+                    elements,
+                    dryRun: dryRun);
 
                 if (!arrRes.Ok)
                 {
-                    StatusMessage = $"DAT64 array edit failed on '{field.Column}' ({arrRes.ErrorCode}): {arrRes.ErrorMessage}";
+                    if (!dryRun)
+                    {
+                        _assets.Session.Transactions.RollbackSince(_assets.Workspace, startUndoCount);
+                    }
+                    StatusMessage = $"DAT64 array {(dryRun ? "dry-run" : "edit")} failed on '{field.Column}' ({arrRes.ErrorCode}): {arrRes.ErrorMessage}";
                     return;
                 }
+
+                diffEntries.Add(new SemanticDiffEntry("modified", $"row[{rowIndex}].{field.Column}", field.OriginalValue, field.Value));
             }
             else
             {
@@ -769,16 +784,37 @@ public sealed class DataTableEditorViewModel : ViewModelBase
                     _activeDatPath,
                     rowIndex,
                     field.Column,
-                    field.Value);
+                    field.Value,
+                    dryRun: dryRun);
 
                 if (!res.Ok)
                 {
-                    StatusMessage = $"DAT64 edit failed on '{field.Column}' ({res.ErrorCode}): {res.ErrorMessage}";
+                    if (!dryRun)
+                    {
+                        _assets.Session.Transactions.RollbackSince(_assets.Workspace, startUndoCount);
+                    }
+                    StatusMessage = $"DAT64 {(dryRun ? "dry-run" : "edit")} failed on '{field.Column}' ({res.ErrorCode}): {res.ErrorMessage}";
                     return;
                 }
+
+                diffEntries.Add(new SemanticDiffEntry("modified", $"row[{rowIndex}].{field.Column}", res.Data?.BeforeValue ?? field.OriginalValue, res.Data?.AfterValue ?? field.Value));
             }
 
             applied++;
+        }
+
+        if (dryRun)
+        {
+            StatusMessage = $"Dry-run OK: {applied} DAT64 cell(s) in row #{rowIndex} of '{_activeDatPath}' validated.";
+            return;
+        }
+
+        if (applied > 1)
+        {
+            _assets.Session.Transactions.SquashSince(
+                startUndoCount,
+                $"dat_edit_row:{_activeDatPath}[{rowIndex}]",
+                new SemanticDiff($"Updated {applied} cell(s) in row #{rowIndex} of {_activeDatPath}.", diffEntries));
         }
 
         LoadDatPage(_activeDatPath, offset: DatPageOffset, filter: RowFilterText, resetHistory: false);
@@ -806,7 +842,7 @@ public sealed class DataTableEditorViewModel : ViewModelBase
         }
 
         if (_datColumnsByName.TryGetValue(columnName, out DatColumnInfo? info)
-            && string.Equals(info.Type, "Array", StringComparison.OrdinalIgnoreCase))
+            && (info.IsArray || string.Equals(info.Type, "Array", StringComparison.OrdinalIgnoreCase)))
         {
             return true;
         }
@@ -819,6 +855,7 @@ public sealed class DataTableEditorViewModel : ViewModelBase
         OnPropertyChanged(nameof(IsDatMode));
         OnPropertyChanged(nameof(IsSqliteMode));
         RaiseDatCommands();
+        _dryRunDatRowChangesCommand.RaiseCanExecuteChanged();
         _stageRowEditCommand.RaiseCanExecuteChanged();
     }
 
@@ -834,6 +871,7 @@ public sealed class DataTableEditorViewModel : ViewModelBase
     {
         OnPropertyChanged(nameof(HasModifiedRowFields));
         _applyRowChangesCommand.RaiseCanExecuteChanged();
+        _dryRunDatRowChangesCommand.RaiseCanExecuteChanged();
         _stageRowEditCommand.RaiseCanExecuteChanged();
         _resetRowEditsCommand.RaiseCanExecuteChanged();
     }

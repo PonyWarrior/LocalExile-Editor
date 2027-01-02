@@ -486,7 +486,8 @@ public static class Program
                 string col = parsed.RequireOption("column");
                 string? val = parsed.GetOption("value");
                 string? tableName = parsed.GetOption("table-name");
-                return EmitOperationResult(assets.Data.EditDatCell(path, rowIndex, col, val, tableName, dryRun), failOnWarning);
+                bool force = parsed.HasFlag("force");
+                return EmitOperationResult(assets.Data.EditDatCell(path, rowIndex, col, val, tableName, dryRun, force: force), failOnWarning);
             }
             case "patch-export":
             {
