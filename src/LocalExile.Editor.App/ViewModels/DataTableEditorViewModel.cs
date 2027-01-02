@@ -744,15 +744,8 @@ public sealed class DataTableEditorViewModel : ViewModelBase
             return;
         }
 
-        // Order paired StatNMin/StatNMax edits so increasing (10..24)->(100..120) applies Max first
-        // and decreasing (100..120)->(10..24) applies Min first, keeping every intermediate state valid.
-        modifiedFields = OrderPairedStatRangeEdits(modifiedFields);
-
         int rowIndex = SelectedRow.RowIndex;
-        int startUndoCount = _assets.Session.Transactions.UndoCount;
-        var diffEntries = new List<SemanticDiffEntry>();
-        int applied = 0;
-
+        var edits = new List<DatRowCellEdit>(modifiedFields.Count);
         foreach (DataTableRowField field in modifiedFields)
         {
             bool isArray = _datColumnsByName.TryGetValue(field.Column, out DatColumnInfo? colInfo) && colInfo.IsArray;
@@ -762,63 +755,31 @@ public sealed class DataTableEditorViewModel : ViewModelBase
                 IReadOnlyList<string> elements = string.IsNullOrWhiteSpace(trimmed)
                     ? []
                     : trimmed.Split(',', StringSplitOptions.TrimEntries);
-
-                AssetOperationResult<DatArrayCellEditResult> arrRes = _assets.Data.EditDatArrayCell(
-                    _activeDatPath,
-                    rowIndex,
-                    field.Column,
-                    elements,
-                    dryRun: dryRun);
-
-                if (!arrRes.Ok)
-                {
-                    if (!dryRun)
-                    {
-                        _assets.Session.Transactions.RollbackSince(_assets.Workspace, startUndoCount);
-                    }
-                    StatusMessage = $"DAT64 array {(dryRun ? "dry-run" : "edit")} failed on '{field.Column}' ({arrRes.ErrorCode}): {arrRes.ErrorMessage}";
-                    return;
-                }
-
-                diffEntries.Add(new SemanticDiffEntry("modified", $"row[{rowIndex}].{field.Column}", field.OriginalValue, field.Value));
+                edits.Add(new DatRowCellEdit(field.Column, IsArray: true, ArrayValues: elements));
             }
             else
             {
-                AssetOperationResult<DatCellEditResult> res = _assets.Data.EditDatCell(
-                    _activeDatPath,
-                    rowIndex,
-                    field.Column,
-                    field.Value,
-                    dryRun: dryRun);
-
-                if (!res.Ok)
-                {
-                    if (!dryRun)
-                    {
-                        _assets.Session.Transactions.RollbackSince(_assets.Workspace, startUndoCount);
-                    }
-                    StatusMessage = $"DAT64 {(dryRun ? "dry-run" : "edit")} failed on '{field.Column}' ({res.ErrorCode}): {res.ErrorMessage}";
-                    return;
-                }
-
-                diffEntries.Add(new SemanticDiffEntry("modified", $"row[{rowIndex}].{field.Column}", res.Data?.BeforeValue ?? field.OriginalValue, res.Data?.AfterValue ?? field.Value));
+                edits.Add(new DatRowCellEdit(field.Column, RawValue: field.Value));
             }
-
-            applied++;
         }
 
+        AssetOperationResult<DatRowEditResult> res = _assets.Data.EditDatRow(
+            _activeDatPath,
+            rowIndex,
+            edits,
+            dryRun: dryRun);
+
+        if (!res.Ok)
+        {
+            StatusMessage = $"DAT64 {(dryRun ? "dry-run" : "edit")} failed ({res.ErrorCode}): {res.ErrorMessage}";
+            return;
+        }
+
+        int applied = res.Data?.CellsUpdated ?? edits.Count;
         if (dryRun)
         {
             StatusMessage = $"Dry-run OK: {applied} DAT64 cell(s) in row #{rowIndex} of '{_activeDatPath}' validated.";
             return;
-        }
-
-        if (applied > 1)
-        {
-            _assets.Session.SquashSince(
-                startUndoCount,
-                $"dat_edit_row:{_activeDatPath}[{rowIndex}]",
-                new SemanticDiff($"Updated {applied} cell(s) in row #{rowIndex} of {_activeDatPath}.", diffEntries));
         }
 
         LoadDatPage(_activeDatPath, offset: DatPageOffset, filter: RowFilterText, resetHistory: false);
@@ -840,49 +801,6 @@ public sealed class DataTableEditorViewModel : ViewModelBase
         {
             SelectedRow = FilteredRows.FirstOrDefault(r => r.RowIndex == selectedRowIndex.Value) ?? FilteredRows.FirstOrDefault();
         }
-    }
-
-    private static List<DataTableRowField> OrderPairedStatRangeEdits(List<DataTableRowField> fields)
-    {
-        if (fields.Count < 2)
-        {
-            return fields;
-        }
-
-        var ordered = new List<DataTableRowField>(fields);
-        var minBefore = new List<DataTableRowField>();
-        var maxBefore = new List<DataTableRowField>();
-        var others = new List<DataTableRowField>();
-
-        foreach (DataTableRowField f in ordered)
-        {
-            if (f.Column.EndsWith("Max", StringComparison.OrdinalIgnoreCase)
-                && f.Column.StartsWith("Stat", StringComparison.OrdinalIgnoreCase)
-                && long.TryParse(f.OriginalValue, out long oldMax)
-                && long.TryParse(f.Value, out long newMax)
-                && newMax > oldMax)
-            {
-                maxBefore.Add(f);
-            }
-            else if (f.Column.EndsWith("Min", StringComparison.OrdinalIgnoreCase)
-                     && f.Column.StartsWith("Stat", StringComparison.OrdinalIgnoreCase)
-                     && long.TryParse(f.OriginalValue, out long oldMin)
-                     && long.TryParse(f.Value, out long newMin)
-                     && newMin < oldMin)
-            {
-                minBefore.Add(f);
-            }
-            else
-            {
-                others.Add(f);
-            }
-        }
-
-        var result = new List<DataTableRowField>(ordered.Count);
-        result.AddRange(maxBefore);
-        result.AddRange(minBefore);
-        result.AddRange(others);
-        return result;
     }
 
     private static bool IsDatPath(string? path)

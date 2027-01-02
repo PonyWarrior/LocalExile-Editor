@@ -26,7 +26,7 @@ public sealed class StructuredAssetInspectorViewModel : ViewModelBase
     private static readonly HashSet<string> SupportedExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
         ".ui", ".env", ".ot", ".otc", ".ao", ".aoc", ".it", ".itc", ".geal", ".mat", ".fxgraph", ".ffx",
-        ".arm", ".tsi", ".tgt", ".tdt",
+        ".arm", ".tsi", ".tgt", ".tdt", ".rs",
     };
 
     private readonly IAssetService _assets;
@@ -49,7 +49,9 @@ public sealed class StructuredAssetInspectorViewModel : ViewModelBase
     private string _scaffoldId = string.Empty;
     private string _scaffoldDisplayName = string.Empty;
     private bool _scaffoldForce;
-    private string _structuredJsonText = "Select a .ui, .env, .ot/.ao/.it, .geal, .mat, .fxgraph, .ffx, .arm, .tsi, or .tgt asset.";
+    private string _armAsciiPreview = string.Empty;
+    private string _armGridSummary = string.Empty;
+    private string _structuredJsonText = "Select a .ui, .env, .ot/.ao/.it, .geal, .mat, .fxgraph, .ffx, .arm, .tsi, .tgt, .tdt, or .rs asset.";
     private string _statusMessage = "Ready";
 
     public StructuredAssetInspectorViewModel(IAssetService assets, Action onTransactionChanged, Func<Task>? onSaveAndHotReload = null)
@@ -154,6 +156,9 @@ public sealed class StructuredAssetInspectorViewModel : ViewModelBase
     public string ScaffoldId { get => _scaffoldId; set => SetField(ref _scaffoldId, value); }
     public string ScaffoldDisplayName { get => _scaffoldDisplayName; set => SetField(ref _scaffoldDisplayName, value); }
     public bool ScaffoldForce { get => _scaffoldForce; set => SetField(ref _scaffoldForce, value); }
+    public string ArmAsciiPreview { get => _armAsciiPreview; private set => SetField(ref _armAsciiPreview, value); }
+    public string ArmGridSummary { get => _armGridSummary; private set => SetField(ref _armGridSummary, value); }
+    public bool HasArmGridPreview => !string.IsNullOrEmpty(_armAsciiPreview);
     public string StructuredJsonText { get => _structuredJsonText; private set => SetField(ref _structuredJsonText, value); }
     public string StatusMessage { get => _statusMessage; private set => SetField(ref _statusMessage, value); }
 
@@ -205,6 +210,9 @@ public sealed class StructuredAssetInspectorViewModel : ViewModelBase
         _allFields.Clear();
         FilteredFields.Clear();
         Diagnostics.Clear();
+        ArmAsciiPreview = string.Empty;
+        ArmGridSummary = string.Empty;
+        OnPropertyChanged(nameof(HasArmGridPreview));
 
         if (SelectedAsset is null)
         {
@@ -295,12 +303,21 @@ public sealed class StructuredAssetInspectorViewModel : ViewModelBase
                 case ".tsi":
                 case ".tgt":
                 case ".tdt":
+                case ".rs":
                 {
                     TerrainInspectResult terrain = _assets.Terrain.Inspect(path);
                     inspected = terrain;
                     JsonNode? modelNode = JsonSerializer.SerializeToNode(terrain.Model, PrettyJson);
                     CollectJsonFields(modelNode, string.Empty);
                     AddDiagnostics(terrain.Diagnostics);
+                    if (ext == ".arm")
+                    {
+                        byte[] armBytes = _assets.Workspace.ReadBytes(path, out _);
+                        ArmGridPreviewModel preview = ArmGridPreviewService.BuildPreview(armBytes, path);
+                        ArmAsciiPreview = preview.AsciiPreview;
+                        ArmGridSummary = $"{preview.Width}x{preview.Height}, {preview.Dictionary.Count} dict entry(ies)";
+                        OnPropertyChanged(nameof(HasArmGridPreview));
+                    }
                     break;
                 }
 
@@ -469,7 +486,7 @@ public sealed class StructuredAssetInspectorViewModel : ViewModelBase
                 ".ot" or ".otc" or ".ao" or ".aoc" or ".it" or ".itc" => ExecuteObjEdit(path, action, scope, key, EditValueInput, dryRun),
                 ".arm" => ExecuteArmEdit(path, action, scope, key, EditValueInput, dryRun),
                 ".tsi" => ExecuteTsiEdit(path, action, key, EditValueInput, dryRun),
-                ".tgt" or ".tdt" => ExecuteTerrainLineEdit(path, action, key, EditValueInput, dryRun),
+                ".tgt" or ".tdt" or ".rs" => ExecuteTerrainLineEdit(path, action, key, EditValueInput, dryRun),
                 _ => throw new EditorException(EditorErrorCodes.UnsupportedFormat, $"Inline structured edit is not supported for '{ext}'."),
             };
 
@@ -644,7 +661,7 @@ public sealed class StructuredAssetInspectorViewModel : ViewModelBase
             ".ot" or ".otc" or ".ao" or ".aoc" or ".it" or ".itc" => ["set_key", "remove_key", "add_section", "set_extends", "remove_extends", "set_script"],
             ".arm" => ["add_dictionary_entry", "set_cell"],
             ".tsi" => ["set_entry", "remove_entry"],
-            ".tgt" or ".tdt" => ["append_line", "set_line", "remove_line"],
+            ".tgt" or ".tdt" or ".rs" => ["append_line", "set_line", "remove_line"],
             _ => [],
         };
 
@@ -666,7 +683,7 @@ public sealed class StructuredAssetInspectorViewModel : ViewModelBase
         ".ui" or ".env" or ".mat" => "set_property",
         ".arm" => "add_dictionary_entry",
         ".tsi" => "set_entry",
-        ".tgt" or ".tdt" => "append_line",
+        ".tgt" or ".tdt" or ".rs" => "append_line",
         _ => "set_key",
     };
 

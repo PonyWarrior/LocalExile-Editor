@@ -408,7 +408,7 @@ public sealed class DocumentSession : IDisposable
                 data,
                 transactionId: null,
                 dryRun: true,
-                mutated: [canonical],
+                mutated: [],
                 diff: diff,
                 diagnostics: diagnostics);
         }

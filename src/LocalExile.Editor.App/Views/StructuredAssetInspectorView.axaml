@@ -137,8 +137,8 @@
 
       <GridSplitter Grid.Column="3" Classes="PaneSplitter" AutomationProperties.Name="Resize structured fields pane" />
 
-      <!-- Full AST / JSON Inspector + Diagnostics + Standalone GEAL Validator -->
-      <Grid Grid.Column="4" RowDefinitions="*,6,Auto,6,Auto">
+      <!-- Full AST / JSON Inspector + ARM Grid Preview + Diagnostics + Standalone GEAL Validator -->
+      <Grid Grid.Column="4" RowDefinitions="*,6,Auto,6,Auto,6,Auto">
         <TextBox Grid.Row="0"
                  IsReadOnly="True"
                  AcceptsReturn="True"
@@ -147,6 +147,27 @@
                  Background="{DynamicResource SurfaceCanvas}"
                  Foreground="{DynamicResource TextPrimary}" />
         <Expander Grid.Row="2"
+                  Header="ARM Grid Preview"
+                  IsExpanded="True"
+                  IsVisible="{Binding HasArmGridPreview}"
+                  Foreground="{DynamicResource TextPrimary}">
+          <StackPanel Spacing="4" Margin="0,4,0,0">
+            <TextBlock Classes="MonoTabular"
+                       Text="{Binding ArmGridSummary}"
+                       Foreground="{DynamicResource InfoFg}"
+                       FontSize="11" />
+            <TextBox IsReadOnly="True"
+                     AcceptsReturn="True"
+                     MaxHeight="180"
+                     FontFamily="{StaticResource MonoFont}"
+                     FontSize="11"
+                     Text="{Binding ArmAsciiPreview}"
+                     Background="{DynamicResource SurfaceCanvas}"
+                     Foreground="{DynamicResource TextPrimary}"
+                     ScrollViewer.HorizontalScrollBarVisibility="Auto" />
+          </StackPanel>
+        </Expander>
+        <Expander Grid.Row="4"
                   Header="Diagnostics"
                   IsExpanded="True"
                   Foreground="{DynamicResource TextPrimary}">
@@ -167,7 +188,7 @@
             </ListBox.ItemTemplate>
           </ListBox>
         </Expander>
-        <Expander Grid.Row="4"
+        <Expander Grid.Row="6"
                   Header="GEAL Snippet Validator"
                   IsExpanded="False"
                   Foreground="{DynamicResource TextPrimary}">

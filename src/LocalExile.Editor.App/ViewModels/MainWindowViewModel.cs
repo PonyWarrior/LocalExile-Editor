@@ -1979,7 +1979,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
                 ResyncServerDbAfterUndoRedo(res.Data, isUndo: true);
                 RefreshActiveViewAfterUndoRedo();
                 StatusMessage = $"Undid {res.Data.TransactionId} ({res.Data.Description}).";
-                if (ActiveSection == EditorWorkspaceSection.GraphsLayouts)
+                if (ActiveSection == EditorWorkspaceSection.GraphsLayouts || GraphEditor.SelectedGraphAsset is not null)
                 {
                     GraphEditor.SetStatus(StatusMessage);
                 }
@@ -2006,7 +2006,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
                 ResyncServerDbAfterUndoRedo(res.Data, isUndo: false);
                 RefreshActiveViewAfterUndoRedo();
                 StatusMessage = $"Redid {res.Data.TransactionId} ({res.Data.Description}).";
-                if (ActiveSection == EditorWorkspaceSection.GraphsLayouts)
+                if (ActiveSection == EditorWorkspaceSection.GraphsLayouts || GraphEditor.SelectedGraphAsset is not null)
                 {
                     GraphEditor.SetStatus(StatusMessage);
                 }

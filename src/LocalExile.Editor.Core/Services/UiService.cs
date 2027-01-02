@@ -328,7 +328,7 @@ public sealed class UiService
             else if (node is UiPropertyNode prop && NumericLayoutProperties.Contains(prop.Key))
             {
                 string trimmed = prop.Value.Trim().Trim('"');
-                if (string.IsNullOrEmpty(trimmed) || trimmed.StartsWith('$'))
+                if (string.IsNullOrEmpty(trimmed) || IsValidUiLayoutExpression(trimmed))
                 {
                     continue;
                 }
@@ -354,6 +354,34 @@ public sealed class UiService
                 }
             }
         }
+    }
+
+    private static bool IsValidUiLayoutExpression(string value)
+    {
+        if (value.StartsWith('$')
+            || value.Contains('$')
+            || value.Contains("Sizes[", StringComparison.OrdinalIgnoreCase)
+            || value.Contains(":width", StringComparison.OrdinalIgnoreCase)
+            || value.Contains(":height", StringComparison.OrdinalIgnoreCase)
+            || value.Contains(":x", StringComparison.OrdinalIgnoreCase)
+            || value.Contains(":y", StringComparison.OrdinalIgnoreCase)
+            || value.Contains('+')
+            || value.Contains('-')
+            || value.Contains('*')
+            || value.Contains('/'))
+        {
+            return true;
+        }
+
+        string lower = value.ToLowerInvariant();
+        return lower is "auto" or "fill" or "parent" or "stretch" or "center" or "left" or "right" or "top" or "bottom" or "none" or "inherit"
+            || lower.StartsWith("min(", StringComparison.Ordinal)
+            || lower.StartsWith("max(", StringComparison.Ordinal)
+            || lower.StartsWith("floor(", StringComparison.Ordinal)
+            || lower.StartsWith("ceil(", StringComparison.Ordinal)
+            || lower.StartsWith("round(", StringComparison.Ordinal)
+            || lower.StartsWith("clamp(", StringComparison.Ordinal)
+            || lower.StartsWith("abs(", StringComparison.Ordinal);
     }
 
     private static void InsertConstNode(List<UiNode> items, UiConstNode node)

@@ -379,8 +379,6 @@ public sealed class GraphViewModel : ViewModelBase
     private const double SpatialMaxDisplayScale = 240.0;
     private const double SpatialMinDisplayScale = 0.0001;
     private const int SpatialDeoverlapMaxIterations = 150;
-    private const double TerrainServiceScaleX = 140.0;
-    private const double TerrainServiceScaleY = 110.0;
 
     private static readonly IReadOnlySet<string> PsgOnlyExtensions =
         new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ".psg" };
@@ -1530,7 +1528,7 @@ public sealed class GraphViewModel : ViewModelBase
 
         if (IsFilterAll)
         {
-            foreach (WorkspaceFileEntry entry in _assets.Workspace.ListFilesByExtensions(NonPsgGraphExtensions, limit: 200, pathContains: search))
+            foreach (WorkspaceFileEntry entry in _assets.Workspace.ListFilesByExtensions(NonPsgGraphExtensions, limit: int.MaxValue, pathContains: search))
             {
                 if (seen.Add(entry.VirtualPath))
                 {
@@ -1541,7 +1539,7 @@ public sealed class GraphViewModel : ViewModelBase
         else if (!IsFilterPsg)
         {
             var singleExt = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ActiveExtensionFilter };
-            foreach (WorkspaceFileEntry entry in _assets.Workspace.ListFilesByExtensions(singleExt, limit: 500, pathContains: search))
+            foreach (WorkspaceFileEntry entry in _assets.Workspace.ListFilesByExtensions(singleExt, limit: int.MaxValue, pathContains: search))
             {
                 if (seen.Add(entry.VirtualPath))
                 {
@@ -2088,6 +2086,25 @@ public sealed class GraphViewModel : ViewModelBase
             {
                 byte[] bytes = _assets.Workspace.ReadBytes(path, out _);
                 PassiveSkillGraphDocument doc = PassiveSkillGraphCodec.Instance.Parse(bytes, path);
+                if (_assets.Workspace.WorkspaceFileExists(path))
+                {
+                    byte[] diskBytes = File.ReadAllBytes(_assets.Workspace.ResolveWorkspaceFullPath(path));
+                    if (diskBytes.AsSpan().SequenceEqual(bytes))
+                    {
+                        ServerPassiveGraphSyncResult? existingSync = TrySyncPsgToServerDb(path, doc, bytes);
+                        StatusMessage = existingSync switch
+                        {
+                            { Synced: true } =>
+                                $"Saved (already up to date) & synced passive graph '{existingSync.GraphName}' ({existingSync.NodesWritten:N0} nodes) to server client.db — click Restart Server & Restart Client to test.",
+                            { Attempted: true, Synced: false } =>
+                                $"Saved (already up to date); server client.db graph sync failed: {existingSync.Message}",
+                            _ =>
+                                $"Saved (already up to date) — '{path}' has no file changes to commit.",
+                        };
+                        return;
+                    }
+                }
+
                 AssetOperationResult<PsgInspectResult> res = _assets.Psg.Save(path, doc, "psg_save_workspace");
                 if (res.Ok)
                 {
@@ -2114,6 +2131,16 @@ public sealed class GraphViewModel : ViewModelBase
             else
             {
                 byte[] bytes = _assets.Workspace.ReadBytes(path, out _);
+                if (_assets.Workspace.WorkspaceFileExists(path))
+                {
+                    byte[] diskBytes = File.ReadAllBytes(_assets.Workspace.ResolveWorkspaceFullPath(path));
+                    if (diskBytes.AsSpan().SequenceEqual(bytes))
+                    {
+                        StatusMessage = $"Saved (already up to date) — '{path}' has no file changes to commit.";
+                        return;
+                    }
+                }
+
                 AssetOperationResult<AssetReadResult> res = _assets.PatchAsset(
                     path,
                     new AssetPatchRequest(Base64: Convert.ToBase64String(bytes)));
@@ -2882,8 +2909,8 @@ public sealed class GraphViewModel : ViewModelBase
         {
             double rawX = Math.Round(_spatialOriginX + ((node.X - node.SpatialRelaxOffsetX) / _spatialDisplayScale));
             double rawY = Math.Round(_spatialOriginY + ((node.Y - node.SpatialRelaxOffsetY) / _spatialDisplayScale));
-            commitX = rawX * TerrainServiceScaleX;
-            commitY = rawY * TerrainServiceScaleY;
+            commitX = rawX;
+            commitY = rawY;
         }
 
         try
@@ -2956,8 +2983,8 @@ public sealed class GraphViewModel : ViewModelBase
                     NodeId: requestedNodeId,
                     NodeType: string.IsNullOrWhiteSpace(NewNodeTypeInput) ? "ConstantFloat" : NewNodeTypeInput.Trim(),
                     Label: string.IsNullOrWhiteSpace(NewNodeIdInput) ? "room" : NewNodeIdInput.Trim(),
-                    X: 140.0 * (Nodes.Count % 4),
-                    Y: 110.0 * (Nodes.Count / 4),
+                    X: IsSpatialGraphLoaded ? Nodes.Count % 4 : 140.0 * (Nodes.Count % 4),
+                    Y: IsSpatialGraphLoaded ? Nodes.Count / 4 : 110.0 * (Nodes.Count / 4),
                     GroupIndex: targetGroupIndex));
 
             if (res.Ok && res.Data is not null)
@@ -3415,8 +3442,8 @@ public sealed class GraphViewModel : ViewModelBase
             {
                 double rawX = Math.Round(_spatialOriginX + ((node.X - node.SpatialRelaxOffsetX) / _spatialDisplayScale));
                 double rawY = Math.Round(_spatialOriginY + ((node.Y - node.SpatialRelaxOffsetY) / _spatialDisplayScale));
-                commitX = rawX * TerrainServiceScaleX;
-                commitY = rawY * TerrainServiceScaleY;
+                commitX = rawX;
+                commitY = rawY;
             }
 
             batchMoves.Add(new GraphNodeMoveItem(node.Id, commitX, commitY));
@@ -3481,8 +3508,8 @@ public sealed class GraphViewModel : ViewModelBase
         {
             double rawX = Math.Round(_spatialOriginX + (worldX / _spatialDisplayScale));
             double rawY = Math.Round(_spatialOriginY + (worldY / _spatialDisplayScale));
-            commitX = rawX * TerrainServiceScaleX;
-            commitY = rawY * TerrainServiceScaleY;
+            commitX = rawX;
+            commitY = rawY;
         }
 
         string? effectiveNodeId = !string.IsNullOrWhiteSpace(nodeIdOverride)
@@ -3538,9 +3565,12 @@ public sealed class GraphViewModel : ViewModelBase
                 RefreshRevisions();
                 _onTransactionChanged();
                 VisualChanged?.Invoke(this, EventArgs.Empty);
+                (double savedX, double savedY) = SelectedNode is { HasRawCoords: true }
+                    ? (SelectedNode.RawX, SelectedNode.RawY)
+                    : (commitX, commitY);
                 StatusMessage = string.IsNullOrEmpty(newNodeId)
-                    ? $"Added node at ({worldX:0.#}, {worldY:0.#}) ({Nodes.Count:N0} total)."
-                    : $"Added node '{newNodeId}' at ({worldX:0.#}, {worldY:0.#}) ({Nodes.Count:N0} total).";
+                    ? $"Added node at ({savedX:0.#}, {savedY:0.#}) ({Nodes.Count:N0} total)."
+                    : $"Added node '{newNodeId}' at ({savedX:0.#}, {savedY:0.#}) ({Nodes.Count:N0} total).";
                 return newNodeId;
             }
 
@@ -4343,8 +4373,8 @@ public sealed class GraphViewModel : ViewModelBase
         for (int i = 0; i < count; i++)
         {
             GraphNodeViewModel n = Nodes[i];
-            double rx = n.HasRawCoords ? n.RawX : n.X / TerrainServiceScaleX;
-            double ry = n.HasRawCoords ? n.RawY : n.Y / TerrainServiceScaleY;
+            double rx = n.HasRawCoords ? n.RawX : n.X;
+            double ry = n.HasRawCoords ? n.RawY : n.Y;
             rawXs[i] = rx;
             rawYs[i] = ry;
             if (rx < minX) minX = rx;

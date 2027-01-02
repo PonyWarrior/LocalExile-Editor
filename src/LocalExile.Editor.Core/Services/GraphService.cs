@@ -357,7 +357,7 @@ public sealed class GraphService
                 ["edgeCount"] = n.EdgeTargets.Count.ToString(CultureInfo.InvariantCulture),
             };
 
-            nodes.Add(new GraphNodeDto(id, tag, ext.TrimStart('.'), n.X * 140.0, n.Y * 110.0, props));
+            nodes.Add(new GraphNodeDto(id, tag, ext.TrimStart('.'), n.X, n.Y, props));
         }
 
         for (int eIdx = 0; eIdx < doc.Edges.Count; eIdx++)
@@ -1089,20 +1089,20 @@ public sealed class GraphService
             "move_node" => new TerrainEditRequest(
                 "move_node",
                 NodeIndex: ParseIntId(req.NodeId, "nodeId"),
-                X: ScaleCoordinateToInt(req.X, 140.0, "x", required: true),
-                Y: ScaleCoordinateToInt(req.Y, 110.0, "y", required: true)),
+                X: RoundCoordinateToInt(req.X, "x", required: true),
+                Y: RoundCoordinateToInt(req.Y, "y", required: true)),
             "batch_move_nodes" => new TerrainEditRequest(
                 "batch_move_nodes",
                 NodeMoves: (req.NodeMoves is { Count: > 0 }
                     ? req.NodeMoves.Select(m => new TerrainNodeMove(
                         ParseIntId(m.NodeId, "nodeId"),
-                        ScaleCoordinateToInt(m.X, 140.0, "x", required: true),
-                        ScaleCoordinateToInt(m.Y, 110.0, "y", required: true))).ToList()
+                        RoundCoordinateToInt(m.X, "x", required: true),
+                        RoundCoordinateToInt(m.Y, "y", required: true))).ToList()
                     : throw new EditorException(EditorErrorCodes.InvalidArgument, "'nodeMoves' must contain at least one item for batch_move_nodes."))),
             "add_node" => new TerrainEditRequest(
                 "add_node",
-                X: ScaleCoordinateToInt(req.X, 140.0, "x", required: false),
-                Y: ScaleCoordinateToInt(req.Y, 110.0, "y", required: false),
+                X: RoundCoordinateToInt(req.X, "x", required: false),
+                Y: RoundCoordinateToInt(req.Y, "y", required: false),
                 Tag: req.Label ?? req.PropertyValue ?? "room"),
             "connect_edge" => new TerrainEditRequest(
                 "connect_nodes",
@@ -1978,7 +1978,7 @@ public sealed class GraphService
                 ["edgeCount"] = n.EdgeTargets.Count.ToString(CultureInfo.InvariantCulture),
             };
 
-            nodes.Add(new GraphNodeDto(id, tag, terrain.Format, n.X * 140.0, n.Y * 110.0, props));
+            nodes.Add(new GraphNodeDto(id, tag, terrain.Format, n.X, n.Y, props));
         }
 
         var edges = new List<GraphEdgeDto>(model.Edges.Count);
@@ -2159,7 +2159,7 @@ public sealed class GraphService
         return value.Value;
     }
 
-    private static int ScaleCoordinateToInt(double? value, double divisor, string name, bool required)
+    private static int RoundCoordinateToInt(double? value, string name, bool required)
     {
         if (!value.HasValue)
         {
@@ -2176,13 +2176,13 @@ public sealed class GraphService
             throw new EditorException(EditorErrorCodes.InvalidArgument, $"Parameter '{name}' must be a finite number.");
         }
 
-        double scaled = Math.Round(value.Value / divisor);
-        if (!double.IsFinite(scaled) || scaled < int.MinValue || scaled > int.MaxValue)
+        double rounded = Math.Round(value.Value);
+        if (!double.IsFinite(rounded) || rounded < int.MinValue || rounded > int.MaxValue)
         {
             throw new EditorException(EditorErrorCodes.InvalidArgument, $"Parameter '{name}' is out of 32-bit integer range.");
         }
 
-        return (int)scaled;
+        return (int)rounded;
     }
 
     private static JsonElement? TryParseJsonLiteral(string? raw)

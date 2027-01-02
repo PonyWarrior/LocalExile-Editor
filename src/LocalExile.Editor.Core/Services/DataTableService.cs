@@ -55,6 +55,18 @@ public sealed record DatArrayCellEditResult(
     IReadOnlyList<string> BeforeValues,
     IReadOnlyList<string> AfterValues);
 
+public sealed record DatRowCellEdit(
+    string ColumnName,
+    string? RawValue = null,
+    bool IsArray = false,
+    IReadOnlyList<string>? ArrayValues = null);
+
+public sealed record DatRowEditResult(
+    string VirtualPath,
+    int RowIndex,
+    int CellsUpdated,
+    IReadOnlyList<SemanticDiffEntry> Changes);
+
 public sealed record ModStatSlotValue(
     int SlotIndex,
     string StatId,
@@ -1976,6 +1988,334 @@ public sealed partial class DataTableService
             [],
             result,
             dryRun);
+    }
+
+    /// <summary>
+    /// Validates and applies multiple scalar/array cell edits to a single DAT64 row in memory,
+    /// validates paired <c>StatNMin &lt;= StatNMax</c> constraints on the staged row, and commits
+    /// the entire row update in a single <see cref="DocumentSession.CommitSingleFile{T}"/> transaction.
+    /// </summary>
+    public AssetOperationResult<DatRowEditResult> EditDatRow(
+        string virtualPath,
+        int rowIndex,
+        IReadOnlyList<DatRowCellEdit> edits,
+        string? tableName = null,
+        bool dryRun = false,
+        string? schemaDir = null,
+        bool force = false)
+    {
+        ArgumentNullException.ThrowIfNull(edits);
+        string canonical = _session.Workspace.NormalizeVirtualPath(virtualPath);
+        if (edits.Count == 0)
+        {
+            return AssetOperationResult<DatRowEditResult>.Failure(
+                EditorErrorCodes.InvalidArgument,
+                "At least one cell edit is required.",
+                dryRun: dryRun);
+        }
+
+        if (!_session.Workspace.TryReadBytes(canonical, out byte[] bytes, out _))
+        {
+            return AssetOperationResult<DatRowEditResult>.Failure(
+                EditorErrorCodes.NotFound,
+                $"DAT64 asset not found: '{canonical}'.",
+                dryRun: dryRun);
+        }
+
+        bool isUtf32 = canonical.EndsWith(".datcl64", StringComparison.OrdinalIgnoreCase);
+        Dat64Table table;
+        try
+        {
+            table = Dat64Table.Parse(bytes, utf32Strings: isUtf32);
+        }
+        catch (Exception ex)
+        {
+            return AssetOperationResult<DatRowEditResult>.Failure(
+                EditorErrorCodes.ValidationFailed,
+                $"Cannot parse '{canonical}': {ex.Message}",
+                [new EditorDiagnostic("DAT_PARSE", "error", canonical, "root", ex.Message)],
+                dryRun: dryRun);
+        }
+
+        if (rowIndex < 0 || rowIndex >= table.RowCount)
+        {
+            return AssetOperationResult<DatRowEditResult>.Failure(
+                EditorErrorCodes.InvalidArgument,
+                $"Row index {rowIndex} is out of bounds for '{canonical}' (RowCount={table.RowCount}).",
+                dryRun: dryRun);
+        }
+
+        string resolvedName = !string.IsNullOrWhiteSpace(tableName)
+            ? tableName.Trim()
+            : Path.GetFileNameWithoutExtension(canonical);
+
+        Dat64SchemaRegistry registry = ResolveSchemaRegistry(schemaDir);
+        if (!registry.Tables.TryGetValue(resolvedName, out Dat64TableSchema? schema)
+            || schema is null
+            || (table.RowCount > 0 && schema.RowStride != table.RowStride))
+        {
+            return AssetOperationResult<DatRowEditResult>.Failure(
+                EditorErrorCodes.ValidationFailed,
+                $"No matching schema found for '{canonical}' (table '{resolvedName}', stride={table.RowStride}).",
+                dryRun: dryRun);
+        }
+
+        var patcher = new Dat64TablePatcher(table);
+        byte[] row = patcher.CloneRow(rowIndex);
+        var touchedStatCols = new List<Dat64ColumnSchema>();
+        var pendingDiffs = new List<(Dat64ColumnSchema Col, bool IsArray, string? BeforeText)>(edits.Count);
+
+        foreach (DatRowCellEdit edit in edits)
+        {
+            if (string.IsNullOrWhiteSpace(edit.ColumnName))
+            {
+                return AssetOperationResult<DatRowEditResult>.Failure(
+                    EditorErrorCodes.InvalidArgument,
+                    "Column name must not be empty.",
+                    dryRun: dryRun);
+            }
+
+            if (!schema.TryResolveColumn(edit.ColumnName.Trim(), out Dat64ColumnSchema? col) || col is null)
+            {
+                return AssetOperationResult<DatRowEditResult>.Failure(
+                    EditorErrorCodes.NotFound,
+                    $"Column '{edit.ColumnName}' not found in '{resolvedName}'.",
+                    dryRun: dryRun);
+            }
+
+            if (edit.IsArray || col.IsArray)
+            {
+                if (!col.IsArray || col.IsOpaqueArray || col.IsInterval)
+                {
+                    return AssetOperationResult<DatRowEditResult>.Failure(
+                        EditorErrorCodes.ValidationFailed,
+                        $"Column '{col.Name}' ({col.Type}) is not a supported typed array column.",
+                        dryRun: dryRun);
+                }
+
+                IReadOnlyList<string> values = edit.ArrayValues ?? [];
+                var elementCol = col with { IsArray = false, IsInterval = false };
+                int? targetTableRowCount = ResolveForeignTargetRowCount(canonical, table, elementCol);
+                var parsedItems = new List<object?>(values.Count);
+
+                for (int i = 0; i < values.Count; i++)
+                {
+                    if (!TryValidateDatCellValue(elementCol, values[i], targetTableRowCount, out object? parsed, out string? err))
+                    {
+                        return AssetOperationResult<DatRowEditResult>.Failure(
+                            EditorErrorCodes.ValidationFailed,
+                            $"Element [{i}] of '{col.Name}': {err}",
+                            [new EditorDiagnostic("DAT_ARRAY_ELEMENT", "error", canonical, $"row[{rowIndex}].{col.Name}[{i}]", err ?? "Invalid array element.")],
+                            dryRun: dryRun);
+                    }
+
+                    if (col.Type is Dat64ColumnType.Row or Dat64ColumnType.ForeignRow && parsed is null)
+                    {
+                        return AssetOperationResult<DatRowEditResult>.Failure(
+                            EditorErrorCodes.ValidationFailed,
+                            $"Element [{i}] of '{col.Name}': null row reference is not allowed in row[]/foreignrow[] arrays.",
+                            dryRun: dryRun);
+                    }
+
+                    if (col.Type == Dat64ColumnType.EnumRow && parsed is null)
+                    {
+                        return AssetOperationResult<DatRowEditResult>.Failure(
+                            EditorErrorCodes.ValidationFailed,
+                            $"Element [{i}] of '{col.Name}': null enum value is not allowed in enumrow[] arrays.",
+                            dryRun: dryRun);
+                    }
+
+                    parsedItems.Add(parsed);
+                }
+
+                IReadOnlyList<string> beforeValues = ReadArrayAsStrings(patcher, rowIndex, col);
+                WriteArrayCell(patcher, row, col, parsedItems);
+                pendingDiffs.Add((col, true, $"[{string.Join(", ", beforeValues)}]"));
+            }
+            else
+            {
+                if (!force && IsIdentityDatColumn(resolvedName, schema, col))
+                {
+                    string msg = $"Column '{resolvedName}.{col.Name}' is a primary-key/identity column. Pass --force to override.";
+                    return AssetOperationResult<DatRowEditResult>.Failure(
+                        EditorErrorCodes.ValidationFailed,
+                        msg,
+                        [new EditorDiagnostic("DAT_IDENTITY_COLUMN", "error", canonical, $"row[{rowIndex}].{col.Name}", msg)],
+                        dryRun: dryRun);
+                }
+
+                int? targetTableRowCount = ResolveForeignTargetRowCount(canonical, table, col);
+                if (!TryValidateDatCellValue(col, edit.RawValue, targetTableRowCount, out object? parsedValue, out string? validationError))
+                {
+                    return AssetOperationResult<DatRowEditResult>.Failure(
+                        EditorErrorCodes.ValidationFailed,
+                        validationError ?? $"Invalid value '{edit.RawValue}' for column '{col.Name}'.",
+                        [new EditorDiagnostic("DAT_CELL_TYPE", "error", canonical, $"row[{rowIndex}].{col.Name}", validationError ?? "Invalid cell value.")],
+                        dryRun: dryRun);
+                }
+
+                object? beforeObj = ReadCellSafe(table, rowIndex, col);
+                string? beforeText = beforeObj is null ? null : Convert.ToString(beforeObj, CultureInfo.InvariantCulture);
+                WriteScalarCell(patcher, row, col, parsedValue);
+                touchedStatCols.Add(col);
+                pendingDiffs.Add((col, false, beforeText));
+            }
+        }
+
+        patcher.UpdateRow(rowIndex, row);
+        Dat64Table verified = patcher.BuildAndVerify();
+
+        // Validate paired StatNMin <= StatNMax on the staged row after ALL edited cells are applied.
+        if (resolvedName.Equals("Mods", StringComparison.OrdinalIgnoreCase))
+        {
+            foreach (Dat64ColumnSchema col in touchedStatCols)
+            {
+                object? stagedVal = ReadCellSafe(verified, rowIndex, col);
+                if (!TryValidateModsStatRange(verified, rowIndex, schema, col, stagedVal, out string? rangeError))
+                {
+                    return AssetOperationResult<DatRowEditResult>.Failure(
+                        EditorErrorCodes.ValidationFailed,
+                        rangeError ?? $"Invalid stat range for '{col.Name}'.",
+                        [new EditorDiagnostic("DAT_STAT_RANGE", "error", canonical, $"row[{rowIndex}].{col.Name}", rangeError ?? "StatNMin must be <= StatNMax.")],
+                        dryRun: dryRun);
+                }
+            }
+        }
+
+        byte[] newBytes = verified.Serialize();
+        var verifyPatcher = new Dat64TablePatcher(verified);
+        var diffEntries = new List<SemanticDiffEntry>(pendingDiffs.Count);
+        foreach ((Dat64ColumnSchema col, bool isArray, string? beforeText) in pendingDiffs)
+        {
+            string? afterText = isArray
+                ? $"[{string.Join(", ", ReadArrayAsStrings(verifyPatcher, rowIndex, col))}]"
+                : ReadCellSafe(verified, rowIndex, col) is { } afterObj
+                    ? Convert.ToString(afterObj, CultureInfo.InvariantCulture)
+                    : null;
+            diffEntries.Add(new SemanticDiffEntry("modified", $"row[{rowIndex}].{col.Name}", beforeText, afterText));
+        }
+
+        var diff = new SemanticDiff(
+            $"Updated {diffEntries.Count} cell(s) in row #{rowIndex} of {canonical}.",
+            diffEntries);
+
+        var result = new DatRowEditResult(canonical, rowIndex, diffEntries.Count, diffEntries);
+        return _session.CommitSingleFile(
+            canonical,
+            newBytes,
+            $"dat_edit_row:{resolvedName}[{rowIndex}]",
+            diff,
+            [],
+            result,
+            dryRun);
+    }
+
+    private static void WriteScalarCell(Dat64TablePatcher patcher, byte[] row, Dat64ColumnSchema col, object? parsedValue)
+    {
+        switch (col.Type)
+        {
+            case Dat64ColumnType.Bool:
+                Dat64TablePatcher.WriteBool(row, col.Offset, (bool)parsedValue!);
+                break;
+            case Dat64ColumnType.I8:
+                Dat64TablePatcher.WriteSByte(row, col.Offset, (sbyte)parsedValue!);
+                break;
+            case Dat64ColumnType.U8:
+                Dat64TablePatcher.WriteByte(row, col.Offset, (byte)parsedValue!);
+                break;
+            case Dat64ColumnType.I16:
+                Dat64TablePatcher.WriteInt16(row, col.Offset, (short)parsedValue!);
+                break;
+            case Dat64ColumnType.U16:
+                Dat64TablePatcher.WriteUInt16(row, col.Offset, (ushort)parsedValue!);
+                break;
+            case Dat64ColumnType.I32:
+                Dat64TablePatcher.WriteInt32(row, col.Offset, (int)parsedValue!);
+                break;
+            case Dat64ColumnType.U32:
+                Dat64TablePatcher.WriteUInt32(row, col.Offset, (uint)parsedValue!);
+                break;
+            case Dat64ColumnType.I64:
+                Dat64TablePatcher.WriteInt64(row, col.Offset, (long)parsedValue!);
+                break;
+            case Dat64ColumnType.U64:
+                Dat64TablePatcher.WriteUInt64(row, col.Offset, (ulong)parsedValue!);
+                break;
+            case Dat64ColumnType.F32:
+                Dat64TablePatcher.WriteSingle(row, col.Offset, (float)parsedValue!);
+                break;
+            case Dat64ColumnType.F64:
+                Dat64TablePatcher.WriteDouble(row, col.Offset, (double)parsedValue!);
+                break;
+            case Dat64ColumnType.String:
+                patcher.SetStringFresh(row, col.Offset, (string)parsedValue!);
+                break;
+            case Dat64ColumnType.Row:
+                Dat64TablePatcher.WriteRow(row, col.Offset, (ulong?)parsedValue);
+                break;
+            case Dat64ColumnType.ForeignRow:
+                Dat64TablePatcher.WriteForeignRow(row, col.Offset, (ulong?)parsedValue);
+                break;
+            case Dat64ColumnType.EnumRow:
+                Dat64TablePatcher.WriteEnumRow(row, col.Offset, (uint?)parsedValue);
+                break;
+        }
+    }
+
+    private static void WriteArrayCell(Dat64TablePatcher patcher, byte[] row, Dat64ColumnSchema col, List<object?> parsedItems)
+    {
+        switch (col.Type)
+        {
+            case Dat64ColumnType.Bool:
+                patcher.SetBoolArray(row, col.Offset, parsedItems.Select(static x => (bool)x!).ToArray());
+                break;
+            case Dat64ColumnType.I8:
+                patcher.SetSByteArray(row, col.Offset, parsedItems.Select(static x => (sbyte)x!).ToArray());
+                break;
+            case Dat64ColumnType.U8:
+                patcher.SetByteArray(row, col.Offset, parsedItems.Select(static x => (byte)x!).ToArray());
+                break;
+            case Dat64ColumnType.I16:
+                patcher.SetInt16Array(row, col.Offset, parsedItems.Select(static x => (short)x!).ToArray());
+                break;
+            case Dat64ColumnType.U16:
+                patcher.SetUInt16Array(row, col.Offset, parsedItems.Select(static x => (ushort)x!).ToArray());
+                break;
+            case Dat64ColumnType.I32:
+                patcher.SetInt32Array(row, col.Offset, parsedItems.Select(static x => (int)x!).ToArray());
+                break;
+            case Dat64ColumnType.U32:
+                patcher.SetUInt32Array(row, col.Offset, parsedItems.Select(static x => (uint)x!).ToArray());
+                break;
+            case Dat64ColumnType.I64:
+                patcher.SetInt64Array(row, col.Offset, parsedItems.Select(static x => (long)x!).ToArray());
+                break;
+            case Dat64ColumnType.U64:
+                patcher.SetUInt64Array(row, col.Offset, parsedItems.Select(static x => (ulong)x!).ToArray());
+                break;
+            case Dat64ColumnType.F32:
+                patcher.SetSingleArray(row, col.Offset, parsedItems.Select(static x => (float)x!).ToArray());
+                break;
+            case Dat64ColumnType.F64:
+                patcher.SetDoubleArray(row, col.Offset, parsedItems.Select(static x => (double)x!).ToArray());
+                break;
+            case Dat64ColumnType.String:
+                patcher.SetStringArray(row, col.Offset, parsedItems.Select(static x => (string)x!).ToList());
+                break;
+            case Dat64ColumnType.Row:
+                patcher.SetRowArray(row, col.Offset, parsedItems.Select(static x => ((ulong?)x)!.Value).ToArray());
+                break;
+            case Dat64ColumnType.ForeignRow:
+                patcher.SetForeignRowArray(row, col.Offset, parsedItems.Select(static x => ((ulong?)x)!.Value).ToArray());
+                break;
+            case Dat64ColumnType.EnumRow:
+                patcher.SetEnumRowArray(row, col.Offset, parsedItems.Select(static x => ((uint?)x)!.Value).ToArray());
+                break;
+            default:
+                throw new EditorException(
+                    EditorErrorCodes.ValidationFailed,
+                    $"Unsupported array element type '{col.Type}' for column '{col.Name}'.");
+        }
     }
 
     public ModEffectInfo? GetModEffect(int rowIndex, string? schemaDir = null)

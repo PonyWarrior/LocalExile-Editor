@@ -143,8 +143,16 @@ public static class Program
                 using JsonDocument doc = JsonDocument.Parse(raw);
                 return doc.RootElement.Clone();
             }
-            catch (JsonException)
+            catch (JsonException ex)
             {
+                string trimmed = raw.TrimStart();
+                if (trimmed.StartsWith('{') || trimmed.StartsWith('['))
+                {
+                    throw new EditorException(
+                        EditorErrorCodes.ValidationFailed,
+                        $"Malformed JSON value for '--{names[0]}': {ex.Message}");
+                }
+
                 // Treat non-JSON literal as JSON string so shell callers can pass simple strings.
                 using JsonDocument doc = JsonDocument.Parse(JsonSerializer.Serialize(raw));
                 return doc.RootElement.Clone();

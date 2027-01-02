@@ -172,7 +172,7 @@ public sealed class TerrainService
         {
             if (cursor[segments[i]] is not JsonObject next)
             {
-                if (action == "remove_json_path")
+                if (action is "remove_json_path" or "remove_key")
                 {
                     throw new EditorException(EditorErrorCodes.NotFound, $"JSON path '{path}' not found.");
                 }
