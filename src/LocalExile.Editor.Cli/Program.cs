@@ -374,15 +374,25 @@ public static class Program
     {
         string path = RequirePositional(parsed, 0, "validate", "<asset-path>");
         AssetValidateResult res = assets.ValidateAsset(path);
-        WriteJson(AssetOperationResult<AssetValidateResult>.Success(res));
-        if (!res.Valid)
+        bool failedByWarning = res.Valid && failOnWarning && HasWarningDiagnostics(res.Diagnostics);
+        if (!res.Valid || failedByWarning)
         {
+            string message = !res.Valid
+                ? $"Validation failed for '{res.VirtualPath}' with {res.Diagnostics.Count(static d => string.Equals(d.Severity, "error", StringComparison.OrdinalIgnoreCase))} error(s)."
+                : $"Validation failed for '{res.VirtualPath}' due to warning(s) (--fail-on-warning).";
+            WriteJson(new
+            {
+                ok = false,
+                errorCode = EditorErrorCodes.ValidationFailed,
+                errorMessage = message,
+                data = res,
+                diagnostics = res.Diagnostics,
+            });
             return CliExitCodes.ValidationFailed;
         }
 
-        return failOnWarning && HasWarningDiagnostics(res.Diagnostics)
-            ? CliExitCodes.ValidationFailed
-            : CliExitCodes.Ok;
+        WriteJson(AssetOperationResult<AssetValidateResult>.Success(res, diagnostics: res.Diagnostics));
+        return CliExitCodes.Ok;
     }
 
     private static int RunDiff(AssetService assets, ParsedArgs parsed)

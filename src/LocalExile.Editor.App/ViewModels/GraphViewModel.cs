@@ -433,6 +433,9 @@ public sealed class GraphViewModel : ViewModelBase
 
     private string _newNodeIdInput = string.Empty;
     private bool _connectBidirectional = true;
+    private string _fxStage = "pixel";
+    private string _connectSourcePort = "value";
+    private string _connectTargetPort = "input";
     private string _newNodeTypeInput = "ConstantFloat";
     private string _connectTargetNodeIdInput = string.Empty;
     private GraphPropertyItem? _selectedPropertyItem;
@@ -1367,6 +1370,9 @@ public sealed class GraphViewModel : ViewModelBase
 
     public string NewNodeIdInput { get => _newNodeIdInput; set => SetField(ref _newNodeIdInput, value); }
     public bool ConnectBidirectional { get => _connectBidirectional; set => SetField(ref _connectBidirectional, value); }
+    public string FxStage { get => _fxStage; set => SetField(ref _fxStage, value); }
+    public string ConnectSourcePort { get => _connectSourcePort; set => SetField(ref _connectSourcePort, value); }
+    public string ConnectTargetPort { get => _connectTargetPort; set => SetField(ref _connectTargetPort, value); }
     private string ServerDbDisplayName => !string.IsNullOrWhiteSpace(_serverPassiveSync?.ServerDbPath)
         ? Path.GetFileName(_serverPassiveSync.ServerDbPath)
         : "client.db";
@@ -3488,7 +3494,8 @@ public sealed class GraphViewModel : ViewModelBase
         double worldY,
         string? nodeTypeOverride = null,
         string? labelOverride = null,
-        string? nodeIdOverride = null)
+        string? nodeIdOverride = null,
+        string? stageOverride = null)
     {
         if (SelectedGraphAsset is null)
         {
@@ -3522,6 +3529,10 @@ public sealed class GraphViewModel : ViewModelBase
             ? labelOverride.Trim()
             : string.IsNullOrWhiteSpace(NewNodeIdInput) ? "room" : NewNodeIdInput.Trim();
 
+        string effectiveStage = !string.IsNullOrWhiteSpace(stageOverride)
+            ? stageOverride.Trim()
+            : string.IsNullOrWhiteSpace(FxStage) ? "pixel" : FxStage.Trim();
+
         var existingIds = new HashSet<string>(Nodes.Select(static n => n.Id), StringComparer.OrdinalIgnoreCase);
 
         try
@@ -3535,7 +3546,8 @@ public sealed class GraphViewModel : ViewModelBase
                     Label: effectiveLabel,
                     X: commitX,
                     Y: commitY,
-                    GroupIndex: null));
+                    GroupIndex: null,
+                    Stage: effectiveStage));
 
             if (res.Ok && res.Data is not null)
             {
@@ -3770,7 +3782,11 @@ public sealed class GraphViewModel : ViewModelBase
         SelectedQuickAddItem = QuickAddItems.Count > 0 ? QuickAddItems[0] : null;
     }
 
-    public void ConnectNodes(string sourceNodeId, string targetNodeId)
+    public void ConnectNodes(
+        string sourceNodeId,
+        string targetNodeId,
+        string? sourcePortOverride = null,
+        string? targetPortOverride = null)
     {
         if (SelectedGraphAsset is null || string.IsNullOrWhiteSpace(sourceNodeId) || string.IsNullOrWhiteSpace(targetNodeId))
         {
@@ -3782,9 +3798,21 @@ public sealed class GraphViewModel : ViewModelBase
         {
             string srcId = sourceNodeId.Trim();
             string dstId = targetNodeId.Trim();
+            string srcPort = !string.IsNullOrWhiteSpace(sourcePortOverride)
+                ? sourcePortOverride.Trim()
+                : string.IsNullOrWhiteSpace(ConnectSourcePort) ? "value" : ConnectSourcePort.Trim();
+            string dstPort = !string.IsNullOrWhiteSpace(targetPortOverride)
+                ? targetPortOverride.Trim()
+                : string.IsNullOrWhiteSpace(ConnectTargetPort) ? "input" : ConnectTargetPort.Trim();
             AssetOperationResult<GraphDocumentResult> res = _assets.Graph.Edit(
                 SelectedGraphAsset.VirtualPath,
-                new GraphEditRequest("connect_edge", NodeId: srcId, TargetNodeId: dstId, Bidirectional: ConnectBidirectional));
+                new GraphEditRequest(
+                    "connect_edge",
+                    NodeId: srcId,
+                    TargetNodeId: dstId,
+                    SourcePort: srcPort,
+                    TargetPort: dstPort,
+                    Bidirectional: ConnectBidirectional));
 
             if (res.Ok && res.Data is not null)
             {

@@ -21,8 +21,44 @@
         <StackPanel Orientation="Horizontal" Spacing="16">
           <TextBlock Text="{Binding ClientStatus, StringFormat='LECE (E-LECE-01): {0}'}" Foreground="{DynamicResource AccentFg}" FontSize="12" FontWeight="SemiBold" />
           <TextBlock Text="{Binding ServerStatus, StringFormat='Core RPC (E-CORE-01): {0}'}" Foreground="{DynamicResource SuccessFg}" FontSize="12" FontWeight="SemiBold" />
+          <Border Classes="BadgePill"
+                  Classes.danger="True"
+                  IsVisible="{Binding HasShaderErrors}"
+                  ToolTip.Tip="{Binding LatestShaderError}">
+            <TextBlock Text="{Binding ShaderErrorCount, StringFormat='Shader Errors: {0}'}"
+                       FontSize="11"
+                       FontWeight="SemiBold"
+                       Foreground="{DynamicResource DangerFg}" />
+          </Border>
+          <Button Classes="SubtleButton"
+                  Content="Check Shaders"
+                  Command="{Binding RefreshShaderErrorsCommand}"
+                  Padding="6,2"
+                  FontSize="11"
+                  ToolTip.Tip="Poll live_client_shader_errors stream from LECE" />
+          <Button Classes="SubtleButton"
+                  Content="Clear Shaders"
+                  Command="{Binding ClearShaderErrorsCommand}"
+                  IsVisible="{Binding HasShaderErrors}"
+                  Padding="6,2"
+                  FontSize="11" />
           <TextBlock Text="{Binding StatusMessage}" Foreground="{DynamicResource TextSecondary}" FontSize="12" />
         </StackPanel>
+        <ListBox ItemsSource="{Binding ShaderErrors}"
+                 IsVisible="{Binding HasShaderErrors}"
+                 MaxHeight="84"
+                 Background="{DynamicResource SurfaceCanvas}"
+                 CornerRadius="3">
+          <ListBox.ItemTemplate>
+            <DataTemplate>
+              <TextBlock Text="{Binding}"
+                         FontFamily="{StaticResource MonoFont}"
+                         FontSize="11"
+                         Foreground="{DynamicResource DangerFg}"
+                         TextWrapping="Wrap" />
+            </DataTemplate>
+          </ListBox.ItemTemplate>
+        </ListBox>
         <WrapPanel Orientation="Horizontal">
           <TextBlock Text="{Binding ClientCapabilitiesText, StringFormat='LECE Capabilities: {0}'}" Foreground="{DynamicResource TextMuted}" FontSize="11" Margin="0,0,18,0" />
           <TextBlock Text="{Binding ServerCapabilitiesText, StringFormat='Core Capabilities: {0}'}" Foreground="{DynamicResource TextMuted}" FontSize="11" />

@@ -26,7 +26,7 @@ public sealed class StructuredAssetInspectorViewModel : ViewModelBase
     private static readonly HashSet<string> SupportedExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
         ".ui", ".env", ".ot", ".otc", ".ao", ".aoc", ".it", ".itc", ".geal", ".mat", ".fxgraph", ".ffx",
-        ".arm", ".tsi", ".tgt", ".tdt", ".rs",
+        ".arm", ".tsi", ".tgt", ".tdt", ".rs", ".hlsl", ".pet",
     };
 
     private readonly IAssetService _assets;
@@ -51,7 +51,7 @@ public sealed class StructuredAssetInspectorViewModel : ViewModelBase
     private bool _scaffoldForce;
     private string _armAsciiPreview = string.Empty;
     private string _armGridSummary = string.Empty;
-    private string _structuredJsonText = "Select a .ui, .env, .ot/.ao/.it, .geal, .mat, .fxgraph, .ffx, .arm, .tsi, .tgt, .tdt, or .rs asset.";
+    private string _structuredJsonText = "Select a .ui, .env, .ot/.ao/.it, .geal, .mat, .fxgraph, .ffx, .arm, .tsi, .tgt, .tdt, .rs, .hlsl, or .pet asset.";
     private string _statusMessage = "Ready";
 
     public StructuredAssetInspectorViewModel(IAssetService assets, Action onTransactionChanged, Func<Task>? onSaveAndHotReload = null)
@@ -321,6 +321,47 @@ public sealed class StructuredAssetInspectorViewModel : ViewModelBase
                     break;
                 }
 
+                case ".pet":
+                {
+                    byte[] petBytes = _assets.Workspace.ReadBytes(path, out string petSource);
+                    string petText = LocalExile.Client.AssetPipeline.Codecs.AssetTextEncoding.NormalizeToLf(
+                        LocalExile.Client.AssetPipeline.Codecs.AssetTextEncoding.DecodeForPath(petBytes, path));
+                    PetDocument petDoc = PetParticleCodec.ParseText(petText, path);
+                    IReadOnlyList<EditorDiagnostic> petDiags = PetParticleCodec.ValidateText(petText, path);
+                    inspected = new PetInspectResult(path, petSource, petDoc, petDiags);
+                    foreach (PetProperty p in petDoc.RootProperties)
+                    {
+                        _allFields.Add(new StructuredFieldItem(p.Key, "pet_root", p.Value));
+                    }
+
+                    foreach (PetSection sec in petDoc.Sections)
+                    {
+                        foreach (PetProperty p in sec.Properties)
+                        {
+                            _allFields.Add(new StructuredFieldItem($"{sec.Name}.{p.Key}", "pet_prop", p.Value));
+                        }
+                    }
+
+                    AddDiagnostics(petDiags);
+                    break;
+                }
+
+                case ".hlsl":
+                {
+                    byte[] hlslBytes = _assets.Workspace.ReadBytes(path, out string hlslSource);
+                    string hlslText = LocalExile.Client.AssetPipeline.Codecs.AssetTextEncoding.NormalizeToLf(
+                        LocalExile.Client.AssetPipeline.Codecs.AssetTextEncoding.DecodeForPath(hlslBytes, path));
+                    HlslValidationResult hlslRes = HlslValidationService.Validate(hlslText, path);
+                    inspected = new { virtualPath = path, source = hlslSource, validation = hlslRes };
+                    foreach (HlslSymbolInfo sym in hlslRes.Symbols)
+                    {
+                        _allFields.Add(new StructuredFieldItem(sym.Name, $"hlsl_{sym.Kind}", $"line {sym.LineNumber}"));
+                    }
+
+                    AddDiagnostics(hlslRes.Diagnostics);
+                    break;
+                }
+
                 default:
                     inspected = _assets.ReadAsset(path);
                     break;
@@ -487,6 +528,8 @@ public sealed class StructuredAssetInspectorViewModel : ViewModelBase
                 ".arm" => ExecuteArmEdit(path, action, scope, key, EditValueInput, dryRun),
                 ".tsi" => ExecuteTsiEdit(path, action, key, EditValueInput, dryRun),
                 ".tgt" or ".tdt" or ".rs" => ExecuteTerrainLineEdit(path, action, key, EditValueInput, dryRun),
+                ".pet" => ExecutePetEdit(path, action, scope, key, EditValueInput, dryRun),
+                ".hlsl" => ExecuteHlslEdit(path, action, key, EditValueInput, dryRun),
                 _ => throw new EditorException(EditorErrorCodes.UnsupportedFormat, $"Inline structured edit is not supported for '{ext}'."),
             };
 
@@ -573,6 +616,11 @@ public sealed class StructuredAssetInspectorViewModel : ViewModelBase
     private (bool Ok, string? TransactionId, string? ErrorCode, string? ErrorMessage, SemanticDiff? Diff) ExecuteMatEdit(
         string path, string action, string scope, string key, string rawValue, bool dryRun)
     {
+        if (action == "set_graph")
+        {
+            return Unpack(_assets.ShaderEnv.EditMaterial(path, "set_graph", stringValue: RequireInput(rawValue, "graph path"), dryRun: dryRun));
+        }
+
         string jsonPath = string.IsNullOrEmpty(scope) ? RequireInput(key, "jsonPath") : $"{scope}.{RequireInput(key, "key")}";
         if (action is "remove_property" or "remove_key")
         {
@@ -583,6 +631,110 @@ public sealed class StructuredAssetInspectorViewModel : ViewModelBase
         return parsed.HasValue
             ? Unpack(_assets.ShaderEnv.EditMaterial(path, "set_property", jsonPath: jsonPath, value: parsed.Value, dryRun: dryRun))
             : Unpack(_assets.ShaderEnv.EditMaterial(path, "set_property", jsonPath: jsonPath, stringValue: rawValue, dryRun: dryRun));
+    }
+
+    private (bool Ok, string? TransactionId, string? ErrorCode, string? ErrorMessage, SemanticDiff? Diff) ExecutePetEdit(
+        string path, string action, string scope, string key, string rawValue, bool dryRun)
+    {
+        string targetKey = RequireInput(key, "key");
+        byte[] beforeBytes = _assets.Workspace.ReadBytes(path, out _);
+        string beforeText = LocalExile.Client.AssetPipeline.Codecs.AssetTextEncoding.NormalizeToLf(
+            LocalExile.Client.AssetPipeline.Codecs.AssetTextEncoding.DecodeForPath(beforeBytes, path));
+        PetDocument doc = PetParticleCodec.ParseText(beforeText, path);
+        var lines = doc.RawLines is not null
+            ? doc.RawLines.ToList()
+            : PetParticleCodec.Format(doc).Split('\n').ToList();
+
+        PetProperty? match = null;
+        if (!string.IsNullOrWhiteSpace(scope))
+        {
+            PetSection? sec = doc.Sections.FirstOrDefault(s => string.Equals(s.Name, scope, StringComparison.OrdinalIgnoreCase));
+            match = sec?.Properties.FirstOrDefault(p => string.Equals(p.Key, targetKey, StringComparison.OrdinalIgnoreCase));
+        }
+
+        match ??= doc.RootProperties
+            .Concat(doc.Sections.SelectMany(static s => s.Properties))
+            .FirstOrDefault(p => string.Equals(p.Key, targetKey, StringComparison.OrdinalIgnoreCase));
+
+        if (action is "remove_property" or "remove_key")
+        {
+            if (match is null || match.LineNumber < 1 || match.LineNumber > lines.Count)
+            {
+                throw new EditorException(EditorErrorCodes.NotFound, $"Property '{targetKey}' not found in '{path}'.");
+            }
+
+            lines.RemoveAt(match.LineNumber - 1);
+        }
+        else if (match is not null && match.LineNumber >= 1 && match.LineNumber <= lines.Count)
+        {
+            string origLine = lines[match.LineNumber - 1];
+            int indentLen = origLine.Length - origLine.TrimStart().Length;
+            string indent = origLine[..indentLen];
+            lines[match.LineNumber - 1] = match.UsesEquals
+                ? $"{indent}{targetKey} = {rawValue}"
+                : string.IsNullOrEmpty(rawValue)
+                    ? $"{indent}{targetKey}"
+                    : $"{indent}{targetKey} {rawValue}";
+        }
+        else
+        {
+            int insertAt = lines.Count;
+            if (!string.IsNullOrWhiteSpace(scope))
+            {
+                PetSection? sec = doc.Sections.FirstOrDefault(s => string.Equals(s.Name, scope, StringComparison.OrdinalIgnoreCase));
+                if (sec is not null && sec.Properties.Count > 0)
+                {
+                    insertAt = Math.Min(lines.Count, sec.Properties[^1].LineNumber);
+                }
+            }
+
+            string indent = string.IsNullOrWhiteSpace(scope) ? string.Empty : "\t";
+            lines.Insert(insertAt, string.IsNullOrEmpty(rawValue) ? $"{indent}{targetKey}" : $"{indent}{targetKey} {rawValue}");
+        }
+
+        string afterText = string.Join('\n', lines);
+        byte[] newBytes = LocalExile.Client.AssetPipeline.Codecs.AssetTextEncoding.EncodeForPath(path, afterText);
+        IReadOnlyList<EditorDiagnostic> diags = PetParticleCodec.ValidateText(afterText, path);
+        SemanticDiff diff = LocalExile.Editor.Core.Diff.SemanticDiffEngine.ComputeTextDiff(path, beforeText, afterText);
+        if (_assets is AssetService concrete)
+        {
+            return Unpack(concrete.Session.CommitSingleFile(path, newBytes, $"pet_edit:{action}", diff, diags, afterText, dryRun));
+        }
+
+        return Unpack(_assets.PatchAsset(path, new AssetPatchRequest(Text: afterText), dryRun));
+    }
+
+    private (bool Ok, string? TransactionId, string? ErrorCode, string? ErrorMessage, SemanticDiff? Diff) ExecuteHlslEdit(
+        string path, string action, string key, string rawValue, bool dryRun)
+    {
+        if (action == "replace_text")
+        {
+            return Unpack(_assets.PatchAsset(path, new AssetPatchRequest(Find: RequireInput(key, "find text"), Replace: rawValue), dryRun));
+        }
+
+        byte[] beforeBytes = _assets.Workspace.ReadBytes(path, out _);
+        string beforeText = LocalExile.Client.AssetPipeline.Codecs.AssetTextEncoding.NormalizeToLf(
+            LocalExile.Client.AssetPipeline.Codecs.AssetTextEncoding.DecodeForPath(beforeBytes, path));
+        var lines = beforeText.Split('\n').ToList();
+        if (action == "append_line")
+        {
+            lines.Add(rawValue);
+        }
+        else if (action == "set_line")
+        {
+            if (!int.TryParse(key, out int lineNum) || lineNum < 1 || lineNum > lines.Count)
+            {
+                throw new EditorException(EditorErrorCodes.InvalidArgument, $"Enter a valid 1-based line number (1-{lines.Count}) in Key for 'set_line'.");
+            }
+
+            lines[lineNum - 1] = rawValue;
+        }
+        else
+        {
+            throw new EditorException(EditorErrorCodes.InvalidArgument, $"Unsupported .hlsl action '{action}'.");
+        }
+
+        return Unpack(_assets.PatchAsset(path, new AssetPatchRequest(Text: string.Join('\n', lines)), dryRun));
     }
 
     private (bool Ok, string? TransactionId, string? ErrorCode, string? ErrorMessage, SemanticDiff? Diff) ExecuteArmEdit(
@@ -657,7 +809,10 @@ public sealed class StructuredAssetInspectorViewModel : ViewModelBase
         string[] actions = ext switch
         {
             ".ui" => ["set_property", "remove_property", "add_control", "remove_control", "set_const"],
-            ".env" or ".mat" => ["set_property", "remove_property"],
+            ".env" => ["set_property", "remove_property"],
+            ".mat" => ["set_property", "remove_property", "set_graph"],
+            ".pet" => ["set_property", "remove_property"],
+            ".hlsl" => ["replace_text", "set_line", "append_line"],
             ".ot" or ".otc" or ".ao" or ".aoc" or ".it" or ".itc" => ["set_key", "remove_key", "add_section", "set_extends", "remove_extends", "set_script"],
             ".arm" => ["add_dictionary_entry", "set_cell"],
             ".tsi" => ["set_entry", "remove_entry"],
@@ -680,7 +835,8 @@ public sealed class StructuredAssetInspectorViewModel : ViewModelBase
 
     private static string GetDefaultActionForExtension(string ext) => ext switch
     {
-        ".ui" or ".env" or ".mat" => "set_property",
+        ".ui" or ".env" or ".mat" or ".pet" => "set_property",
+        ".hlsl" => "replace_text",
         ".arm" => "add_dictionary_entry",
         ".tsi" => "set_entry",
         ".tgt" or ".tdt" or ".rs" => "append_line",

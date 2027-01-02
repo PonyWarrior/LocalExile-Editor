@@ -125,6 +125,8 @@ public sealed partial class LiveBridgeViewModel : ViewModelBase, IDisposable
         TailClientSseCommand = new AsyncRelayCommand(() => TailClientSseAsync(), onError: reportError);
         TailServerPacketsCommand = new AsyncRelayCommand(() => TailServerPacketsAsync(), onError: reportError);
         ClearEventLogCommand = new RelayCommand(() => RunOnUiThread(() => SseEventLog.Clear()));
+        RefreshShaderErrorsCommand = new AsyncRelayCommand(() => RefreshShaderErrorsAsync(), onError: reportError);
+        ClearShaderErrorsCommand = new RelayCommand(ClearShaderErrors);
         PushMemoryFileCommand = new AsyncRelayCommand(() => PushMemoryFileAsync(), () => AllowWrites, reportError);
         DeleteMemoryFileCommand = new AsyncRelayCommand(() => DeleteMemoryFileAsync(), () => AllowWrites, reportError);
         HotReloadPathsCommand = new AsyncRelayCommand(() => TriggerHotReloadAsync(scopeAll: false), () => AllowWrites, reportError);
@@ -177,10 +179,15 @@ public sealed partial class LiveBridgeViewModel : ViewModelBase, IDisposable
         !string.IsNullOrWhiteSpace(ClientUrlText) || !string.IsNullOrWhiteSpace(ServerUrlText);
 
     public ObservableCollection<string> SseEventLog { get; } = [];
+    public ObservableCollection<string> ShaderErrors { get; } = [];
     public ObservableCollection<LivePlayerEntry> LivePlayers { get; } = [];
     public ObservableCollection<LiveEntityEntry> LiveEntities { get; } = [];
     public ObservableCollection<LiveBuffEntry> SelectedEntityBuffs { get; } = [];
     public ObservableCollection<LiveStatEntry> SelectedEntityStats { get; } = [];
+
+    public int ShaderErrorCount => ShaderErrors.Count;
+    public bool HasShaderErrors => ShaderErrors.Count > 0;
+    public string LatestShaderError => ShaderErrors.Count > 0 ? ShaderErrors[^1] : string.Empty;
 
     public string ClientUrlText { get => _clientUrlText; set => SetField(ref _clientUrlText, value); }
     public string ClientTokenText { get => _clientTokenText; set => SetField(ref _clientTokenText, value); }
@@ -251,6 +258,8 @@ public sealed partial class LiveBridgeViewModel : ViewModelBase, IDisposable
     public ICommand TailClientSseCommand { get; }
     public ICommand TailServerPacketsCommand { get; }
     public ICommand ClearEventLogCommand { get; }
+    public ICommand RefreshShaderErrorsCommand { get; }
+    public ICommand ClearShaderErrorsCommand { get; }
     public ICommand PushMemoryFileCommand { get; }
     public ICommand DeleteMemoryFileCommand { get; }
     public ICommand HotReloadPathsCommand { get; }
@@ -846,6 +855,10 @@ public sealed partial class LiveBridgeViewModel : ViewModelBase, IDisposable
                     foreach (SseFrame f in frames)
                     {
                         AppendEventLogCore($"[LECE #{f.Id ?? "-"}] {f.EventType}: {f.Data}");
+                        if (IsShaderErrorFrame(f))
+                        {
+                            RecordShaderErrorCore($"[{f.EventType}] {f.Data}");
+                        }
                     }
 
                     StatusMessage = $"Received {frames.Count} LECE SSE event(s).";
@@ -2252,6 +2265,115 @@ public sealed partial class LiveBridgeViewModel : ViewModelBase, IDisposable
 
         try { oldCts.Cancel(); } catch { /* ignore */ }
         oldCts.Dispose();
+    }
+
+    public void RecordShaderError(string message)
+    {
+        if (string.IsNullOrWhiteSpace(message))
+        {
+            return;
+        }
+
+        RunOnUiThread(() => RecordShaderErrorCore(message.Trim()));
+    }
+
+    public void ClearShaderErrors()
+    {
+        RunOnUiThread(() =>
+        {
+            if (ShaderErrors.Count == 0)
+            {
+                return;
+            }
+
+            ShaderErrors.Clear();
+            NotifyShaderErrorStateChanged();
+        });
+    }
+
+    public async Task RefreshShaderErrorsAsync(int limit = 50, int timeoutMs = 400, CancellationToken ct = default)
+    {
+        (CancellationTokenSource linkedCts, long generation) = BeginOperation(ct);
+        using (linkedCts)
+        {
+            CancellationToken token = linkedCts.Token;
+            if (token.IsCancellationRequested)
+            {
+                return;
+            }
+
+            (LiveEndpointConfig? clientEp, _, _, _, _) = ResolveCurrentEndpoints();
+            if (clientEp is null)
+            {
+                RunOnUiThread(() => StatusMessage = "Configure LECE client endpoint before checking shader errors.");
+                return;
+            }
+
+            try
+            {
+                using var bridge = new LiveBridgeClient(clientEp, null);
+                IReadOnlyList<SseFrame> frames = await bridge.TailClientSseAsync("/events/stream?topics=shader", limit, timeoutMs, token).ConfigureAwait(false);
+                if (!IsCurrentGeneration(generation) || token.IsCancellationRequested)
+                {
+                    return;
+                }
+
+                RunOnUiThread(() =>
+                {
+                    if (!IsCurrentGeneration(generation))
+                    {
+                        return;
+                    }
+
+                    int added = 0;
+                    foreach (SseFrame f in frames)
+                    {
+                        if (IsShaderErrorFrame(f))
+                        {
+                            RecordShaderErrorCore($"[{f.EventType}] {f.Data}");
+                            added++;
+                        }
+                    }
+
+                    StatusMessage = added > 0
+                        ? $"Detected {added} shader error(s) ({ShaderErrorCount} total)."
+                        : $"No new shader errors ({ShaderErrorCount} total).";
+                });
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+                // Cancelled by Disconnect/Dispose or caller.
+            }
+            catch (Exception ex)
+            {
+                if (IsCurrentGeneration(generation))
+                {
+                    RunOnUiThread(() => StatusMessage = $"Shader error poll failed: {ex.Message}");
+                }
+            }
+        }
+    }
+
+    private static bool IsShaderErrorFrame(SseFrame frame) =>
+        string.Equals(frame.EventType, "shader_error", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(frame.EventType, "shader", StringComparison.OrdinalIgnoreCase);
+
+    private void RecordShaderErrorCore(string message)
+    {
+        while (ShaderErrors.Count >= MaxEventLogEntries)
+        {
+            ShaderErrors.RemoveAt(0);
+        }
+
+        ShaderErrors.Add(message);
+        NotifyShaderErrorStateChanged();
+    }
+
+    private void NotifyShaderErrorStateChanged()
+    {
+        OnPropertyChanged(nameof(ShaderErrorCount));
+        OnPropertyChanged(nameof(HasShaderErrors));
+        OnPropertyChanged(nameof(LatestShaderError));
     }
 
     private void AppendEventLogCore(string entry)

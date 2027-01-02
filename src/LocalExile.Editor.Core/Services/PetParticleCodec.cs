@@ -5,7 +5,7 @@ using LocalExile.Editor.Core.Diagnostics;
 
 namespace LocalExile.Editor.Core.Services;
 
-public sealed record PetProperty(string Key, string Value, int LineNumber);
+public sealed record PetProperty(string Key, string Value, int LineNumber, bool UsesEquals = false);
 
 public sealed record PetSection(string Name, int StartLine, IReadOnlyList<PetProperty> Properties);
 
@@ -14,7 +14,8 @@ public sealed record PetDocument(
     int? Version,
     IReadOnlyList<PetProperty> RootProperties,
     IReadOnlyList<PetSection> Sections,
-    int LineCount);
+    int LineCount,
+    IReadOnlyList<string>? RawLines = null);
 
 public sealed record PetInspectResult(
     string VirtualPath,
@@ -102,27 +103,44 @@ public static class PetParticleCodec
                     activeProps = [];
                     pendingSection = null;
                 }
+                else if (header.Length > 0 && activeProps is not null)
+                {
+                    activeProps.Add(new PetProperty(header, string.Empty, lineNum));
+                }
 
                 continue;
             }
 
-            if (TryParseKeyValue(line, out string key, out string val))
+            if (braceDepth > 0 && activeProps is not null)
             {
-                if (braceDepth == 0 && key.Equals("version", StringComparison.OrdinalIgnoreCase) && int.TryParse(val, NumberStyles.Integer, CultureInfo.InvariantCulture, out int ver))
+                if (TryParseKeyValue(line, allowWhitespace: true, out string key, out string val, out bool usesEq))
+                {
+                    activeProps.Add(new PetProperty(key, val, lineNum, usesEq));
+                }
+                else
+                {
+                    // Preserve standalone directive / quoted asset path lines inside emitter blocks.
+                    activeProps.Add(new PetProperty(line, string.Empty, lineNum));
+                }
+
+                continue;
+            }
+
+            if (TryParseKeyValue(line, allowWhitespace: false, out string rootKey, out string rootVal, out bool rootUsesEq))
+            {
+                if (rootKey.Equals("version", StringComparison.OrdinalIgnoreCase)
+                    && int.TryParse(rootVal, NumberStyles.Integer, CultureInfo.InvariantCulture, out int ver))
                 {
                     version = ver;
                 }
 
-                var prop = new PetProperty(key, val, lineNum);
-                if (braceDepth > 0 && activeProps is not null)
-                {
-                    activeProps.Add(prop);
-                }
-                else
-                {
-                    rootProps.Add(prop);
-                }
-
+                rootProps.Add(new PetProperty(rootKey, rootVal, lineNum, rootUsesEq));
+                pendingSection = null;
+            }
+            else if (int.TryParse(line, NumberStyles.Integer, CultureInfo.InvariantCulture, out _))
+            {
+                // Root emitter count line (e.g. "2" before anonymous "{ ... }" blocks in PoE 3.29 .pet files).
+                rootProps.Add(new PetProperty(line, string.Empty, lineNum));
                 pendingSection = null;
             }
             else
@@ -136,12 +154,17 @@ public static class PetParticleCodec
             sections.Add(new PetSection(activeSection, activeSectionLine, activeProps));
         }
 
-        return new PetDocument(virtualPath, version, rootProps, sections, lines.Length);
+        return new PetDocument(virtualPath, version, rootProps, sections, lines.Length, lines);
     }
 
     public static string Format(PetDocument doc)
     {
         ArgumentNullException.ThrowIfNull(doc);
+        if (doc.RawLines is not null)
+        {
+            return string.Join('\n', doc.RawLines);
+        }
+
         var sb = new StringBuilder();
         bool wroteVersion = false;
         foreach (PetProperty p in doc.RootProperties)
@@ -151,7 +174,7 @@ public static class PetParticleCodec
                 wroteVersion = true;
             }
 
-            sb.Append(p.Key).Append(" = ").AppendLine(p.Value);
+            AppendProperty(sb, p, indent: string.Empty);
         }
 
         if (!wroteVersion && doc.Version.HasValue)
@@ -170,13 +193,24 @@ public static class PetParticleCodec
             sb.AppendLine("{");
             foreach (PetProperty p in sec.Properties)
             {
-                sb.Append("    ").Append(p.Key).Append(" = ").AppendLine(p.Value);
+                AppendProperty(sb, p, indent: "    ");
             }
 
             sb.AppendLine("}");
         }
 
         return sb.ToString();
+    }
+
+    private static void AppendProperty(StringBuilder sb, PetProperty p, string indent)
+    {
+        sb.Append(indent).Append(p.Key);
+        if (p.Value.Length > 0)
+        {
+            sb.Append(p.UsesEquals ? " = " : " ").Append(p.Value);
+        }
+
+        sb.AppendLine();
     }
 
     public static IReadOnlyList<EditorDiagnostic> Validate(ReadOnlySpan<byte> bytes, string virtualPath)
@@ -231,7 +265,7 @@ public static class PetParticleCodec
 
         foreach (PetProperty prop in doc.RootProperties.Concat(doc.Sections.SelectMany(static s => s.Properties)))
         {
-            if (NumericPropertyKeys.Contains(prop.Key))
+            if (prop.Value.Length > 0 && NumericPropertyKeys.Contains(prop.Key))
             {
                 string firstToken = prop.Value.Split([' ', '\t', ','], StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? string.Empty;
                 if (!double.TryParse(firstToken, NumberStyles.Float, CultureInfo.InvariantCulture, out double num) || !double.IsFinite(num))
@@ -244,31 +278,47 @@ public static class PetParticleCodec
         return diags;
     }
 
-    private static bool TryParseKeyValue(string line, out string key, out string val)
+    private static bool TryParseKeyValue(string line, bool allowWhitespace, out string key, out string val, out bool usesEquals)
     {
+        if (line.StartsWith('"'))
+        {
+            key = string.Empty;
+            val = string.Empty;
+            usesEquals = false;
+            return false;
+        }
+
         int eq = line.IndexOf('=');
         if (eq > 0)
         {
-            key = line[..eq].Trim();
-            val = line[(eq + 1)..].Trim();
-            return key.Length > 0;
+            string eqKey = line[..eq].Trim();
+            if (eqKey.Length > 0 && eqKey.IndexOfAny([' ', '\t', '"']) < 0)
+            {
+                key = eqKey;
+                val = line[(eq + 1)..].Trim();
+                usesEquals = true;
+                return true;
+            }
         }
 
         int ws = line.IndexOfAny([' ', '\t']);
+
         if (ws > 0)
         {
             string head = line[..ws].Trim();
             string tail = line[(ws + 1)..].Trim();
-            if (head.Equals("version", StringComparison.OrdinalIgnoreCase) && tail.Length > 0)
+            if (tail.Length > 0 && (allowWhitespace || head.Equals("version", StringComparison.OrdinalIgnoreCase)))
             {
                 key = head;
                 val = tail;
+                usesEquals = false;
                 return true;
             }
         }
 
         key = string.Empty;
         val = string.Empty;
+        usesEquals = false;
         return false;
     }
 

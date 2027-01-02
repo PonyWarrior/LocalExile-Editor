@@ -1968,6 +1968,78 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
         }
     }
 
+    private bool _isBatchActive;
+    private int _batchStartUndoCount;
+    private string? _batchDescription;
+
+    public bool IsBatchActive { get => _isBatchActive; private set => SetField(ref _isBatchActive, value); }
+    public string? BatchDescription { get => _batchDescription; private set => SetField(ref _batchDescription, value); }
+
+    /// <summary>Starts a GUI batch edit scope so subsequent file edits commit/undo as one atomic transaction.</summary>
+    public void BeginBatch(string description = "Batch edit")
+    {
+        if (IsBatchActive)
+        {
+            return;
+        }
+
+        _batchStartUndoCount = _assets.Session.Transactions.UndoCount;
+        BatchDescription = string.IsNullOrWhiteSpace(description) ? "Batch edit" : description.Trim();
+        IsBatchActive = true;
+        StatusMessage = $"Batch started: {BatchDescription}.";
+    }
+
+    /// <summary>Collapses all transactions recorded since <see cref="BeginBatch"/> into a single atomic undoable transaction.</summary>
+    public TransactionRecord? CommitBatch(string? description = null)
+    {
+        if (!IsBatchActive)
+        {
+            return null;
+        }
+
+        string effectiveDesc = !string.IsNullOrWhiteSpace(description)
+            ? description.Trim()
+            : BatchDescription ?? "Batch edit";
+        int startCount = _batchStartUndoCount;
+        IsBatchActive = false;
+        BatchDescription = null;
+
+        int squashedCount = _assets.Session.Transactions.UndoCount - startCount;
+        if (squashedCount <= 0)
+        {
+            RefreshTransactionState();
+            StatusMessage = $"Batch '{effectiveDesc}' closed with no changes.";
+            return null;
+        }
+
+        var diff = new SemanticDiff($"Batch '{effectiveDesc}' ({squashedCount} edit(s)).", []);
+        TransactionRecord? atomic = _assets.Session.SquashSince(startCount, effectiveDesc, diff);
+        RefreshTransactionState();
+        StatusMessage = atomic is not null
+            ? $"Committed batch '{effectiveDesc}' as {atomic.Id} ({atomic.Changes.Count} file(s))."
+            : $"Committed batch '{effectiveDesc}'.";
+        return atomic;
+    }
+
+    /// <summary>Rolls back all transactions recorded since <see cref="BeginBatch"/>.</summary>
+    public void CancelBatch()
+    {
+        if (!IsBatchActive)
+        {
+            return;
+        }
+
+        int startCount = _batchStartUndoCount;
+        string desc = BatchDescription ?? "Batch edit";
+        IsBatchActive = false;
+        BatchDescription = null;
+
+        _assets.Session.Transactions.RollbackSince(_assets.Workspace, startCount);
+        RefreshTransactionState();
+        RefreshActiveViewAfterUndoRedo();
+        StatusMessage = $"Rolled back batch '{desc}'.";
+    }
+
     public void ExecuteUndo()
     {
         try

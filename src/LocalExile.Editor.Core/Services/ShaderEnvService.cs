@@ -85,7 +85,7 @@ public sealed class ShaderEnvService
     {
         string canonical = _session.Workspace.NormalizeVirtualPath(virtualPath);
         byte[] bytes = _session.Workspace.ReadBytes(canonical, out string source);
-        IReadOnlyList<EditorDiagnostic> diags = ShaderAndModValidator.ValidateMat(bytes, canonical);
+        IReadOnlyList<EditorDiagnostic> diags = ShaderAndModValidator.ValidateMat(bytes, canonical, _session.Workspace.Exists);
 
         string text = AssetTextEncoding.Decode(bytes).Trim();
         JsonObject? root = null;
@@ -114,7 +114,16 @@ public sealed class ShaderEnvService
                         version = ver;
                     }
 
-                    if (obj["defaultgraphinstance"] is JsonObject dgi && dgi["parent"] is JsonValue pVal && pVal.TryGetValue(out string? pStr))
+                    if (obj["graphinstances"] is JsonArray giArr
+                        && giArr.Count > 0
+                        && giArr[0] is JsonObject firstGi
+                        && firstGi["parent"] is JsonValue giParent
+                        && giParent.TryGetValue(out string? giParentStr)
+                        && !string.IsNullOrWhiteSpace(giParentStr))
+                    {
+                        defaultGraph = giParentStr;
+                    }
+                    else if (obj["defaultgraphinstance"] is JsonObject dgi && dgi["parent"] is JsonValue pVal && pVal.TryGetValue(out string? pStr))
                     {
                         defaultGraph = pStr;
                     }
@@ -309,34 +318,58 @@ public sealed class ShaderEnvService
         }
 
         string normAction = (action ?? string.Empty).Trim().ToLowerInvariant();
-        string effectivePath = normAction == "set_graph"
-            ? "defaultgraphinstance.parent"
-            : jsonPath ?? throw new EditorException(EditorErrorCodes.InvalidArgument, "'jsonPath' is required for mat_edit.");
-
-        string[] segments = effectivePath.Trim().TrimStart('$').TrimStart('.').Split('.', StringSplitOptions.RemoveEmptyEntries);
-        if (segments.Length == 0)
+        string effectivePath;
+        JsonObject cursor;
+        string leaf;
+        if (normAction == "set_graph")
         {
-            throw new EditorException(EditorErrorCodes.InvalidArgument, "Empty JSON path.");
-        }
-
-        JsonObject cursor = root;
-        for (int i = 0; i < segments.Length - 1; i++)
-        {
-            if (cursor[segments[i]] is not JsonObject next)
+            if (root["graphinstances"] is JsonArray giArr && giArr.Count > 0 && giArr[0] is JsonObject firstGi)
             {
-                if (normAction == "remove_property")
+                cursor = firstGi;
+                leaf = "parent";
+                effectivePath = "graphinstances[0].parent";
+            }
+            else
+            {
+                if (root["defaultgraphinstance"] is not JsonObject dgiObj)
                 {
-                    throw new EditorException(EditorErrorCodes.NotFound, $"JSON path '{effectivePath}' not found in '{canonical}'.");
+                    dgiObj = new JsonObject();
+                    root["defaultgraphinstance"] = dgiObj;
                 }
 
-                next = new JsonObject();
-                cursor[segments[i]] = next;
+                cursor = dgiObj;
+                leaf = "parent";
+                effectivePath = "defaultgraphinstance.parent";
+            }
+        }
+        else
+        {
+            effectivePath = jsonPath ?? throw new EditorException(EditorErrorCodes.InvalidArgument, "'jsonPath' is required for mat_edit.");
+            string[] segments = effectivePath.Trim().TrimStart('$').TrimStart('.').Split('.', StringSplitOptions.RemoveEmptyEntries);
+            if (segments.Length == 0)
+            {
+                throw new EditorException(EditorErrorCodes.InvalidArgument, "Empty JSON path.");
             }
 
-            cursor = next;
-        }
+            cursor = root;
+            for (int i = 0; i < segments.Length - 1; i++)
+            {
+                if (cursor[segments[i]] is not JsonObject next)
+                {
+                    if (normAction == "remove_property")
+                    {
+                        throw new EditorException(EditorErrorCodes.NotFound, $"JSON path '{effectivePath}' not found in '{canonical}'.");
+                    }
 
-        string leaf = segments[^1];
+                    next = new JsonObject();
+                    cursor[segments[i]] = next;
+                }
+
+                cursor = next;
+            }
+
+            leaf = segments[^1];
+        }
         switch (normAction)
         {
             case "set_property":
@@ -376,18 +409,25 @@ public sealed class ShaderEnvService
 
         string afterText = root.ToJsonString(new JsonSerializerOptions { WriteIndented = true }) + "\n";
         byte[] newBytes = AssetTextEncoding.EncodeForPath(canonical, afterText);
-        IReadOnlyList<EditorDiagnostic> diags = ShaderAndModValidator.ValidateMat(newBytes, canonical);
+        IReadOnlyList<EditorDiagnostic> diags = ShaderAndModValidator.ValidateMat(newBytes, canonical, _session.Workspace.Exists);
         SemanticDiff diff = SemanticDiffEngine.ComputeTextDiff(canonical, beforeText, afterText);
 
         var fxGraphs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var textures = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         CollectAssetReferences(root, fxGraphs, textures);
         int? version = root["version"] is JsonValue vVal && vVal.TryGetValue(out int ver) ? ver : null;
-        string? defaultGraph = root["defaultgraphinstance"] is JsonObject dgi && dgi["parent"] is JsonValue pVal && pVal.TryGetValue(out string? pStr)
-            ? pStr
-            : root["graph"] is JsonValue gVal && gVal.TryGetValue(out string? gStr)
-                ? gStr
-                : null;
+        string? defaultGraph = root["graphinstances"] is JsonArray giOut
+            && giOut.Count > 0
+            && giOut[0] is JsonObject firstGiOut
+            && firstGiOut["parent"] is JsonValue giPVal
+            && giPVal.TryGetValue(out string? giPStr)
+            && !string.IsNullOrWhiteSpace(giPStr)
+            ? giPStr
+            : root["defaultgraphinstance"] is JsonObject dgi && dgi["parent"] is JsonValue pVal && pVal.TryGetValue(out string? pStr)
+                ? pStr
+                : root["graph"] is JsonValue gVal && gVal.TryGetValue(out string? gStr)
+                    ? gStr
+                    : null;
 
         var inspected = new MaterialInspectResult(
             canonical,

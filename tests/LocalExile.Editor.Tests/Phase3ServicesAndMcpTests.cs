@@ -195,7 +195,8 @@ public sealed class Phase3ServicesAndMcpTests : IDisposable
         Assert.True(mat.IsJson);
         Assert.Contains("Art/Shaders/sample.fxgraph", mat.ReferencedFxGraphs);
         Assert.Contains("Art/Textures/albedo.dds", mat.ReferencedTextures);
-        Assert.Empty(mat.Diagnostics);
+        Assert.DoesNotContain(mat.Diagnostics, d => d.Severity == "error");
+        Assert.All(mat.Diagnostics, d => Assert.Equal("MAT004", d.Code));
 
         FxGraphInspectResult fxg = assets.ShaderEnv.InspectFxGraph("sample.fxgraph");
         Assert.Equal(4, fxg.Version);

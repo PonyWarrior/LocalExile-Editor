@@ -44,7 +44,10 @@ public static class ShaderAndModValidator
         return diags;
     }
 
-    public static IReadOnlyList<EditorDiagnostic> ValidateMat(ReadOnlySpan<byte> bytes, string canonicalPath)
+    public static IReadOnlyList<EditorDiagnostic> ValidateMat(
+        ReadOnlySpan<byte> bytes,
+        string canonicalPath,
+        Func<string, bool>? virtualFileExists = null)
     {
         var diags = new List<EditorDiagnostic>();
         string text = AssetTextEncoding.Decode(bytes).Trim();
@@ -63,6 +66,19 @@ public static class ShaderAndModValidator
                 {
                     diags.Add(new EditorDiagnostic("MAT002", "error", canonicalPath, "$", ".mat root JSON must be an object."));
                 }
+                else
+                {
+                    if (!doc.RootElement.TryGetProperty("version", out _))
+                    {
+                        diags.Add(new EditorDiagnostic("MAT003", "warning", canonicalPath, "$.version", ".mat JSON is missing a 'version' property."));
+                    }
+
+                    if (virtualFileExists is not null)
+                    {
+                        var checkedGraphs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                        CheckMatFxGraphReferences(doc.RootElement, canonicalPath, virtualFileExists, checkedGraphs, diags);
+                    }
+                }
             }
             catch (JsonException ex)
             {
@@ -71,6 +87,42 @@ public static class ShaderAndModValidator
         }
 
         return diags;
+    }
+
+    private static void CheckMatFxGraphReferences(
+        JsonElement element,
+        string canonicalPath,
+        Func<string, bool> virtualFileExists,
+        HashSet<string> checkedGraphs,
+        List<EditorDiagnostic> diags)
+    {
+        switch (element.ValueKind)
+        {
+            case JsonValueKind.Object:
+                foreach (JsonProperty prop in element.EnumerateObject())
+                {
+                    CheckMatFxGraphReferences(prop.Value, canonicalPath, virtualFileExists, checkedGraphs, diags);
+                }
+                break;
+
+            case JsonValueKind.Array:
+                foreach (JsonElement item in element.EnumerateArray())
+                {
+                    CheckMatFxGraphReferences(item, canonicalPath, virtualFileExists, checkedGraphs, diags);
+                }
+                break;
+
+            case JsonValueKind.String:
+                string? str = element.GetString();
+                if (!string.IsNullOrWhiteSpace(str)
+                    && str.EndsWith(".fxgraph", StringComparison.OrdinalIgnoreCase)
+                    && checkedGraphs.Add(str)
+                    && !virtualFileExists(str))
+                {
+                    diags.Add(new EditorDiagnostic("MAT004", "warning", canonicalPath, str, $"Referenced .fxgraph '{str}' not found in workspace or bundles."));
+                }
+                break;
+        }
     }
 
     public static IReadOnlyList<EditorDiagnostic> ValidateJsonModAsset(ReadOnlySpan<byte> bytes, string canonicalPath)

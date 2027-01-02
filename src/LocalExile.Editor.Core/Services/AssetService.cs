@@ -213,7 +213,7 @@ public sealed class AssetService : IAssetService
     {
         string canonical = Workspace.NormalizeVirtualPath(virtualPath);
         byte[] bytes = Workspace.ReadBytes(canonical, out _);
-        return ValidateBytes(canonical, bytes);
+        return ValidateBytes(canonical, bytes, Workspace.Exists);
     }
 
     public SemanticDiff DiffAsset(string virtualPath, string? proposedText = null)
@@ -303,7 +303,7 @@ public sealed class AssetService : IAssetService
             diff = SemanticDiffEngine.ComputeTextDiff(canonical, beforeText, afterText);
         }
 
-        AssetValidateResult validation = ValidateBytes(canonical, newBytes);
+        AssetValidateResult validation = ValidateBytes(canonical, newBytes, Workspace.Exists);
         bool isBinary = ext is ".psg" or ".datc64" or ".datcl64" or ".dds" or ".smd" or ".fmt" or ".ast";
         var preview = new AssetReadResult(
             canonical,
@@ -468,7 +468,7 @@ public sealed class AssetService : IAssetService
         return AssetTextEncoding.EncodeForPath(canonical, text);
     }
 
-    private static AssetValidateResult ValidateBytes(string canonical, byte[] bytes)
+    private static AssetValidateResult ValidateBytes(string canonical, byte[] bytes, Func<string, bool>? virtualFileExists = null)
     {
         string ext = Path.GetExtension(canonical).ToLowerInvariant();
         string format = ext.TrimStart('.');
@@ -550,7 +550,7 @@ public sealed class AssetService : IAssetService
                     break;
 
                 case ".mat":
-                    diags.AddRange(ShaderAndModValidator.ValidateMat(bytes, canonical));
+                    diags.AddRange(ShaderAndModValidator.ValidateMat(bytes, canonical, virtualFileExists));
                     break;
 
                 case ".json":
