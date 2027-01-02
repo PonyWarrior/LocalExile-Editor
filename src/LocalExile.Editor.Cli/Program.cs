@@ -591,7 +591,8 @@ public static class Program
                     ParentControlId: parsed.GetOption("parent-control-id"),
                     Key: parsed.GetOption("key"),
                     Value: parsed.GetOption("value"),
-                    ConstName: parsed.GetOption("const-name"));
+                    ConstName: parsed.GetOption("const-name"),
+                    Force: parsed.HasFlag("force"));
                 return EmitOperationResult(assets.Ui.Edit(path, req, dryRun), failOnWarning);
             }
             default:

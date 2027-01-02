@@ -815,7 +815,7 @@ public sealed class DataTableEditorViewModel : ViewModelBase
 
         if (applied > 1)
         {
-            _assets.Session.Transactions.SquashSince(
+            _assets.Session.SquashSince(
                 startUndoCount,
                 $"dat_edit_row:{_activeDatPath}[{rowIndex}]",
                 new SemanticDiff($"Updated {applied} cell(s) in row #{rowIndex} of {_activeDatPath}.", diffEntries));
@@ -825,6 +825,21 @@ public sealed class DataTableEditorViewModel : ViewModelBase
         SelectedRow = FilteredRows.FirstOrDefault(r => r.RowIndex == rowIndex) ?? FilteredRows.FirstOrDefault();
         _onTransactionChanged();
         StatusMessage = $"Updated {applied} DAT64 cell(s) in row #{rowIndex} of '{_activeDatPath}'.";
+    }
+
+    public void ReloadCurrentDatPage()
+    {
+        if (!IsDatMode || string.IsNullOrWhiteSpace(_activeDatPath))
+        {
+            return;
+        }
+
+        int? selectedRowIndex = SelectedRow?.RowIndex;
+        LoadDatPage(_activeDatPath, offset: DatPageOffset, filter: RowFilterText, resetHistory: false);
+        if (selectedRowIndex.HasValue)
+        {
+            SelectedRow = FilteredRows.FirstOrDefault(r => r.RowIndex == selectedRowIndex.Value) ?? FilteredRows.FirstOrDefault();
+        }
     }
 
     private static List<DataTableRowField> OrderPairedStatRangeEdits(List<DataTableRowField> fields)

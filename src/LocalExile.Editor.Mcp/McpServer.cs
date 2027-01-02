@@ -460,7 +460,8 @@ public sealed class McpServer
                     ParentControlId: GetString(args, "parentControlId"),
                     Key: GetString(args, "key"),
                     Value: GetString(args, "value"),
-                    ConstName: GetString(args, "constName")),
+                    ConstName: GetString(args, "constName"),
+                    Force: GetBool(args, "force") ?? false),
                 dryRun: GetBool(args, "dryRun") ?? false),
 
             "terrain_inspect" => AssetOperationResult<TerrainInspectResult>.Success(_assets.Terrain.Inspect(RequireString(args, "path"))),

@@ -607,7 +607,7 @@ public sealed class EditorWorkspace : IDisposable
         }
 
         string? filter = string.IsNullOrWhiteSpace(pathContains) ? null : pathContains.Trim();
-        int max = Math.Clamp(limit, 1, 50000);
+        int max = limit <= 0 ? int.MaxValue : limit;
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var results = new List<WorkspaceFileEntry>();
 
@@ -653,27 +653,81 @@ public sealed class EditorWorkspace : IDisposable
 
         if (includeStock && _stockArchive is not null)
         {
-            foreach (string stockPath in _stockArchive.ListPaths(null))
+            if (max == int.MaxValue || extensions.Count <= 1)
             {
-                string ext = Path.GetExtension(stockPath);
-                if (!extensions.Contains(ext))
+                foreach (string stockPath in _stockArchive.ListPaths(null))
                 {
-                    continue;
-                }
-
-                if (filter is not null && !stockPath.Contains(filter, StringComparison.OrdinalIgnoreCase))
-                {
-                    continue;
-                }
-
-                if (seen.Add(stockPath))
-                {
-                    results.Add(new WorkspaceFileEntry(stockPath, "stock", -1, ext));
-                    if (results.Count >= max)
+                    string ext = Path.GetExtension(stockPath);
+                    if (!extensions.Contains(ext))
                     {
-                        return results;
+                        continue;
+                    }
+
+                    if (filter is not null && !stockPath.Contains(filter, StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
+                    if (seen.Add(stockPath))
+                    {
+                        results.Add(new WorkspaceFileEntry(stockPath, "stock", -1, ext));
+                        if (results.Count >= max)
+                        {
+                            return results;
+                        }
                     }
                 }
+            }
+            else
+            {
+                // Round-robin across extensions so large buckets (e.g. 50k .mat/.tgt) never starve rarer formats (.ui/.ot/.it/.ao/.env/.geal).
+                var buckets = new Dictionary<string, Queue<WorkspaceFileEntry>>(StringComparer.OrdinalIgnoreCase);
+                foreach (string stockPath in _stockArchive.ListPaths(null))
+                {
+                    string ext = Path.GetExtension(stockPath);
+                    if (!extensions.Contains(ext))
+                    {
+                        continue;
+                    }
+
+                    if (filter is not null && !stockPath.Contains(filter, StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
+                    if (seen.Add(stockPath))
+                    {
+                        if (!buckets.TryGetValue(ext, out Queue<WorkspaceFileEntry>? q))
+                        {
+                            q = new Queue<WorkspaceFileEntry>();
+                            buckets[ext] = q;
+                        }
+
+                        q.Enqueue(new WorkspaceFileEntry(stockPath, "stock", -1, ext));
+                    }
+                }
+
+                var queues = buckets.Values.ToList();
+                bool added;
+                do
+                {
+                    added = false;
+                    foreach (Queue<WorkspaceFileEntry> q in queues)
+                    {
+                        if (q.Count == 0)
+                        {
+                            continue;
+                        }
+
+                        results.Add(q.Dequeue());
+                        added = true;
+                        if (results.Count >= max)
+                        {
+                            return results;
+                        }
+                    }
+                }
+                while (added);
             }
         }
 

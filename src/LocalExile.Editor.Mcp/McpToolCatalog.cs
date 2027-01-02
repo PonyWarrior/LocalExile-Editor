@@ -63,7 +63,7 @@ public static class McpToolCatalog
             "path"),
 
         Tool("ui_edit", "Edit a .ui layout file (set_property, remove_property, add_control, remove_control, set_const) with validation and lossless UTF-16LE BOM+CRLF save.", false, false,
-            Props(("path", "string", "Virtual path to .ui file."), ("action", "string", "Edit action: set_property, remove_property, add_control, remove_control, set_const."), ("controlId", "string", "Target control id."), ("controlType", "string", "Control type for add_control."), ("parentControlId", "string", "Optional parent control id for add_control."), ("key", "string", "Property name."), ("value", "string", "Property or const value."), ("constName", "string", "Constant name for set_const."), ("dryRun", "boolean", "Dry-run without writing.")),
+            Props(("path", "string", "Virtual path to .ui file."), ("action", "string", "Edit action: set_property, remove_property, add_control, remove_control, set_const."), ("controlId", "string", "Target control id."), ("controlType", "string", "Control type for add_control."), ("parentControlId", "string", "Optional parent control id for add_control."), ("key", "string", "Property name."), ("value", "string", "Property or const value."), ("constName", "string", "Constant name for set_const."), ("force", "boolean", "Allow deleting a root control."), ("dryRun", "boolean", "Dry-run without writing.")),
             "path", "action"),
 
         Tool("terrain_inspect", "Inspect terrain/environment assets (.env, .dgr, .tgr, .arm, .tsi, .rs, .tgt, etc.) with codec diagnostics.", true, false,

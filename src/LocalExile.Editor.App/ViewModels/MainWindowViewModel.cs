@@ -2083,6 +2083,11 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
             StructuredInspector.InspectSelected();
         }
 
+        if (DataTableEditor.IsDatMode)
+        {
+            DataTableEditor.ReloadCurrentDatPage();
+        }
+
         switch (ActiveSection)
         {
             case EditorWorkspaceSection.GraphsLayouts:
@@ -2301,7 +2306,11 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
             case EditorWorkspaceSection.ObjectsGeal:
                 if (!string.IsNullOrWhiteSpace(StructuredInspector.EditKeyInput))
                 {
-                    StructuredInspector.ApplyStructuredEdit();
+                    if (!StructuredInspector.TryApplyStructuredEdit())
+                    {
+                        StatusMessage = StructuredInspector.StatusMessage;
+                        return;
+                    }
                 }
 
                 if (StructuredInspector.SelectedAsset is not null)

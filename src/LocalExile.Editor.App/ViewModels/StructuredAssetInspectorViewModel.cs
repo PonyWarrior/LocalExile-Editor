@@ -69,7 +69,9 @@ public sealed class StructuredAssetInspectorViewModel : ViewModelBase
         ScaffoldAssetCommand = new RelayCommand(RunScaffoldAsset);
         PreviewStructuredEditCommand = new RelayCommand(() => ExecuteStructuredEdit(dryRunOverride: true));
         ApplyStructuredEditCommand = new RelayCommand(ApplyStructuredEdit);
-        _ = onSaveAndHotReload;
+        SaveAndHotReloadCommand = new AsyncRelayCommand(
+            () => onSaveAndHotReload is not null ? onSaveAndHotReload() : Task.Run(ApplyStructuredEdit),
+            onError: ex => StatusMessage = $"Hot-reload error: {ex.Message}");
 
         RefreshAssets();
     }
@@ -162,11 +164,12 @@ public sealed class StructuredAssetInspectorViewModel : ViewModelBase
     public ICommand ScaffoldAssetCommand { get; }
     public ICommand PreviewStructuredEditCommand { get; }
     public ICommand ApplyStructuredEditCommand { get; }
+    public ICommand SaveAndHotReloadCommand { get; }
 
     public void RefreshAssets()
     {
         Assets.Clear();
-        foreach (WorkspaceFileEntry entry in _assets.Workspace.ListFilesByExtensions(SupportedExtensions, limit: 50000))
+        foreach (WorkspaceFileEntry entry in _assets.Workspace.ListFilesByExtensions(SupportedExtensions, limit: int.MaxValue))
         {
             Assets.Add(entry);
         }
@@ -435,14 +438,16 @@ public sealed class StructuredAssetInspectorViewModel : ViewModelBase
         StatusMessage = $"Scaffolded {res.Data.Kind} '{res.Data.DisplayName}' ({res.Data.CreatedPaths.Count} file(s)).";
     }
 
-    public void ApplyStructuredEdit() => ExecuteStructuredEdit(dryRunOverride: null);
+    public void ApplyStructuredEdit() => TryApplyStructuredEdit();
 
-    public void ExecuteStructuredEdit(bool? dryRunOverride = null)
+    public bool TryApplyStructuredEdit() => ExecuteStructuredEdit(dryRunOverride: null);
+
+    public bool ExecuteStructuredEdit(bool? dryRunOverride = null)
     {
         if (SelectedAsset is null)
         {
             StatusMessage = "Select an asset before editing.";
-            return;
+            return false;
         }
 
         string path = SelectedAsset.VirtualPath;
@@ -486,15 +491,17 @@ public sealed class StructuredAssetInspectorViewModel : ViewModelBase
                         ? $"Updated '{key}' in '{path}' ({txId})."
                         : $"Applied '{action}' on '{path}' ({txId}).";
                 }
+
+                return true;
             }
-            else
-            {
-                StatusMessage = $"Edit failed ({errorCode}): {errorMessage}";
-            }
+
+            StatusMessage = $"Edit failed ({errorCode}): {errorMessage}";
+            return false;
         }
         catch (Exception ex)
         {
             StatusMessage = $"Structured edit error: {ex.Message}";
+            return false;
         }
     }
 
@@ -641,13 +648,17 @@ public sealed class StructuredAssetInspectorViewModel : ViewModelBase
             _ => [],
         };
 
+        string previous = _selectedAction;
         AvailableActions.Clear();
         foreach (string a in actions)
         {
             AvailableActions.Add(a);
         }
 
-        SelectedAction = actions.Length > 0 ? actions[0] : string.Empty;
+        string? preserved = !string.IsNullOrWhiteSpace(previous)
+            ? actions.FirstOrDefault(a => string.Equals(a, previous, StringComparison.OrdinalIgnoreCase))
+            : null;
+        SelectedAction = preserved ?? (actions.Length > 0 ? actions[0] : string.Empty);
     }
 
     private static string GetDefaultActionForExtension(string ext) => ext switch

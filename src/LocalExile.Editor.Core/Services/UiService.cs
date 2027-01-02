@@ -1,3 +1,4 @@
+using System.Globalization;
 using LocalExile.Client.AssetPipeline.UI;
 using LocalExile.Editor.Core.Diagnostics;
 using LocalExile.Editor.Core.Diff;
@@ -28,10 +29,17 @@ public sealed record UiEditRequest(
     string? ParentControlId = null,
     string? Key = null,
     string? Value = null,
-    string? ConstName = null);
+    string? ConstName = null,
+    bool Force = false);
 
 public sealed class UiService
 {
+    private static readonly HashSet<string> NumericLayoutProperties = new(StringComparer.Ordinal)
+    {
+        "x", "y", "width", "height", "font_size", "border", "border_offset",
+        "brightness", "zoom", "drop_height", "tab_index",
+    };
+
     private readonly DocumentSession _session;
 
     public UiService(DocumentSession session) => _session = session;
@@ -40,11 +48,8 @@ public sealed class UiService
     {
         string canonical = _session.Workspace.NormalizeVirtualPath(virtualPath);
         byte[] bytes = _session.Workspace.ReadBytes(canonical, out string source);
-        UiLayoutDocument doc = UiLayoutCodec.Instance.Parse(bytes, canonical);
-        IReadOnlyList<EditorDiagnostic> diags = UiLayoutCodec.Instance
-            .Validate(doc, canonical)
-            .Select(d => EditorDiagnostic.FromAssetDiagnostic(d, canonical))
-            .ToList();
+        UiLayoutDocument doc = ParseOrThrowValidation(bytes, canonical);
+        IReadOnlyList<EditorDiagnostic> diags = CollectDiagnostics(doc, canonical);
 
         return new UiInspectResult(canonical, source, ToDtos(doc.Items), diags);
     }
@@ -53,7 +58,7 @@ public sealed class UiService
     {
         string canonical = _session.Workspace.NormalizeVirtualPath(virtualPath);
         byte[] beforeBytes = _session.Workspace.ReadBytes(canonical, out _);
-        UiLayoutDocument doc = UiLayoutCodec.Instance.Parse(beforeBytes, canonical);
+        UiLayoutDocument doc = ParseOrThrowValidation(beforeBytes, canonical);
         string beforeText = UiLayoutCodec.Format(doc);
 
         var items = doc.Items.ToList();
@@ -85,13 +90,21 @@ public sealed class UiService
             {
                 string controlId = RequireNonEmpty(req.ControlId, "controlId");
                 string key = RequireNonEmpty(req.Key, "key");
+                bool removed = false;
                 if (!MutateBlockById(items, controlId, block =>
                 {
-                    var children = block.Items.Where(n => !(n is UiPropertyNode p && string.Equals(p.Key, key, StringComparison.Ordinal))).ToList();
+                    var children = block.Items.ToList();
+                    int count = children.RemoveAll(n => n is UiPropertyNode p && string.Equals(p.Key, key, StringComparison.Ordinal));
+                    removed = count > 0;
                     return block with { Items = children };
                 }))
                 {
                     throw new EditorException(EditorErrorCodes.NotFound, $"Control with id '{controlId}' not found in '{canonical}'.");
+                }
+
+                if (!removed)
+                {
+                    throw new EditorException(EditorErrorCodes.NotFound, $"Property '{key}' not found on control '{controlId}' in '{canonical}'.");
                 }
                 break;
             }
@@ -121,6 +134,14 @@ public sealed class UiService
             case "remove_control":
             {
                 string controlId = RequireNonEmpty(req.ControlId, "controlId");
+                bool isRootControl = items.OfType<UiBlockNode>().Any(b => HasId(b, controlId));
+                if (isRootControl && !req.Force)
+                {
+                    throw new EditorException(
+                        EditorErrorCodes.Conflict,
+                        $"Refusing to delete root control '{controlId}' in '{canonical}' without force=true (--force).");
+                }
+
                 if (!RemoveBlockById(items, controlId))
                 {
                     throw new EditorException(EditorErrorCodes.NotFound, $"Control with id '{controlId}' not found in '{canonical}'.");
@@ -135,8 +156,14 @@ public sealed class UiService
                 string val = req.Value ?? throw new EditorException(EditorErrorCodes.InvalidArgument, "'value' is required.");
                 int idx = items.FindIndex(n => n is UiConstNode c && string.Equals(c.Name, name, StringComparison.Ordinal));
                 var node = new UiConstNode(name, val);
-                if (idx >= 0) items[idx] = node;
-                else items.Insert(0, node);
+                if (idx >= 0)
+                {
+                    items[idx] = node;
+                }
+                else
+                {
+                    InsertConstNode(items, node);
+                }
                 break;
             }
 
@@ -147,10 +174,7 @@ public sealed class UiService
         }
 
         UiLayoutDocument updated = new(items);
-        IReadOnlyList<EditorDiagnostic> diags = UiLayoutCodec.Instance
-            .Validate(updated, canonical)
-            .Select(d => EditorDiagnostic.FromAssetDiagnostic(d, canonical))
-            .ToList();
+        IReadOnlyList<EditorDiagnostic> diags = CollectDiagnostics(updated, canonical);
 
         string afterText = UiLayoutCodec.Format(updated);
         SemanticDiff diff = SemanticDiffEngine.ComputeTextDiff(canonical, beforeText, afterText);
@@ -254,6 +278,122 @@ public sealed class UiService
         }
 
         return list;
+    }
+
+    private static UiLayoutDocument ParseOrThrowValidation(byte[] bytes, string canonical)
+    {
+        try
+        {
+            return UiLayoutCodec.Instance.Parse(bytes, canonical);
+        }
+        catch (InvalidDataException ex)
+        {
+            var diag = new EditorDiagnostic("UI001", "error", canonical, "parse", ex.Message);
+            throw new EditorException(
+                EditorErrorCodes.ValidationFailed,
+                $"Malformed .ui file '{canonical}': {ex.Message}",
+                [diag]);
+        }
+    }
+
+    public static IReadOnlyList<EditorDiagnostic> ValidateNumericProperties(UiLayoutDocument doc, string canonical)
+    {
+        var diags = new List<EditorDiagnostic>();
+        ValidateNumericPropertiesRecursive(doc.Items, canonical, "root", diags);
+        return diags;
+    }
+
+    private static IReadOnlyList<EditorDiagnostic> CollectDiagnostics(UiLayoutDocument doc, string canonical)
+    {
+        List<EditorDiagnostic> diags = UiLayoutCodec.Instance
+            .Validate(doc, canonical)
+            .Select(d => EditorDiagnostic.FromAssetDiagnostic(d, canonical))
+            .ToList();
+        diags.AddRange(ValidateNumericProperties(doc, canonical));
+        return diags;
+    }
+
+    private static void ValidateNumericPropertiesRecursive(
+        IReadOnlyList<UiNode> nodes,
+        string canonical,
+        string scope,
+        List<EditorDiagnostic> diags)
+    {
+        foreach (UiNode node in nodes)
+        {
+            if (node is UiBlockNode block)
+            {
+                ValidateNumericPropertiesRecursive(block.Items, canonical, $"{scope}.{block.Keyword}[{block.TypeName}]", diags);
+            }
+            else if (node is UiPropertyNode prop && NumericLayoutProperties.Contains(prop.Key))
+            {
+                string trimmed = prop.Value.Trim().Trim('"');
+                if (string.IsNullOrEmpty(trimmed) || trimmed.StartsWith('$'))
+                {
+                    continue;
+                }
+
+                string numericPart = trimmed;
+                if (numericPart.EndsWith("px", StringComparison.OrdinalIgnoreCase))
+                {
+                    numericPart = numericPart[..^2];
+                }
+                else if (numericPart.EndsWith('%'))
+                {
+                    numericPart = numericPart[..^1];
+                }
+
+                if (!double.TryParse(numericPart, NumberStyles.Float, CultureInfo.InvariantCulture, out _))
+                {
+                    diags.Add(new EditorDiagnostic(
+                        "UI007",
+                        "warning",
+                        canonical,
+                        $"{scope}.{prop.Key}",
+                        $"Non-numeric value '{prop.Value}' for numeric .ui property '{prop.Key}'."));
+                }
+            }
+        }
+    }
+
+    private static void InsertConstNode(List<UiNode> items, UiConstNode node)
+    {
+        int defsIdx = items.FindIndex(n => n is UiSectionNode s && string.Equals(s.Name, "DEFINITIONS", StringComparison.OrdinalIgnoreCase));
+        if (defsIdx >= 0)
+        {
+            int insertAt = defsIdx + 1;
+            for (int i = defsIdx + 1; i < items.Count; i++)
+            {
+                if (items[i] is UiSectionNode)
+                {
+                    break;
+                }
+
+                if (items[i] is UiConstNode)
+                {
+                    insertAt = i + 1;
+                }
+            }
+
+            items.Insert(insertAt, node);
+            return;
+        }
+
+        int lastConstIdx = items.FindLastIndex(n => n is UiConstNode);
+        if (lastConstIdx >= 0)
+        {
+            items.Insert(lastConstIdx + 1, node);
+            return;
+        }
+
+        int firstBlockOrSection = items.FindIndex(n => n is UiSectionNode or UiBlockNode);
+        if (firstBlockOrSection >= 0)
+        {
+            items.Insert(firstBlockOrSection, node);
+            return;
+        }
+
+        items.Insert(0, node);
     }
 
     private static string RequireNonEmpty(string? value, string name)

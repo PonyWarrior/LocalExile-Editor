@@ -202,6 +202,18 @@ public sealed class ObjFileService
 
         if (scriptSource is not null)
         {
+            if (string.IsNullOrWhiteSpace(scriptSource))
+            {
+                var emptyDiag = new EditorDiagnostic(
+                    "GEAL000",
+                    "error",
+                    virtualPath ?? "<inline>",
+                    "inline.script",
+                    "GEAL snippet is empty. Enter a statement terminated with ';' (e.g. OnLoad();).");
+                var emptyView = new GealScriptView("inline", "script", 0, 0, [], string.Empty, [emptyDiag]);
+                return new GealInspectResult(virtualPath, 0, [emptyView], [emptyDiag]);
+            }
+
             GealScriptView single = ParseAndAnalyzeGealScript("inline", "script", scriptSource, virtualPath ?? "<inline>");
             return new GealInspectResult(virtualPath, 1, [single], single.Diagnostics);
         }
@@ -282,7 +294,10 @@ public sealed class ObjFileService
         }
         catch (InvalidDataException ex)
         {
-            diags.Add(new EditorDiagnostic("GEAL000", "error", assetPath, $"{section}.{key}", ex.Message));
+            string message = ex.Message.Contains("Expected ';'", StringComparison.Ordinal)
+                ? $"{ex.Message} (Hint: GEAL statements must end with ';', e.g. OnLoad();)"
+                : ex.Message;
+            diags.Add(new EditorDiagnostic("GEAL000", "error", assetPath, $"{section}.{key}", message));
             return new GealScriptView(section, key, 0, 0, [], source.TrimEnd(), diags);
         }
     }

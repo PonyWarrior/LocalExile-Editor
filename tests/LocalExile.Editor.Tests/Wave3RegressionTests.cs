@@ -186,13 +186,14 @@ public sealed class Wave3RegressionTests : IDisposable
         Assert.Contains(vm.FilteredFields, f => f.Path == "Base.parent_key");
 
         // M027: Standalone GEAL snippet validator
-        vm.GealSnippetInput = "OnLoad()";
+        vm.GealSnippetInput = "OnLoad();";
         vm.ValidateGealSnippet();
-        Assert.Contains("VALID", vm.GealSnippetOutput, StringComparison.OrdinalIgnoreCase);
+        Assert.StartsWith("VALID", vm.GealSnippetOutput, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("INVALID", vm.GealSnippetOutput, StringComparison.OrdinalIgnoreCase);
 
         vm.GealSnippetInput = "if (unclosed";
         vm.ValidateGealSnippet();
-        Assert.Contains("INVALID", vm.GealSnippetOutput, StringComparison.OrdinalIgnoreCase);
+        Assert.StartsWith("INVALID", vm.GealSnippetOutput, StringComparison.OrdinalIgnoreCase);
 
         // M029: Scaffold from ViewModel
         vm.ScaffoldKind = AssetScaffoldKind.EntityOtAo;

@@ -105,6 +105,10 @@
                       Command="{Binding ApplyStructuredEditCommand}"
                       HorizontalAlignment="Stretch" />
             </Grid>
+            <Button Classes="SubtleButton"
+                    Content="Save &amp; Hot-Reload"
+                    Command="{Binding SaveAndHotReloadCommand}"
+                    HorizontalAlignment="Stretch" />
             <TextBox IsVisible="{Binding HasDryRunDiffPreview}"
                      IsReadOnly="True"
                      AcceptsReturn="True"
@@ -133,8 +137,8 @@
 
       <GridSplitter Grid.Column="3" Classes="PaneSplitter" AutomationProperties.Name="Resize structured fields pane" />
 
-      <!-- Full AST / JSON Inspector + Standalone GEAL Validator -->
-      <Grid Grid.Column="4" RowDefinitions="*,6,Auto">
+      <!-- Full AST / JSON Inspector + Diagnostics + Standalone GEAL Validator -->
+      <Grid Grid.Column="4" RowDefinitions="*,6,Auto,6,Auto">
         <TextBox Grid.Row="0"
                  IsReadOnly="True"
                  AcceptsReturn="True"
@@ -143,6 +147,27 @@
                  Background="{DynamicResource SurfaceCanvas}"
                  Foreground="{DynamicResource TextPrimary}" />
         <Expander Grid.Row="2"
+                  Header="Diagnostics"
+                  IsExpanded="True"
+                  Foreground="{DynamicResource TextPrimary}">
+          <ListBox ItemsSource="{Binding Diagnostics}"
+                   MaxHeight="130"
+                   Background="{DynamicResource SurfaceCanvas}"
+                   CornerRadius="3"
+                   ScrollViewer.HorizontalScrollBarVisibility="Auto">
+            <ListBox.ItemTemplate>
+              <DataTemplate>
+                <StackPanel Orientation="Horizontal" Spacing="6">
+                  <TextBlock Classes="MonoTabular" Text="{Binding Severity}" FontWeight="SemiBold" Foreground="{DynamicResource WarningFg}" FontSize="11" />
+                  <TextBlock Classes="MonoTabular" Text="{Binding Code}" Foreground="{DynamicResource InfoFg}" FontSize="11" />
+                  <TextBlock Classes="MonoTabular" Text="{Binding Location}" Foreground="{DynamicResource TextSecondary}" FontSize="11" />
+                  <TextBlock Text="{Binding Message}" Foreground="{DynamicResource TextPrimary}" FontSize="11" TextTrimming="CharacterEllipsis" />
+                </StackPanel>
+              </DataTemplate>
+            </ListBox.ItemTemplate>
+          </ListBox>
+        </Expander>
+        <Expander Grid.Row="4"
                   Header="GEAL Snippet Validator"
                   IsExpanded="False"
                   Foreground="{DynamicResource TextPrimary}">

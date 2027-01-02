@@ -1,5 +1,6 @@
 using LocalExile.Client.AssetPipeline.Codecs;
 using LocalExile.Client.AssetPipeline.Graphs;
+using LocalExile.Client.AssetPipeline.UI;
 using LocalExile.Editor.Core.Diagnostics;
 using LocalExile.Editor.Core.Workspace;
 
@@ -157,6 +158,34 @@ public sealed class WorkspacePreflightService
             catch (Exception ex)
             {
                 issues.Add(new PreflightIssue(virtualPath, "error", $"Failed to parse .psg: {ex.Message}"));
+            }
+
+            return;
+        }
+
+        if (ext == ".ui")
+        {
+            try
+            {
+                UiLayoutDocument uiDoc = UiLayoutCodec.Instance.Parse(bytes, virtualPath);
+                foreach (AssetDiagnostic d in UiLayoutCodec.Instance.Validate(uiDoc, virtualPath))
+                {
+                    EditorDiagnostic ed = EditorDiagnostic.FromAssetDiagnostic(d, virtualPath);
+                    if (string.Equals(ed.Severity, "error", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(ed.Severity, "warning", StringComparison.OrdinalIgnoreCase))
+                    {
+                        issues.Add(new PreflightIssue(virtualPath, ed.Severity, $"{ed.Code}: {ed.Message}"));
+                    }
+                }
+
+                foreach (EditorDiagnostic d in UiService.ValidateNumericProperties(uiDoc, virtualPath))
+                {
+                    issues.Add(new PreflightIssue(virtualPath, d.Severity, $"{d.Code}: {d.Message}"));
+                }
+            }
+            catch (Exception ex)
+            {
+                issues.Add(new PreflightIssue(virtualPath, "error", $"Failed to parse .ui: {ex.Message}"));
             }
 
             return;

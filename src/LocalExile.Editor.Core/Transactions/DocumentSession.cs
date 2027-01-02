@@ -54,12 +54,16 @@ public sealed class TransactionLog
     /// atomic undoable transaction preserving the earliest before-bytes and latest after-bytes per file.
     /// </summary>
     public TransactionRecord? SquashSince(int startUndoCount, string description, SemanticDiff diff)
+        => SquashSince(startUndoCount, description, diff, out _);
+
+    public TransactionRecord? SquashSince(int startUndoCount, string description, SemanticDiff diff, out IReadOnlyList<string> squashedIds)
     {
         lock (_gate)
         {
             int toSquash = _undoStack.Count - startUndoCount;
             if (toSquash <= 0)
             {
+                squashedIds = [];
                 return null;
             }
 
@@ -75,6 +79,7 @@ public sealed class TransactionLog
             // Oldest first so ExistedBefore/BeforeBytes come from the earliest touch
             // and AfterBytes come from the latest touch of each virtual path.
             popped.Reverse();
+            squashedIds = popped.Select(static r => r.Id).ToList();
             var mergedByPath = new Dictionary<string, FileChangeRecord>(StringComparer.OrdinalIgnoreCase);
             var orderedPaths = new List<string>();
             foreach (TransactionRecord rec in popped)
@@ -445,6 +450,24 @@ public sealed class DocumentSession : IDisposable
             mutated: [canonical],
             diff: diff,
             diagnostics: diagnostics);
+    }
+
+    public TransactionRecord? SquashSince(int startUndoCount, string description, SemanticDiff diff)
+    {
+        TransactionRecord? atomic = Transactions.SquashSince(startUndoCount, description, diff, out IReadOnlyList<string> squashedIds);
+        if (atomic is not null)
+        {
+            Revisions.ReplaceTransactionMetadata(
+                squashedIds,
+                new TransactionSummary(
+                    atomic.Id,
+                    atomic.Description,
+                    atomic.TimestampUtc,
+                    atomic.Changes.Select(static c => c.VirtualPath).ToList(),
+                    atomic.Diff.Summary));
+        }
+
+        return atomic;
     }
 
     public void Dispose()

@@ -205,8 +205,8 @@ public sealed class SandboxRecipeService
                     ErrorMessage: psgRes.ErrorMessage);
             }
 
-            // Squash PassiveSkills + PSG writes into one atomic undoable transaction.
-            _assets.Session.Transactions.SquashSince(
+            // Squash PassiveSkills + PSG writes into one atomic undoable transaction (persisted to transactions.json).
+            _assets.Session.SquashSince(
                 startUndoCount,
                 $"recipe_custom_keystone:{newGraphId}",
                 psgDiff);

@@ -490,7 +490,13 @@ public sealed class RevisionHistoryService
 
     public void RecordTransactionMetadata(Transactions.TransactionSummary summary)
     {
-        ArgumentNullException.ThrowIfNull(summary);
+        ReplaceTransactionMetadata([], summary);
+    }
+
+    public void ReplaceTransactionMetadata(IReadOnlyCollection<string> removedIds, Transactions.TransactionSummary replacement)
+    {
+        ArgumentNullException.ThrowIfNull(removedIds);
+        ArgumentNullException.ThrowIfNull(replacement);
         if (!_workspace.AllowWrites)
         {
             return;
@@ -501,14 +507,18 @@ public sealed class RevisionHistoryService
             Directory.CreateDirectory(HistoryRoot);
             string ledgerPath = Path.Combine(HistoryRoot, TransactionsFileName);
             PersistedTransactionLedger ledger = LoadTransactionLedgerLocked(ledgerPath);
-            ledger.Entries.RemoveAll(e => string.Equals(e.Id, summary.Id, StringComparison.OrdinalIgnoreCase));
+            var idsToRemove = new HashSet<string>(removedIds, StringComparer.OrdinalIgnoreCase)
+            {
+                replacement.Id,
+            };
+            ledger.Entries.RemoveAll(e => idsToRemove.Contains(e.Id));
             ledger.Entries.Add(new PersistedTransactionEntry
             {
-                Id = summary.Id,
-                Description = summary.Description,
-                TimestampUtc = summary.TimestampUtc,
-                MutatedPaths = summary.MutatedPaths.ToList(),
-                DiffSummary = summary.DiffSummary,
+                Id = replacement.Id,
+                Description = replacement.Description,
+                TimestampUtc = replacement.TimestampUtc,
+                MutatedPaths = replacement.MutatedPaths.ToList(),
+                DiffSummary = replacement.DiffSummary,
             });
 
             while (ledger.Entries.Count > MaxPersistedTransactions)
