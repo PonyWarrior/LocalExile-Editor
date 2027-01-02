@@ -41,7 +41,9 @@ public sealed record UndoRedoResult(
     string Description,
     IReadOnlyList<string> RestoredPaths,
     int RemainingUndoCount,
-    int RemainingRedoCount);
+    int RemainingRedoCount,
+    bool ClientDbSyncRequired = false,
+    string? Warning = null);
 
 /// <summary>Unified headless facade driving all LocalExile editor families (F1, F2, F3, F4, F5, F7, F9).</summary>
 public interface IAssetService : IDisposable
@@ -304,6 +306,20 @@ public sealed class AssetService : IAssetService
         }
 
         AssetValidateResult validation = ValidateBytes(canonical, newBytes, Workspace.Exists);
+        if (ext == ".dds" && !validation.Valid)
+        {
+            EditorDiagnostic? firstError = validation.Diagnostics.FirstOrDefault(static d => d.Severity == "error");
+            string reason = firstError is not null
+                ? $"{firstError.Code}: {firstError.Message}"
+                : "DDS001: Invalid DDS payload.";
+            return AssetOperationResult<AssetReadResult>.Failure(
+                EditorErrorCodes.ValidationFailed,
+                reason,
+                diagnostics: validation.Diagnostics,
+                dryRun: dryRun,
+                diff: diff);
+        }
+
         bool isBinary = ext is ".psg" or ".datc64" or ".datcl64" or ".dds" or ".smd" or ".fmt" or ".ast";
         var preview = new AssetReadResult(
             canonical,
@@ -321,35 +337,60 @@ public sealed class AssetService : IAssetService
     {
         TransactionRecord rec = Session.Transactions.Undo(Workspace);
         InvalidateCachesForPaths(rec.Changes);
+        var restoredPaths = rec.Changes.Select(static c => c.VirtualPath).ToList();
+        bool clientDbSyncRequired = RequiresClientDbSync(restoredPaths);
+        string? warning = clientDbSyncRequired
+            ? "Restored .datc64/.psg file(s); re-sync client.db if a server database is configured."
+            : null;
         var result = new UndoRedoResult(
             rec.Id,
             rec.Description,
-            rec.Changes.Select(static c => c.VirtualPath).ToList(),
+            restoredPaths,
             Session.Transactions.UndoCount,
-            Session.Transactions.RedoCount);
+            Session.Transactions.RedoCount,
+            clientDbSyncRequired,
+            warning);
         return AssetOperationResult<UndoRedoResult>.Success(
             result,
             transactionId: rec.Id,
             mutated: result.RestoredPaths,
-            diff: rec.Diff);
+            diff: rec.Diff,
+            diagnostics: warning is not null
+                ? [new EditorDiagnostic("DBSYNC001", "warning", restoredPaths[0], "client.db", warning)]
+                : null);
     }
 
     public AssetOperationResult<UndoRedoResult> Redo()
     {
         TransactionRecord rec = Session.Transactions.Redo(Workspace);
         InvalidateCachesForPaths(rec.Changes);
+        var restoredPaths = rec.Changes.Select(static c => c.VirtualPath).ToList();
+        bool clientDbSyncRequired = RequiresClientDbSync(restoredPaths);
+        string? warning = clientDbSyncRequired
+            ? "Restored .datc64/.psg file(s); re-sync client.db if a server database is configured."
+            : null;
         var result = new UndoRedoResult(
             rec.Id,
             rec.Description,
-            rec.Changes.Select(static c => c.VirtualPath).ToList(),
+            restoredPaths,
             Session.Transactions.UndoCount,
-            Session.Transactions.RedoCount);
+            Session.Transactions.RedoCount,
+            clientDbSyncRequired,
+            warning);
         return AssetOperationResult<UndoRedoResult>.Success(
             result,
             transactionId: rec.Id,
             mutated: result.RestoredPaths,
-            diff: rec.Diff);
+            diff: rec.Diff,
+            diagnostics: warning is not null
+                ? [new EditorDiagnostic("DBSYNC001", "warning", restoredPaths[0], "client.db", warning)]
+                : null);
     }
+
+    private static bool RequiresClientDbSync(IReadOnlyList<string> paths)
+        => paths.Any(static p =>
+            p.EndsWith(".datc64", StringComparison.OrdinalIgnoreCase)
+            || p.EndsWith(".psg", StringComparison.OrdinalIgnoreCase));
 
     private static bool IsLikelyBinary(ReadOnlySpan<byte> bytes, string ext)
     {
@@ -565,6 +606,35 @@ public sealed class AssetService : IAssetService
                 {
                     string hlslText = AssetTextEncoding.NormalizeToLf(AssetTextEncoding.DecodeForPath(bytes, canonical));
                     diags.AddRange(HlslValidationService.Validate(hlslText, canonical).Diagnostics);
+                    break;
+                }
+
+                case ".dds":
+                {
+                    DdsDetailedInfo dds = DdsInspectionService.Inspect(bytes);
+                    if (!dds.Header.IsValid)
+                    {
+                        diags.Add(new EditorDiagnostic(
+                            "DDS001",
+                            "error",
+                            canonical,
+                            "header",
+                            $"Invalid DDS payload ({bytes.Length} byte(s)): missing or corrupt DDS header."));
+                    }
+                    break;
+                }
+
+                case ".bank":
+                {
+                    if (bytes.Length < 4 || (bytes[0] != 'F' || bytes[1] != 'S' || bytes[2] != 'B' || bytes[3] != '5'))
+                    {
+                        diags.Add(new EditorDiagnostic(
+                            "BANK001",
+                            "error",
+                            canonical,
+                            "header",
+                            $"Invalid FMOD .bank payload ({bytes.Length} byte(s)): expected FSB5 header."));
+                    }
                     break;
                 }
 

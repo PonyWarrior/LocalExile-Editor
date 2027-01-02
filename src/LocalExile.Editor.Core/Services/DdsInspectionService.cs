@@ -217,7 +217,7 @@ public static class DdsInspectionService
 
     private static bool DetermineHasAlpha(DdsHeaderInfo header)
     {
-        if (header.DxgiFormat is 70 or 71 or 72 or 73 or 74 or 75 or 76 or 77 or 78 or 97 or 98 or 99 or 28 or 29 or 87 or 91)
+        if (header.DxgiFormat is 70 or 73 or 74 or 75 or 76 or 77 or 78 or 97 or 98 or 99 or 28 or 29 or 87 or 91)
         {
             return true;
         }

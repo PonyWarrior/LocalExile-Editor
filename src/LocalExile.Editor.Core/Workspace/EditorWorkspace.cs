@@ -261,7 +261,12 @@ public sealed class EditorWorkspace : IDisposable
     public bool StockFileExists(string virtualPath)
     {
         string canonical = NormalizeVirtualPath(virtualPath);
-        return _stockArchive?.FileExists(canonical) ?? false;
+        if (_stockArchive?.FileExists(canonical) ?? false)
+        {
+            return true;
+        }
+
+        return TryResolveLooseFmodPath(canonical, out _);
     }
 
     public bool Exists(string virtualPath)
@@ -272,7 +277,12 @@ public sealed class EditorWorkspace : IDisposable
             return true;
         }
 
-        return _stockArchive?.FileExists(canonical) ?? false;
+        if (_stockArchive?.FileExists(canonical) ?? false)
+        {
+            return true;
+        }
+
+        return TryResolveLooseFmodPath(canonical, out _);
     }
 
     public bool TryReadBytes(string virtualPath, out byte[] data, out string source)
@@ -308,6 +318,21 @@ public sealed class EditorWorkspace : IDisposable
             return true;
         }
 
+        if (TryResolveLooseFmodPath(canonical, out string fmodFile))
+        {
+            var fi = new FileInfo(fmodFile);
+            if (fi.Length > MaxReadBytes)
+            {
+                throw new EditorException(
+                    EditorErrorCodes.InvalidArgument,
+                    $"FMOD asset '{canonical}' ({fi.Length} bytes) exceeds maximum readable size of {MaxReadBytes} bytes.");
+            }
+
+            data = File.ReadAllBytes(fmodFile);
+            source = "stock";
+            return true;
+        }
+
         data = [];
         source = "none";
         return false;
@@ -332,7 +357,54 @@ public sealed class EditorWorkspace : IDisposable
             return true;
         }
 
+        if (TryResolveLooseFmodPath(canonical, out string fmodFile))
+        {
+            var fi = new FileInfo(fmodFile);
+            if (fi.Length <= MaxReadBytes)
+            {
+                data = File.ReadAllBytes(fmodFile);
+                return true;
+            }
+        }
+
         data = [];
+        return false;
+    }
+
+    private bool TryGetFmodDirectory(out string fmodDir)
+    {
+        if (!string.IsNullOrWhiteSpace(BundlesRoot))
+        {
+            string candidate = Path.Combine(BundlesRoot, "FMOD");
+            if (Directory.Exists(candidate))
+            {
+                fmodDir = Path.GetFullPath(candidate);
+                return true;
+            }
+        }
+
+        fmodDir = string.Empty;
+        return false;
+    }
+
+    private bool TryResolveLooseFmodPath(string canonicalVirtualPath, out string fullPath)
+    {
+        if (canonicalVirtualPath.StartsWith("fmod/", StringComparison.OrdinalIgnoreCase)
+            && TryGetFmodDirectory(out string fmodDir))
+        {
+            string rel = canonicalVirtualPath[5..].Replace('/', Path.DirectorySeparatorChar);
+            string candidate = Path.GetFullPath(Path.Combine(fmodDir, rel));
+            string prefix = fmodDir.EndsWith(Path.DirectorySeparatorChar)
+                ? fmodDir
+                : fmodDir + Path.DirectorySeparatorChar;
+            if (candidate.StartsWith(prefix, PathComparison) && File.Exists(candidate))
+            {
+                fullPath = candidate;
+                return true;
+            }
+        }
+
+        fullPath = string.Empty;
         return false;
     }
 
@@ -728,6 +800,42 @@ public sealed class EditorWorkspace : IDisposable
                     }
                 }
                 while (added);
+            }
+        }
+
+        if (includeStock && results.Count < max && TryGetFmodDirectory(out string fmodDir)
+            && (extensions.Contains(".bank") || extensions.Contains(".bnk") || extensions.Contains(".wem")))
+        {
+            var fmodEnumOptions = new EnumerationOptions
+            {
+                RecurseSubdirectories = true,
+                AttributesToSkip = FileAttributes.ReparsePoint,
+                IgnoreInaccessible = true,
+            };
+
+            foreach (string file in Directory.EnumerateFiles(fmodDir, "*", fmodEnumOptions))
+            {
+                string ext = Path.GetExtension(file);
+                if (!extensions.Contains(ext))
+                {
+                    continue;
+                }
+
+                string rel = "fmod/" + Path.GetRelativePath(fmodDir, file).Replace('\\', '/');
+                if (filter is not null && !rel.Contains(filter, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                if (seen.Add(rel))
+                {
+                    var fi = new FileInfo(file);
+                    results.Add(new WorkspaceFileEntry(rel, "stock", fi.Length, ext));
+                    if (results.Count >= max)
+                    {
+                        return results;
+                    }
+                }
             }
         }
 

@@ -27,6 +27,8 @@ public sealed class SandboxRecipesViewModel : ViewModelBase
 
     private string _loadingScreenTargetPath = "art/textures/interface/loadingscreens/loadingscreen.dds";
     private string _loadingScreenModName = "Custom Loading Screen";
+    private string _loadingScreenImagePath = string.Empty;
+    private byte[]? _loadingScreenImageBytes;
 
     private string _statusMessage = "Pick a starter recipe below to safely generate validated mod edits.";
 
@@ -137,6 +139,18 @@ public sealed class SandboxRecipesViewModel : ViewModelBase
         set => SetField(ref _loadingScreenModName, value);
     }
 
+    public string LoadingScreenImagePath
+    {
+        get => _loadingScreenImagePath;
+        set => SetField(ref _loadingScreenImagePath, value);
+    }
+
+    public byte[]? LoadingScreenImageBytes
+    {
+        get => _loadingScreenImageBytes;
+        set => SetField(ref _loadingScreenImageBytes, value);
+    }
+
     public string StatusMessage
     {
         get => _statusMessage;
@@ -236,8 +250,29 @@ public sealed class SandboxRecipesViewModel : ViewModelBase
 
     public void ExecuteSwapLoadingScreen()
     {
+        byte[]? imageBytes = LoadingScreenImageBytes is { Length: > 0 } ? LoadingScreenImageBytes : null;
+        if (imageBytes is null && !string.IsNullOrWhiteSpace(LoadingScreenImagePath))
+        {
+            string trimmedPath = LoadingScreenImagePath.Trim();
+            if (!File.Exists(trimmedPath))
+            {
+                StatusMessage = $"Loading screen image file not found: '{trimmedPath}'.";
+                return;
+            }
+
+            try
+            {
+                imageBytes = File.ReadAllBytes(trimmedPath);
+            }
+            catch (Exception ex)
+            {
+                StatusMessage = $"Failed to read loading screen image '{trimmedPath}': {ex.Message}";
+                return;
+            }
+        }
+
         SandboxRecipeResult res = _assets.Recipes.SwapLoadingScreen(
-            new SwapLoadingScreenRequest(LoadingScreenTargetPath, ImageBytes: null, ModName: LoadingScreenModName));
+            new SwapLoadingScreenRequest(LoadingScreenTargetPath, ImageBytes: imageBytes, ModName: LoadingScreenModName));
         StatusMessage = res.Summary;
         if (res.Ok)
         {

@@ -266,7 +266,15 @@ public sealed class SandboxRecipeService
         try
         {
             _assets.Workspace.EnsureWritesAllowed();
-            InputSanitizer.EnsureFinite(request.Multiplier, nameof(request.Multiplier));
+            if (!double.IsFinite(request.Multiplier) || request.Multiplier <= 0)
+            {
+                return new SandboxRecipeResult(
+                    Ok: false,
+                    RecipeId: "buff_passive_skill",
+                    Summary: $"Invalid multiplier '{request.Multiplier}': must be a finite number greater than 0.",
+                    MutatedPaths: [],
+                    ErrorMessage: $"Multiplier must be finite and > 0 (got {request.Multiplier}).");
+            }
 
             PassiveSkillEffectInfo? existing = _assets.Data.GetPassiveSkillEffect(request.PassiveSkillGraphId);
             if (existing is null)
@@ -283,8 +291,17 @@ public sealed class SandboxRecipeService
             foreach (PassiveStatValue stat in existing.Stats)
             {
                 double scaled = Math.Round(stat.Value * request.Multiplier) + request.FlatBonus;
-                int clamped = (int)Math.Clamp(scaled, int.MinValue, int.MaxValue);
-                updatedStats.Add(new PassiveStatEditItem(stat.StatId, clamped));
+                if (!double.IsFinite(scaled) || scaled > int.MaxValue || scaled < int.MinValue)
+                {
+                    return new SandboxRecipeResult(
+                        Ok: false,
+                        RecipeId: "buff_passive_skill",
+                        Summary: $"Scaled value for stat '{stat.StatId}' overflows Int32 ({scaled}).",
+                        MutatedPaths: [],
+                        ErrorMessage: $"Stat '{stat.StatId}' scaled value {scaled} exceeds Int32 range [{int.MinValue}, {int.MaxValue}].");
+                }
+
+                updatedStats.Add(new PassiveStatEditItem(stat.StatId, (int)scaled));
             }
 
             if (!string.IsNullOrWhiteSpace(request.ExtraStatId) && updatedStats.Count < existing.MaxStatSlots)
@@ -352,7 +369,24 @@ public sealed class SandboxRecipeService
                 ? "Custom Loading Screen"
                 : InputSanitizer.EnsureRequiredId(request.ModName, nameof(request.ModName));
 
+            string targetExt = Path.GetExtension(targetPath).ToLowerInvariant();
+            if (request.ImageBytes is { Length: > 0 } && targetExt == ".dds")
+            {
+                DdsDetailedInfo ddsInfo = DdsInspectionService.Inspect(request.ImageBytes);
+                if (!ddsInfo.Header.IsValid)
+                {
+                    return new SandboxRecipeResult(
+                        Ok: false,
+                        RecipeId: "swap_loading_screen",
+                        Summary: $"Invalid DDS payload for '{targetPath}' ({request.ImageBytes.Length} byte(s)).",
+                        MutatedPaths: [],
+                        ErrorMessage: $"DDS001: Invalid DDS header for '{targetPath}' ({request.ImageBytes.Length} byte(s)).");
+                }
+            }
+
+            int startUndoCount = _assets.Session.Transactions.UndoCount;
             var mutated = new List<string>();
+            var diffChanges = new List<SemanticDiffEntry>();
 
             if (request.ImageBytes is { Length: > 0 })
             {
@@ -378,6 +412,7 @@ public sealed class SandboxRecipeService
                 }
 
                 mutated.Add(targetPath);
+                diffChanges.AddRange(binDiff.Changes);
             }
 
             // Update or create mod.json with a clean loadingScreenOverrides entry.
@@ -428,15 +463,28 @@ public sealed class SandboxRecipeService
                 dryRun: false);
             if (!patchRes.Ok)
             {
+                _assets.Session.Transactions.RollbackSince(_assets.Workspace, startUndoCount);
                 return new SandboxRecipeResult(
                     Ok: false,
                     RecipeId: "swap_loading_screen",
                     Summary: $"Failed to update mod.json: {patchRes.ErrorMessage}",
-                    MutatedPaths: mutated,
+                    MutatedPaths: [],
                     ErrorMessage: patchRes.ErrorMessage);
             }
 
             mutated.Add(modJsonPath);
+            if (patchRes.Diff is not null)
+            {
+                diffChanges.AddRange(patchRes.Diff.Changes);
+            }
+
+            if (_assets.Session.Transactions.UndoCount > startUndoCount + 1)
+            {
+                var combinedDiff = new SemanticDiff(
+                    $"Recipe: Swapped loading screen '{targetPath}' and updated mod.json.",
+                    diffChanges);
+                _assets.Session.SquashSince(startUndoCount, "recipe_swap_loading_screen", combinedDiff);
+            }
 
             return new SandboxRecipeResult(
                 Ok: true,

@@ -1623,14 +1623,16 @@ public sealed class GraphViewModel : ViewModelBase
         string canonical = _assets.Workspace.NormalizeVirtualPath(virtualPath);
         WorkspaceFileEntry? match = GraphAssets.FirstOrDefault(
             e => string.Equals(e.VirtualPath, canonical, StringComparison.OrdinalIgnoreCase));
-        if (match is not null)
+        WorkspaceFileEntry target = match ?? new WorkspaceFileEntry(
+            canonical,
+            _assets.Workspace.WorkspaceFileExists(canonical) ? "workspace" : "stock",
+            -1,
+            Path.GetExtension(canonical));
+        bool sameValue = Equals(_selectedGraphAsset, target);
+        SelectedGraphAsset = target;
+        if (sameValue)
         {
-            SelectedGraphAsset = match;
-        }
-        else
-        {
-            string source = _assets.Workspace.WorkspaceFileExists(canonical) ? "workspace" : "stock";
-            SelectedGraphAsset = new WorkspaceFileEntry(canonical, source, -1, Path.GetExtension(canonical));
+            LoadSelectedGraph();
         }
     }
 

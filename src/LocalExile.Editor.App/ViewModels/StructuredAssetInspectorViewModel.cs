@@ -26,7 +26,7 @@ public sealed class StructuredAssetInspectorViewModel : ViewModelBase
     private static readonly HashSet<string> SupportedExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
         ".ui", ".env", ".ot", ".otc", ".ao", ".aoc", ".it", ".itc", ".geal", ".mat", ".fxgraph", ".ffx",
-        ".arm", ".tsi", ".tgt", ".tdt", ".rs", ".hlsl", ".pet",
+        ".arm", ".tsi", ".tgt", ".tdt", ".rs", ".hlsl", ".pet", ".dds", ".bank", ".bnk", ".wem",
     };
 
     private readonly IAssetService _assets;
@@ -362,6 +362,80 @@ public sealed class StructuredAssetInspectorViewModel : ViewModelBase
                     break;
                 }
 
+                case ".dds":
+                {
+                    byte[] ddsBytes = _assets.Workspace.ReadBytes(path, out string ddsSource);
+                    DdsDetailedInfo ddsInfo = DdsInspectionService.Inspect(ddsBytes);
+                    inspected = new { virtualPath = path, source = ddsSource, sizeBytes = ddsBytes.Length, dds = ddsInfo };
+                    _allFields.Add(new StructuredFieldItem("header.isValid", "bool", ddsInfo.Header.IsValid.ToString()));
+                    _allFields.Add(new StructuredFieldItem("header.dimensions", "size", $"{ddsInfo.Header.Width}x{ddsInfo.Header.Height}"));
+                    _allFields.Add(new StructuredFieldItem("header.format", "string", ddsInfo.Header.FormatName));
+                    _allFields.Add(new StructuredFieldItem("header.dxgiFormat", "uint", ddsInfo.Header.DxgiFormat?.ToString() ?? string.Empty));
+                    _allFields.Add(new StructuredFieldItem("header.mipCount", "uint", ddsInfo.Header.MipCount.ToString()));
+                    _allFields.Add(new StructuredFieldItem("hasAlphaChannel", "bool", ddsInfo.HasAlphaChannel.ToString()));
+                    _allFields.Add(new StructuredFieldItem("pixelDataOffset", "int", ddsInfo.PixelDataOffset.ToString()));
+                    _allFields.Add(new StructuredFieldItem("sizeBytes", "int", ddsBytes.Length.ToString()));
+                    if (!ddsInfo.Header.IsValid)
+                    {
+                        Diagnostics.Add(new EditorDiagnostic("DDS001", "error", path, "header", $"Invalid DDS payload ({ddsBytes.Length} byte(s))."));
+                    }
+                    break;
+                }
+
+                case ".bnk":
+                {
+                    byte[] bnkBytes = _assets.Workspace.ReadBytes(path, out string bnkSource);
+                    WwiseBankInfo bnkInfo = WwiseAudioInspector.InspectBank(bnkBytes);
+                    inspected = new { virtualPath = path, source = bnkSource, parsed = bnkInfo };
+                    _allFields.Add(new StructuredFieldItem("isValid", "bool", bnkInfo.IsValid.ToString()));
+                    _allFields.Add(new StructuredFieldItem("bankVersion", "uint", bnkInfo.BankVersion.ToString()));
+                    _allFields.Add(new StructuredFieldItem("soundBankId", "hex", $"0x{bnkInfo.SoundBankId:X8}"));
+                    _allFields.Add(new StructuredFieldItem("chunks", "int", bnkInfo.Chunks.Count.ToString()));
+                    _allFields.Add(new StructuredFieldItem("mediaEntries", "int", bnkInfo.MediaEntries.Count.ToString()));
+                    _allFields.Add(new StructuredFieldItem("hircObjectCount", "uint", bnkInfo.HircObjectCount.ToString()));
+                    _allFields.Add(new StructuredFieldItem("sizeBytes", "int", bnkInfo.SizeBytes.ToString()));
+                    if (!bnkInfo.IsValid)
+                    {
+                        Diagnostics.Add(new EditorDiagnostic("BNK001", "error", path, "header", bnkInfo.Summary));
+                    }
+                    break;
+                }
+
+                case ".wem":
+                {
+                    byte[] wemBytes = _assets.Workspace.ReadBytes(path, out string wemSource);
+                    WwiseWemInfo wemInfo = WwiseAudioInspector.InspectWem(wemBytes);
+                    inspected = new { virtualPath = path, source = wemSource, parsed = wemInfo };
+                    _allFields.Add(new StructuredFieldItem("isValid", "bool", wemInfo.IsValid.ToString()));
+                    _allFields.Add(new StructuredFieldItem("codecName", "string", wemInfo.CodecName));
+                    _allFields.Add(new StructuredFieldItem("channels", "ushort", wemInfo.Channels.ToString()));
+                    _allFields.Add(new StructuredFieldItem("sampleRate", "uint", wemInfo.SampleRate.ToString()));
+                    _allFields.Add(new StructuredFieldItem("bitsPerSample", "ushort", wemInfo.BitsPerSample.ToString()));
+                    _allFields.Add(new StructuredFieldItem("dataChunkBytes", "uint", wemInfo.DataChunkBytes.ToString()));
+                    _allFields.Add(new StructuredFieldItem("sizeBytes", "int", wemInfo.SizeBytes.ToString()));
+                    if (!wemInfo.IsValid)
+                    {
+                        Diagnostics.Add(new EditorDiagnostic("WEM001", "error", path, "header", wemInfo.Summary));
+                    }
+                    break;
+                }
+
+                case ".bank":
+                {
+                    byte[] bankBytes = _assets.Workspace.ReadBytes(path, out string bankSource);
+                    string magic = bankBytes.Length >= 4 ? System.Text.Encoding.ASCII.GetString(bankBytes, 0, 4) : string.Empty;
+                    bool isFsb5 = string.Equals(magic, "FSB5", StringComparison.Ordinal);
+                    inspected = new { virtualPath = path, source = bankSource, sizeBytes = bankBytes.Length, magic, isValid = isFsb5 };
+                    _allFields.Add(new StructuredFieldItem("magic", "string", magic));
+                    _allFields.Add(new StructuredFieldItem("isValid", "bool", isFsb5.ToString()));
+                    _allFields.Add(new StructuredFieldItem("sizeBytes", "int", bankBytes.Length.ToString()));
+                    if (!isFsb5)
+                    {
+                        Diagnostics.Add(new EditorDiagnostic("BANK001", "error", path, "header", $"Invalid FMOD .bank payload ({bankBytes.Length} byte(s)): expected FSB5 header."));
+                    }
+                    break;
+                }
+
                 default:
                     inspected = _assets.ReadAsset(path);
                     break;
@@ -530,6 +604,7 @@ public sealed class StructuredAssetInspectorViewModel : ViewModelBase
                 ".tgt" or ".tdt" or ".rs" => ExecuteTerrainLineEdit(path, action, key, EditValueInput, dryRun),
                 ".pet" => ExecutePetEdit(path, action, scope, key, EditValueInput, dryRun),
                 ".hlsl" => ExecuteHlslEdit(path, action, key, EditValueInput, dryRun),
+                ".dds" => ExecuteDdsEdit(path, action, EditValueInput, dryRun),
                 _ => throw new EditorException(EditorErrorCodes.UnsupportedFormat, $"Inline structured edit is not supported for '{ext}'."),
             };
 
@@ -804,6 +879,39 @@ public sealed class StructuredAssetInspectorViewModel : ViewModelBase
         return Unpack(_assets.Terrain.Edit(path, new TerrainEditRequest(normalized, LineIndex: lineIdx, StringValue: rawValue), dryRun));
     }
 
+    private (bool Ok, string? TransactionId, string? ErrorCode, string? ErrorMessage, SemanticDiff? Diff) ExecuteDdsEdit(
+        string path, string action, string rawValue, bool dryRun)
+    {
+        if (action != "replace_dds")
+        {
+            throw new EditorException(EditorErrorCodes.InvalidArgument, $"Unsupported .dds action '{action}'.");
+        }
+
+        string trimmed = RequireInput(rawValue, "local .dds file path or base64 payload").Trim();
+        byte[] payload;
+        if (File.Exists(trimmed))
+        {
+            payload = File.ReadAllBytes(trimmed);
+        }
+        else if (Path.IsPathRooted(trimmed))
+        {
+            throw new EditorException(EditorErrorCodes.NotFound, $"Local .dds file not found: '{trimmed}'.");
+        }
+        else
+        {
+            try
+            {
+                payload = Convert.FromBase64String(trimmed);
+            }
+            catch (FormatException ex)
+            {
+                throw new EditorException(EditorErrorCodes.InvalidArgument, $"Value is neither an existing file path nor valid base64: {ex.Message}", inner: ex);
+            }
+        }
+
+        return Unpack(_assets.PatchAsset(path, new AssetPatchRequest(Base64: Convert.ToBase64String(payload)), dryRun));
+    }
+
     private void UpdateAvailableActions(string ext)
     {
         string[] actions = ext switch
@@ -813,6 +921,7 @@ public sealed class StructuredAssetInspectorViewModel : ViewModelBase
             ".mat" => ["set_property", "remove_property", "set_graph"],
             ".pet" => ["set_property", "remove_property"],
             ".hlsl" => ["replace_text", "set_line", "append_line"],
+            ".dds" => ["replace_dds"],
             ".ot" or ".otc" or ".ao" or ".aoc" or ".it" or ".itc" => ["set_key", "remove_key", "add_section", "set_extends", "remove_extends", "set_script"],
             ".arm" => ["add_dictionary_entry", "set_cell"],
             ".tsi" => ["set_entry", "remove_entry"],
@@ -837,6 +946,7 @@ public sealed class StructuredAssetInspectorViewModel : ViewModelBase
     {
         ".ui" or ".env" or ".mat" or ".pet" => "set_property",
         ".hlsl" => "replace_text",
+        ".dds" => "replace_dds",
         ".arm" => "add_dictionary_entry",
         ".tsi" => "set_entry",
         ".tgt" or ".tdt" or ".rs" => "append_line",

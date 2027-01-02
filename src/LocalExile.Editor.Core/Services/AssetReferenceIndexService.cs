@@ -169,25 +169,50 @@ public sealed class AssetReferenceIndexService
                 }
             }
 
-            // 3. Scan text/JSON/asset files (priority directories first so large archives don't cut off
-            //    metadata/statdescriptions/ alphabetically at MaxFilesToScan).
+            // 3. Scan text/JSON/asset files (sibling/parent directories matching an asset path query first,
+            //    then priority directories so large archives don't cut off matches at MaxFilesToScan).
             if (hits.Count < cap)
             {
                 var seenTextPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 var textFiles = new List<WorkspaceFileEntry>();
 
-                foreach (string priorityDir in PriorityTextDirectories)
+                var dirsToPrioritize = new List<string>();
+                string normalizedQueryPath = trimmed.Replace('\\', '/');
+                int lastSlash = normalizedQueryPath.LastIndexOf('/');
+                if (lastSlash > 0)
+                {
+                    string siblingDir = normalizedQueryPath[..(lastSlash + 1)].ToLowerInvariant();
+                    dirsToPrioritize.Add(siblingDir);
+
+                    int parentSlash = normalizedQueryPath.LastIndexOf('/', lastSlash - 1);
+                    if (parentSlash > 0)
+                    {
+                        string parentDir = normalizedQueryPath[..(parentSlash + 1)].ToLowerInvariant();
+                        dirsToPrioritize.Add(parentDir);
+                    }
+                }
+
+                dirsToPrioritize.AddRange(PriorityTextDirectories);
+
+                foreach (string priorityDir in dirsToPrioritize)
                 {
                     if (textFiles.Count >= MaxFilesToScan)
                     {
+                        truncated = true;
                         break;
                     }
 
+                    int remaining = MaxFilesToScan - textFiles.Count;
                     IReadOnlyList<WorkspaceFileEntry> dirMatches = _workspace.ListFilesByExtensions(
                         TextExtensions,
-                        limit: MaxFilesToScan - textFiles.Count,
+                        limit: remaining + 1,
                         includeStock: includeStock,
                         pathContains: priorityDir);
+
+                    if (dirMatches.Count > remaining)
+                    {
+                        truncated = true;
+                    }
 
                     foreach (WorkspaceFileEntry f in dirMatches)
                     {
@@ -204,20 +229,25 @@ public sealed class AssetReferenceIndexService
 
                 if (textFiles.Count < MaxFilesToScan)
                 {
+                    int remaining = MaxFilesToScan - textFiles.Count;
                     IReadOnlyList<WorkspaceFileEntry> generalMatches = _workspace.ListFilesByExtensions(
                         TextExtensions,
-                        limit: MaxFilesToScan,
+                        limit: MaxFilesToScan + 1,
                         includeStock: includeStock);
 
+                    int added = 0;
                     foreach (WorkspaceFileEntry f in generalMatches)
                     {
                         if (seenTextPaths.Add(f.VirtualPath))
                         {
-                            textFiles.Add(f);
-                            if (textFiles.Count >= MaxFilesToScan)
+                            if (added >= remaining)
                             {
+                                truncated = true;
                                 break;
                             }
+
+                            textFiles.Add(f);
+                            added++;
                         }
                     }
                 }
