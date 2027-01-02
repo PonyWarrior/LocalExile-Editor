@@ -137,8 +137,8 @@
 
       <GridSplitter Grid.Column="3" Classes="PaneSplitter" AutomationProperties.Name="Resize structured fields pane" />
 
-      <!-- Full AST / JSON Inspector + ARM Grid Preview + Diagnostics + Standalone GEAL Validator -->
-      <Grid Grid.Column="4" RowDefinitions="*,6,Auto,6,Auto,6,Auto">
+      <!-- Full AST / JSON Inspector + ARM Grid Preview + Diagnostics + Revision History + Standalone GEAL Validator -->
+      <Grid Grid.Column="4" RowDefinitions="*,6,Auto,6,Auto,6,Auto,6,Auto">
         <TextBox Grid.Row="0"
                  IsReadOnly="True"
                  AcceptsReturn="True"
@@ -189,6 +189,32 @@
           </ListBox>
         </Expander>
         <Expander Grid.Row="6"
+                  Header="Revision History"
+                  IsExpanded="False"
+                  Foreground="{DynamicResource TextPrimary}">
+          <StackPanel Spacing="4" Margin="0,4,0,0">
+            <StackPanel Orientation="Horizontal" Spacing="6">
+              <Button Classes="SubtleButton"
+                      Content="Refresh Revisions"
+                      Command="{Binding RefreshRevisionsCommand}" />
+              <Button Classes="PrimaryButton"
+                      Content="Restore Selected"
+                      Command="{Binding RestoreRevisionCommand}" />
+            </StackPanel>
+            <ListBox ItemsSource="{Binding Revisions}"
+                     SelectedItem="{Binding SelectedRevision}"
+                     MaxHeight="130"
+                     Background="{DynamicResource SurfaceCanvas}"
+                     CornerRadius="3">
+              <ListBox.ItemTemplate>
+                <DataTemplate>
+                  <TextBlock Classes="MonoTabular" Text="{Binding DisplayText}" FontSize="11" Foreground="{DynamicResource TextPrimary}" />
+                </DataTemplate>
+              </ListBox.ItemTemplate>
+            </ListBox>
+          </StackPanel>
+        </Expander>
+        <Expander Grid.Row="8"
                   Header="GEAL Snippet Validator"
                   IsExpanded="False"
                   Foreground="{DynamicResource TextPrimary}">

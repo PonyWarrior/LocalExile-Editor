@@ -69,10 +69,13 @@ public sealed class ChangesSummaryViewModel : ViewModelBase
     private readonly Action<string> _onOpenFile;
     private readonly Action<string?>? _onExportDatPatch;
     private readonly ServerPassiveSyncService? _serverPassiveSync;
+    private readonly RelayCommand _restoreRevisionCommand;
 
     private string _newSnapshotName = string.Empty;
     private string _statusMessage = "Review modified workspace files or save/restore named snapshots.";
     private bool _isConfirmingResetAll;
+    private ChangedFileItemViewModel? _selectedChangedFile;
+    private RevisionEntry? _selectedRevision;
 
     public ChangesSummaryViewModel(
         IAssetService assets,
@@ -93,10 +96,14 @@ public sealed class ChangesSummaryViewModel : ViewModelBase
         RequestResetAllCommand = new RelayCommand(() => IsConfirmingResetAll = true);
         CancelResetAllCommand = new RelayCommand(() => IsConfirmingResetAll = false);
         ConfirmResetAllCommand = new RelayCommand(ExecuteResetAllToStock);
+        RefreshRevisionsCommand = new RelayCommand(RefreshRevisions);
+        _restoreRevisionCommand = new RelayCommand(RestoreSelectedRevision, () => CanRestoreRevision);
+        RestoreRevisionCommand = _restoreRevisionCommand;
     }
 
     public ObservableCollection<ChangedFileItemViewModel> ChangedFiles { get; } = [];
     public ObservableCollection<SnapshotItemViewModel> Snapshots { get; } = [];
+    public ObservableCollection<RevisionEntry> Revisions { get; } = [];
 
     public ICommand RefreshCommand { get; }
     public ICommand CreateSnapshotCommand { get; }
@@ -104,6 +111,36 @@ public sealed class ChangesSummaryViewModel : ViewModelBase
     public ICommand RequestResetAllCommand { get; }
     public ICommand CancelResetAllCommand { get; }
     public ICommand ConfirmResetAllCommand { get; }
+    public ICommand RefreshRevisionsCommand { get; }
+    public ICommand RestoreRevisionCommand { get; }
+
+    public ChangedFileItemViewModel? SelectedChangedFile
+    {
+        get => _selectedChangedFile;
+        set
+        {
+            if (SetField(ref _selectedChangedFile, value))
+            {
+                RefreshRevisions();
+            }
+        }
+    }
+
+    public RevisionEntry? SelectedRevision
+    {
+        get => _selectedRevision;
+        set
+        {
+            if (SetField(ref _selectedRevision, value))
+            {
+                OnPropertyChanged(nameof(CanRestoreRevision));
+                _restoreRevisionCommand.RaiseCanExecuteChanged();
+            }
+        }
+    }
+
+    public bool HasRevisions => Revisions.Count > 0;
+    public bool CanRestoreRevision => _assets.Workspace.AllowWrites && SelectedChangedFile is not null && SelectedRevision is not null;
 
     public string NewSnapshotName
     {
@@ -147,6 +184,58 @@ public sealed class ChangesSummaryViewModel : ViewModelBase
         OnPropertyChanged(nameof(HasNoSnapshots));
         OnPropertyChanged(nameof(ChangesHeader));
         OnPropertyChanged(nameof(SnapshotsHeader));
+        RefreshRevisions();
+    }
+
+    public void RefreshRevisions()
+    {
+        Revisions.Clear();
+        if (SelectedChangedFile is not null)
+        {
+            try
+            {
+                foreach (RevisionEntry entry in _assets.Revisions.ListRevisions(SelectedChangedFile.VirtualPath))
+                {
+                    Revisions.Add(entry);
+                }
+            }
+            catch
+            {
+                // Non-fatal
+            }
+        }
+
+        SelectedRevision = Revisions.Count > 0 ? Revisions[0] : null;
+        OnPropertyChanged(nameof(HasRevisions));
+        OnPropertyChanged(nameof(CanRestoreRevision));
+        _restoreRevisionCommand.RaiseCanExecuteChanged();
+    }
+
+    public void RestoreSelectedRevision()
+    {
+        if (SelectedChangedFile is null || SelectedRevision is null)
+        {
+            StatusMessage = "Select a changed file and revision to restore.";
+            return;
+        }
+
+        if (!_assets.Workspace.AllowWrites)
+        {
+            StatusMessage = $"Write blocked ({EditorErrorCodes.ReadOnlyMode}): launch with --allow-writes to restore revisions.";
+            return;
+        }
+
+        try
+        {
+            RestoreRevisionResult res = _assets.Revisions.RestoreRevision(SelectedChangedFile.VirtualPath, SelectedRevision.Id);
+            Refresh();
+            _onWorkspaceChanged();
+            StatusMessage = res.Message;
+        }
+        catch (Exception ex)
+        {
+            StatusMessage = $"Restore revision failed: {ex.Message}";
+        }
     }
 
     public void CreateSnapshot()

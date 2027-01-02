@@ -394,6 +394,12 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
         RefreshDiffCommand = new RelayCommand(RefreshTransactionState);
         CommitStagedCommand = new RelayCommand(ExecuteCommitStaged);
         SaveActiveViewCommand = new RelayCommand(SaveActiveView);
+        _confirmSaveAndCloseTabCommand = new RelayCommand(ConfirmSaveAndCloseTab, () => HasPendingCloseTab);
+        _confirmDiscardAndCloseTabCommand = new RelayCommand(ConfirmDiscardAndCloseTab, () => HasPendingCloseTab);
+        _cancelCloseTabCommand = new RelayCommand(CancelCloseTab, () => HasPendingCloseTab);
+        ConfirmSaveAndCloseTabCommand = _confirmSaveAndCloseTabCommand;
+        ConfirmDiscardAndCloseTabCommand = _confirmDiscardAndCloseTabCommand;
+        CancelCloseTabCommand = _cancelCloseTabCommand;
         CloseActiveTabCommand = new RelayCommand(() =>
         {
             if (ActiveTab is { CanClose: true } tab)
@@ -1246,6 +1252,31 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
     public ICommand UndoCommand { get; }
     public ICommand RedoCommand { get; }
     public ICommand CommitStagedCommand { get; }
+    private readonly RelayCommand _confirmSaveAndCloseTabCommand;
+    private readonly RelayCommand _confirmDiscardAndCloseTabCommand;
+    private readonly RelayCommand _cancelCloseTabCommand;
+    private WorkspaceTabItem? _pendingCloseTab;
+
+    public WorkspaceTabItem? PendingCloseTab
+    {
+        get => _pendingCloseTab;
+        private set
+        {
+            if (SetField(ref _pendingCloseTab, value))
+            {
+                OnPropertyChanged(nameof(HasPendingCloseTab));
+                _confirmSaveAndCloseTabCommand.RaiseCanExecuteChanged();
+                _confirmDiscardAndCloseTabCommand.RaiseCanExecuteChanged();
+                _cancelCloseTabCommand.RaiseCanExecuteChanged();
+            }
+        }
+    }
+
+    public bool HasPendingCloseTab => _pendingCloseTab is not null;
+    public ICommand ConfirmSaveAndCloseTabCommand { get; }
+    public ICommand ConfirmDiscardAndCloseTabCommand { get; }
+    public ICommand CancelCloseTabCommand { get; }
+
     public ICommand SaveActiveViewCommand { get; }
     public ICommand PrimarySaveCommand { get; }
     public ICommand CloseActiveTabCommand { get; }
@@ -1293,7 +1324,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
         return tab;
     }
 
-    public void CloseTab(WorkspaceTabItem tab)
+    public void CloseTab(WorkspaceTabItem tab, bool force = false)
     {
         if (!tab.CanClose)
         {
@@ -1306,11 +1337,59 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
             return;
         }
 
+        SyncOpenTabDirtyStates();
+        if (!force && tab.IsDirty)
+        {
+            PendingCloseTab = tab;
+            StatusMessage = $"Unsaved changes in '{tab.Title}'. Save, discard, or cancel before closing.";
+            return;
+        }
+
+        if (ReferenceEquals(PendingCloseTab, tab))
+        {
+            PendingCloseTab = null;
+        }
+
         OpenTabs.RemoveAt(idx);
         if (ReferenceEquals(ActiveTab, tab))
         {
             SelectTab(OpenTabs.Count > 0 ? OpenTabs[Math.Max(0, idx - 1)] : null);
         }
+    }
+
+    public void ConfirmSaveAndCloseTab()
+    {
+        if (PendingCloseTab is not { } tab)
+        {
+            return;
+        }
+
+        SelectTab(tab);
+        SaveActiveView();
+        PendingCloseTab = null;
+        CloseTab(tab, force: true);
+    }
+
+    public void ConfirmDiscardAndCloseTab()
+    {
+        if (PendingCloseTab is not { } tab)
+        {
+            return;
+        }
+
+        PendingCloseTab = null;
+        CloseTab(tab, force: true);
+    }
+
+    public void CancelCloseTab()
+    {
+        if (PendingCloseTab is null)
+        {
+            return;
+        }
+
+        PendingCloseTab = null;
+        StatusMessage = "Close tab cancelled.";
     }
 
     private void ActivateTabContent(WorkspaceTabItem tab)
@@ -1852,15 +1931,34 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
         bool activeDocDirty = CanStageDocumentTextEdit
             && !string.IsNullOrWhiteSpace(DocumentVirtualPath)
             && !string.Equals(_documentText, _loadedDocumentText, StringComparison.Ordinal);
+        bool dataTableHasStagedSql = !string.IsNullOrWhiteSpace(DataTableEditor.StagedSqlText)
+            && !string.IsNullOrWhiteSpace(DataTableEditor.SelectedDatabase);
+        bool inspectorHasPendingEdit = StructuredInspector.SelectedAsset is not null
+            && !string.IsNullOrWhiteSpace(StructuredInspector.EditKeyInput)
+            && StructuredInspector.SelectedField is not null
+            && !string.Equals(StructuredInspector.EditValueInput, StructuredInspector.SelectedField.Value, StringComparison.Ordinal);
 
         foreach (WorkspaceTabItem tab in OpenTabs)
         {
-            bool isStaged = !string.IsNullOrWhiteSpace(tab.VirtualPath) && stagedPaths.Contains(tab.VirtualPath);
+            bool hasPath = !string.IsNullOrWhiteSpace(tab.VirtualPath);
+            bool isStaged = hasPath && stagedPaths.Contains(tab.VirtualPath!);
             bool isDocEdit = tab.Kind == WorkspaceTabKind.AssetDocument
                 && activeDocDirty
-                && !string.IsNullOrWhiteSpace(tab.VirtualPath)
+                && hasPath
                 && string.Equals(tab.VirtualPath, DocumentVirtualPath, StringComparison.OrdinalIgnoreCase);
-            tab.IsDirty = isStaged || isDocEdit;
+            bool isDataEdit = tab.Kind == WorkspaceTabKind.DataTable
+                && dataTableHasStagedSql
+                && hasPath
+                && string.Equals(tab.VirtualPath, DataTableEditor.SelectedDatabase, StringComparison.OrdinalIgnoreCase);
+            bool isInspectorEdit = inspectorHasPendingEdit
+                && hasPath
+                && string.Equals(tab.VirtualPath, StructuredInspector.SelectedAsset!.VirtualPath, StringComparison.OrdinalIgnoreCase);
+            bool isGraphEdit = tab.Kind == WorkspaceTabKind.Graph
+                && hasPath
+                && GraphEditor.SelectedGraphAsset is not null
+                && string.Equals(tab.VirtualPath, GraphEditor.SelectedGraphAsset.VirtualPath, StringComparison.OrdinalIgnoreCase)
+                && stagedPaths.Contains(GraphEditor.SelectedGraphAsset.VirtualPath);
+            tab.IsDirty = isStaged || isDocEdit || isDataEdit || isInspectorEdit || isGraphEdit;
         }
     }
 

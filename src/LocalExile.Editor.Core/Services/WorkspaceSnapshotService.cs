@@ -101,6 +101,13 @@ public sealed class WorkspaceSnapshotService
 
         lock (_gate)
         {
+            if (HasSnapshotNameLocked(cleanName))
+            {
+                throw new EditorException(
+                    EditorErrorCodes.Conflict,
+                    $"A workspace snapshot named '{cleanName}' already exists. Choose a unique name or delete the existing snapshot first.");
+            }
+
             Directory.CreateDirectory(SnapshotsRoot);
             DateTimeOffset now = DateTimeOffset.UtcNow;
             string id = AllocateSafeDirectoryId(cleanName, now);
@@ -770,6 +777,25 @@ public sealed class WorkspaceSnapshotService
         }
 
         return full;
+    }
+
+    private bool HasSnapshotNameLocked(string name)
+    {
+        if (!Directory.Exists(SnapshotsRoot))
+        {
+            return false;
+        }
+
+        foreach (string candidateDir in Directory.EnumerateDirectories(SnapshotsRoot))
+        {
+            SnapshotManifest? m = TryLoadManifestLocked(candidateDir);
+            if (m is not null && string.Equals(m.Name, name, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private (string Dir, SnapshotManifest Manifest) FindSnapshotLocked(string key)

@@ -248,7 +248,21 @@ public sealed class AssetService : IAssetService
 
     public AssetOperationResult<AssetReadResult> PatchAsset(string virtualPath, AssetPatchRequest request, bool dryRun = false)
     {
-        string canonical = Workspace.NormalizeVirtualPath(virtualPath);
+        string canonical;
+        try
+        {
+            canonical = Workspace.NormalizeVirtualPath(virtualPath);
+        }
+        catch (EditorException ex) when (ex.ErrorCode == EditorErrorCodes.PathOutsideWorkspace)
+        {
+            return AssetOperationResult<AssetReadResult>.Failure(ex.ErrorCode, ex.Message, dryRun: dryRun);
+        }
+
+        if (!dryRun)
+        {
+            Workspace.EnsureWritesAllowed();
+        }
+
         string ext = Path.GetExtension(canonical).ToLowerInvariant();
 
         byte[]? beforeBytes = Workspace.TryReadBytes(canonical, out byte[] existing, out _) ? existing : null;
@@ -626,14 +640,16 @@ public sealed class AssetService : IAssetService
 
                 case ".bank":
                 {
-                    if (bytes.Length < 4 || (bytes[0] != 'F' || bytes[1] != 'S' || bytes[2] != 'B' || bytes[3] != '5'))
+                    bool isFsb5 = bytes.Length >= 4 && bytes[0] == 'F' && bytes[1] == 'S' && bytes[2] == 'B' && bytes[3] == '5';
+                    bool isRiff = bytes.Length >= 4 && bytes[0] == 'R' && bytes[1] == 'I' && bytes[2] == 'F' && bytes[3] == 'F';
+                    if (!isFsb5 && !isRiff)
                     {
                         diags.Add(new EditorDiagnostic(
                             "BANK001",
                             "error",
                             canonical,
                             "header",
-                            $"Invalid FMOD .bank payload ({bytes.Length} byte(s)): expected FSB5 header."));
+                            $"Invalid FMOD .bank payload ({bytes.Length} byte(s)): expected RIFF or FSB5 header."));
                     }
                     break;
                 }

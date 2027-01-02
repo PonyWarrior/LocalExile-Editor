@@ -789,21 +789,32 @@ public static class Program
             assets.Workspace.EnsureWritesAllowed();
             IReadOnlyList<string> reverted = assets.Preflight.RevertBrokenOverrides(report.BrokenVirtualPaths, assets.Revisions);
             PreflightReport after = assets.Preflight.ValidateWorkspace(serverDb);
-            WriteJson(AssetOperationResult<object>.Success(new { before = report, revertedPaths = reverted, after }));
+            object payload = new { before = report, revertedPaths = reverted, after };
             if (!after.Ok)
             {
+                WriteJson(new AssetOperationResult<object>(
+                    Ok: false,
+                    Data: payload,
+                    ErrorCode: EditorErrorCodes.ValidationFailed,
+                    ErrorMessage: $"Preflight failed with {after.Issues.Count(static i => i.Severity == "error")} error(s)."));
                 return CliExitCodes.ValidationFailed;
             }
 
+            WriteJson(AssetOperationResult<object>.Success(payload));
             return failOnWarning && HasPreflightWarnings(after) ? CliExitCodes.ValidationFailed : CliExitCodes.Ok;
         }
 
-        WriteJson(AssetOperationResult<PreflightReport>.Success(report));
         if (!report.Ok)
         {
+            WriteJson(new AssetOperationResult<PreflightReport>(
+                Ok: false,
+                Data: report,
+                ErrorCode: EditorErrorCodes.ValidationFailed,
+                ErrorMessage: $"Preflight failed with {report.Issues.Count(static i => i.Severity == "error")} error(s)."));
             return CliExitCodes.ValidationFailed;
         }
 
+        WriteJson(AssetOperationResult<PreflightReport>.Success(report));
         return failOnWarning && HasPreflightWarnings(report) ? CliExitCodes.ValidationFailed : CliExitCodes.Ok;
     }
 

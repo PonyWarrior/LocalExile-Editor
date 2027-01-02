@@ -32,8 +32,10 @@ public sealed class StructuredAssetInspectorViewModel : ViewModelBase
     private readonly IAssetService _assets;
     private readonly Action _onTransactionChanged;
     private readonly List<StructuredFieldItem> _allFields = [];
+    private readonly RelayCommand _restoreRevisionCommand;
 
     private WorkspaceFileEntry? _selectedAsset;
+    private RevisionEntry? _selectedRevision;
     private string _fieldFilterText = string.Empty;
     private StructuredFieldItem? _selectedField;
     private string _selectedAction = "set_key";
@@ -74,6 +76,9 @@ public sealed class StructuredAssetInspectorViewModel : ViewModelBase
         SaveAndHotReloadCommand = new AsyncRelayCommand(
             () => onSaveAndHotReload is not null ? onSaveAndHotReload() : Task.Run(ApplyStructuredEdit),
             onError: ex => StatusMessage = $"Hot-reload error: {ex.Message}");
+        RefreshRevisionsCommand = new RelayCommand(RefreshRevisions);
+        _restoreRevisionCommand = new RelayCommand(RestoreSelectedRevision, () => CanRestoreRevision);
+        RestoreRevisionCommand = _restoreRevisionCommand;
 
         RefreshAssets();
     }
@@ -83,6 +88,25 @@ public sealed class StructuredAssetInspectorViewModel : ViewModelBase
     public ObservableCollection<EditorDiagnostic> Diagnostics { get; } = [];
     public ObservableCollection<string> AvailableActions { get; } = [];
     public ObservableCollection<string> ScaffoldKinds { get; } = [];
+    public ObservableCollection<RevisionEntry> Revisions { get; } = [];
+
+    public RevisionEntry? SelectedRevision
+    {
+        get => _selectedRevision;
+        set
+        {
+            if (SetField(ref _selectedRevision, value))
+            {
+                OnPropertyChanged(nameof(CanRestoreRevision));
+                _restoreRevisionCommand.RaiseCanExecuteChanged();
+            }
+        }
+    }
+
+    public bool HasRevisions => Revisions.Count > 0;
+    public bool CanRestoreRevision => _assets.Workspace.AllowWrites && SelectedAsset is not null && SelectedRevision is not null;
+    public ICommand RefreshRevisionsCommand { get; }
+    public ICommand RestoreRevisionCommand { get; }
 
     public WorkspaceFileEntry? SelectedAsset
     {
@@ -424,14 +448,15 @@ public sealed class StructuredAssetInspectorViewModel : ViewModelBase
                 {
                     byte[] bankBytes = _assets.Workspace.ReadBytes(path, out string bankSource);
                     string magic = bankBytes.Length >= 4 ? System.Text.Encoding.ASCII.GetString(bankBytes, 0, 4) : string.Empty;
-                    bool isFsb5 = string.Equals(magic, "FSB5", StringComparison.Ordinal);
-                    inspected = new { virtualPath = path, source = bankSource, sizeBytes = bankBytes.Length, magic, isValid = isFsb5 };
+                    bool isValidBank = string.Equals(magic, "FSB5", StringComparison.Ordinal)
+                        || string.Equals(magic, "RIFF", StringComparison.Ordinal);
+                    inspected = new { virtualPath = path, source = bankSource, sizeBytes = bankBytes.Length, magic, isValid = isValidBank };
                     _allFields.Add(new StructuredFieldItem("magic", "string", magic));
-                    _allFields.Add(new StructuredFieldItem("isValid", "bool", isFsb5.ToString()));
+                    _allFields.Add(new StructuredFieldItem("isValid", "bool", isValidBank.ToString()));
                     _allFields.Add(new StructuredFieldItem("sizeBytes", "int", bankBytes.Length.ToString()));
-                    if (!isFsb5)
+                    if (!isValidBank)
                     {
-                        Diagnostics.Add(new EditorDiagnostic("BANK001", "error", path, "header", $"Invalid FMOD .bank payload ({bankBytes.Length} byte(s)): expected FSB5 header."));
+                        Diagnostics.Add(new EditorDiagnostic("BANK001", "error", path, "header", $"Invalid FMOD .bank payload ({bankBytes.Length} byte(s)): expected RIFF or FSB5 header."));
                     }
                     break;
                 }
@@ -444,12 +469,65 @@ public sealed class StructuredAssetInspectorViewModel : ViewModelBase
             UpdateAvailableActions(ext);
             StructuredJsonText = JsonSerializer.Serialize(inspected, PrettyJson);
             ApplyFieldFilter();
+            RefreshRevisions();
             StatusMessage = $"Inspected '{path}' ({_allFields.Count} field(s), {Diagnostics.Count} diagnostic(s)).";
         }
         catch (Exception ex)
         {
+            RefreshRevisions();
             StructuredJsonText = $"Inspection failed: {ex.Message}";
             StatusMessage = StructuredJsonText;
+        }
+    }
+
+    public void RefreshRevisions()
+    {
+        Revisions.Clear();
+        if (SelectedAsset is not null)
+        {
+            try
+            {
+                foreach (RevisionEntry entry in _assets.Revisions.ListRevisions(SelectedAsset.VirtualPath))
+                {
+                    Revisions.Add(entry);
+                }
+            }
+            catch
+            {
+                // Non-fatal
+            }
+        }
+
+        SelectedRevision = Revisions.Count > 0 ? Revisions[0] : null;
+        OnPropertyChanged(nameof(HasRevisions));
+        OnPropertyChanged(nameof(CanRestoreRevision));
+        _restoreRevisionCommand.RaiseCanExecuteChanged();
+    }
+
+    public void RestoreSelectedRevision()
+    {
+        if (SelectedAsset is null || SelectedRevision is null)
+        {
+            StatusMessage = "Select a revision to restore.";
+            return;
+        }
+
+        if (!_assets.Workspace.AllowWrites)
+        {
+            StatusMessage = $"Write blocked ({EditorErrorCodes.ReadOnlyMode}): launch with --allow-writes to restore revisions.";
+            return;
+        }
+
+        try
+        {
+            RestoreRevisionResult res = _assets.Revisions.RestoreRevision(SelectedAsset.VirtualPath, SelectedRevision.Id);
+            InspectSelected();
+            _onTransactionChanged();
+            StatusMessage = res.Message;
+        }
+        catch (Exception ex)
+        {
+            StatusMessage = $"Restore revision failed: {ex.Message}";
         }
     }
 

@@ -227,11 +227,36 @@
       </Border>
     </Grid>
 
-    <TextBlock Grid.Row="3"
-               Text="{Binding StatusMessage}"
-               Foreground="{DynamicResource AccentFg}"
-               FontSize="12"
-               Margin="2,8,2,0"
-               TextWrapping="Wrap" />
+    <StackPanel Grid.Row="3" Spacing="6" Margin="2,8,2,0">
+      <Expander Header="Revision History (Selected File)"
+                IsExpanded="False"
+                Foreground="{DynamicResource TextPrimary}">
+        <StackPanel Spacing="4" Margin="0,4,0,0">
+          <StackPanel Orientation="Horizontal" Spacing="6">
+            <Button Classes="SubtleButton"
+                    Content="Refresh Revisions"
+                    Command="{Binding RefreshRevisionsCommand}" />
+            <Button Classes="PrimaryButton"
+                    Content="Restore Selected"
+                    Command="{Binding RestoreRevisionCommand}" />
+          </StackPanel>
+          <ListBox ItemsSource="{Binding Revisions}"
+                   SelectedItem="{Binding SelectedRevision}"
+                   MaxHeight="120"
+                   Background="{DynamicResource SurfaceCanvas}"
+                   CornerRadius="3">
+            <ListBox.ItemTemplate>
+              <DataTemplate>
+                <TextBlock Classes="MonoTabular" Text="{Binding DisplayText}" FontSize="11" Foreground="{DynamicResource TextPrimary}" />
+              </DataTemplate>
+            </ListBox.ItemTemplate>
+          </ListBox>
+        </StackPanel>
+      </Expander>
+      <TextBlock Text="{Binding StatusMessage}"
+                 Foreground="{DynamicResource AccentFg}"
+                 FontSize="12"
+                 TextWrapping="Wrap" />
+    </StackPanel>
   </Grid>
 </UserControl>

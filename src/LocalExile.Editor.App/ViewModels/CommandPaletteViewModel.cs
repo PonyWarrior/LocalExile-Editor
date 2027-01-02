@@ -366,11 +366,64 @@ public sealed class CommandPaletteViewModel : ViewModelBase
             Results.Add(item);
         }
 
+        if (q.Length >= 3 && Results.Count < MaxDisplayedResults)
+        {
+            AppendContentSearchResults(q, MaxDisplayedResults - Results.Count);
+        }
+
         SelectedItem = Results.FirstOrDefault();
         StatusHint = Results.Count > 0
             ? $"{Results.Count} match(es) — Enter to run, ↑↓ to navigate, Esc to close"
             : $"No matches for '{q}'";
         OnPropertyChanged(nameof(HasNoResults));
+    }
+
+    private void AppendContentSearchResults(string query, int remainingSlots)
+    {
+        try
+        {
+            WorkspaceSearchReport report = _assets.Search.Search(
+                query,
+                useRegex: false,
+                caseSensitive: false,
+                includeStock: false,
+                limit: Math.Min(remainingSlots * 2, 40),
+                maxFiles: 500);
+
+            var seenPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            int added = 0;
+            foreach (WorkspaceTextSearchHit hit in report.Hits)
+            {
+                if (added >= remainingSlots)
+                {
+                    break;
+                }
+
+                if (!seenPaths.Add(hit.VirtualPath))
+                {
+                    continue;
+                }
+
+                string path = hit.VirtualPath;
+                string snippet = hit.LineText.Trim();
+                if (snippet.Length > 100)
+                {
+                    snippet = snippet[..97] + "...";
+                }
+
+                Results.Add(new CommandPaletteItem(
+                    Category: "Content",
+                    Title: Path.GetFileName(path),
+                    Subtitle: $"{path}:{hit.LineNumber} — {snippet}",
+                    SearchKeywords: $"{path} {snippet}",
+                    ExecuteAction: () => _onOpenFile(path)));
+                added++;
+            }
+        }
+        catch
+        {
+            // Non-fatal: keep existing action/file/entity matches.
+        }
     }
 
     private static void ScoreList(

@@ -377,6 +377,45 @@ public sealed class McpServer
         }
     }
 
+    private object DispatchWorkspaceSearch(JsonObject args)
+    {
+        string query = RequireString(args, "query");
+        string? prefix = GetString(args, "prefix");
+        string? extension = GetString(args, "extension");
+        int limit = GetInt(args, "limit") ?? 100;
+        bool searchContent = GetBool(args, "searchContent") ?? false;
+        bool useRegex = GetBool(args, "useRegex") ?? false;
+        bool caseSensitive = GetBool(args, "caseSensitive") ?? false;
+        bool includeStock = GetBool(args, "includeStock") ?? false;
+
+        if (!searchContent && !useRegex)
+        {
+            return AssetOperationResult<object>.Success(
+                _assets.Workspace.Search(query, prefix, extension, limit, searchContent: false));
+        }
+
+        string[]? extensions = string.IsNullOrWhiteSpace(extension) ? null : [extension];
+        WorkspaceSearchReport report = _assets.Search.Search(
+            query,
+            useRegex: useRegex,
+            caseSensitive: caseSensitive,
+            includeStock: includeStock,
+            extensions: extensions,
+            limit: limit);
+
+        IEnumerable<WorkspaceTextSearchHit> filtered = report.Hits;
+        if (!string.IsNullOrWhiteSpace(prefix))
+        {
+            string normalizedPrefix = prefix.Replace('\\', '/').TrimStart('/');
+            filtered = filtered.Where(h => h.VirtualPath.StartsWith(normalizedPrefix, StringComparison.OrdinalIgnoreCase));
+        }
+
+        var hits = filtered
+            .Select(h => new WorkspaceSearchHit(h.VirtualPath, h.Source, "content", h.LineNumber, h.LineText))
+            .ToList();
+        return AssetOperationResult<object>.Success(hits);
+    }
+
     private object DispatchTool(string name, JsonObject args)
     {
         return name switch
@@ -387,12 +426,7 @@ public sealed class McpServer
                 GetInt(args, "limit") ?? 200,
                 GetBool(args, "includeStock") ?? true)),
 
-            "workspace_search" => AssetOperationResult<object>.Success(_assets.Workspace.Search(
-                RequireString(args, "query"),
-                GetString(args, "prefix"),
-                GetString(args, "extension"),
-                GetInt(args, "limit") ?? 100,
-                GetBool(args, "searchContent") ?? false)),
+            "workspace_search" => DispatchWorkspaceSearch(args),
 
             "asset_read" => AssetOperationResult<AssetReadResult>.Success(_assets.ReadAsset(RequireString(args, "path"))),
 

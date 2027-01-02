@@ -17,7 +17,7 @@ public static class McpToolCatalog
             Props(("prefix", "string", "Optional virtual path prefix filter."), ("extension", "string", "Optional file extension filter (e.g. .psg, .ot, .ui)."), ("limit", "integer", "Max entries to return (default 200)."), ("includeStock", "boolean", "Include stock archive entries (default true)."))),
 
         Tool("workspace_search", "Search workspace asset paths and optional file contents.", true, false,
-            Props(("query", "string", "Case-insensitive search substring."), ("prefix", "string", "Optional virtual path prefix."), ("extension", "string", "Optional extension filter."), ("limit", "integer", "Max hits (default 100)."), ("searchContent", "boolean", "Search inside workspace text files (default false).")),
+            Props(("query", "string", "Search substring or regex pattern."), ("prefix", "string", "Optional virtual path prefix."), ("extension", "string", "Optional extension filter."), ("limit", "integer", "Max hits (default 100)."), ("searchContent", "boolean", "Search inside workspace text files (default false)."), ("useRegex", "boolean", "Interpret query as a .NET regex pattern (default false)."), ("caseSensitive", "boolean", "Match case when searching contents (default false)."), ("includeStock", "boolean", "Include stock bundle text files (default false).")),
             "query"),
 
         Tool("asset_read", "Read an asset from workspace or stock archive with parsed structured view where supported.", true, false,

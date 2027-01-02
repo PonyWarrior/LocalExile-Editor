@@ -192,6 +192,32 @@
 
         <!-- Right: Canonical Workspace Action Cluster -->
         <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+          <!-- Unsaved-tab close confirmation cluster (only shown when HasPendingCloseTab) -->
+          <StackPanel Orientation="Horizontal"
+                      Spacing="4"
+                      IsVisible="{Binding HasPendingCloseTab}"
+                      VerticalAlignment="Center">
+            <TextBlock Text="Unsaved changes:"
+                       Foreground="{DynamicResource WarningFg}"
+                       FontSize="11"
+                       FontWeight="SemiBold"
+                       VerticalAlignment="Center" />
+            <Button Classes="PrimaryButton"
+                    Content="Save &amp; Close"
+                    Command="{Binding ConfirmSaveAndCloseTabCommand}"
+                    Padding="8,2"
+                    FontSize="11" />
+            <Button Classes="DangerButton"
+                    Content="Discard"
+                    Command="{Binding ConfirmDiscardAndCloseTabCommand}"
+                    Padding="8,2"
+                    FontSize="11" />
+            <Button Classes="SubtleButton"
+                    Content="Cancel"
+                    Command="{Binding CancelCloseTabCommand}"
+                    Padding="8,2"
+                    FontSize="11" />
+          </StackPanel>
           <!-- Staged Count Pill (only shown when > 0) -->
           <Border Classes="BadgePill warning"
                   IsVisible="{Binding HasStagedChanges}"
