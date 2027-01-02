@@ -517,6 +517,8 @@ public sealed class ModPackagerViewModel : ViewModelBase, IDisposable
         string rel = canonical.Replace('/', Path.DirectorySeparatorChar);
         string[] candidates =
         [
+            Path.Combine(root, "client", rel),
+            Path.Combine(root, "client", "overlay", rel),
             Path.Combine(root, "overlay", rel),
             Path.Combine(root, rel),
         ];

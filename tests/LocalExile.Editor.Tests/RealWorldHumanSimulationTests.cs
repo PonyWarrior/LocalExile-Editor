@@ -730,12 +730,14 @@ public sealed class RealWorldHumanSimulationTests : IDisposable
         using JsonDocument manifest = JsonDocument.Parse(File.ReadAllText(modJsonPath));
         Assert.Equal("aether-overhaul", manifest.RootElement.GetProperty("id").GetString());
         Assert.Equal("2.1.0", manifest.RootElement.GetProperty("version").GetString());
+        Assert.Equal("client", manifest.RootElement.GetProperty("nativeClient").GetProperty("payloadDir").GetString());
 
         using ZipArchive zip = ZipFile.OpenRead(pkg.ZipFilePath!);
         List<string> zipEntries = zip.Entries.Select(static e => e.FullName.Replace('\\', '/')).ToList();
         Assert.Contains(zipEntries, e => e.EndsWith("/mod.json", StringComparison.OrdinalIgnoreCase));
         Assert.Contains(zipEntries, e => e.EndsWith("/client/patches/aether-overhaul.datpatch.json", StringComparison.OrdinalIgnoreCase));
-        Assert.Contains(zipEntries, e => e.EndsWith("/client/overlay/metadata/ui/aether.ui", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(zipEntries, e => e.EndsWith("/client/metadata/ui/aether.ui", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(zipEntries, e => e.Contains("/client/overlay/", StringComparison.OrdinalIgnoreCase));
         Assert.DoesNotContain(zipEntries, e => e.Contains(EditorWorkspace.HistoryDirectoryName, StringComparison.OrdinalIgnoreCase));
     }
 

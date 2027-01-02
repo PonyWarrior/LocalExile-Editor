@@ -163,15 +163,83 @@ public sealed class ModderToolsM5Tests : IDisposable
         Assert.Equal("1.2.0", doc.RootElement.GetProperty("version").GetString());
         Assert.Equal("Tester", doc.RootElement.GetProperty("author").GetString());
         Assert.Equal("0.5.2", doc.RootElement.GetProperty("minClientVersion").GetString());
+        Assert.Equal("client", doc.RootElement.GetProperty("nativeClient").GetProperty("payloadDir").GetString());
 
-        // Verify zip contents: has mod.json, .datpatch.json, overlay file, and NO history/snapshots.
+        // Verify zip contents: has mod.json, .datpatch.json, overlay file under client/, and NO history/snapshots/client/overlay.
         using ZipArchive zip = ZipFile.OpenRead(result.ZipFilePath!);
         List<string> entryNames = zip.Entries.Select(static e => e.FullName.Replace('\\', '/')).ToList();
         Assert.Contains(entryNames, e => e.EndsWith("/mod.json", StringComparison.OrdinalIgnoreCase));
         Assert.Contains(entryNames, e => e.EndsWith("/client/patches/mythic-rings.datpatch.json", StringComparison.OrdinalIgnoreCase));
-        Assert.Contains(entryNames, e => e.EndsWith("/client/overlay/metadata/statdescriptions/custom.txt", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(entryNames, e => e.EndsWith("/client/metadata/statdescriptions/custom.txt", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(entryNames, e => e.Contains("/client/overlay/", StringComparison.OrdinalIgnoreCase));
         Assert.DoesNotContain(entryNames, e => e.Contains(".le-editor-history", StringComparison.OrdinalIgnoreCase));
         Assert.DoesNotContain(entryNames, e => e.Contains(".le-editor-snapshots", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public void ModPackagerService_EmitsRawOverlayFilesUnderClientWithPayloadDirClient()
+    {
+        using var archive = new InMemoryArchive();
+        using var ws = new EditorWorkspace(_workspaceDir, archive, allowWrites: true);
+        using var assets = new AssetService(ws);
+
+        Dat64TableSchema psSchema = Dat64SchemaRegistry.LoadDefault329().Tables["PassiveSkills"];
+        byte[] datBytes = new byte[4 + psSchema.RowStride + 8];
+        BinaryPrimitives.WriteInt32LittleEndian(datBytes.AsSpan(0, 4), 1);
+        Dat64ColumnSchema? graphIdCol = psSchema.Columns.FirstOrDefault(c => string.Equals(c.Name, "PassiveSkillGraphId", StringComparison.OrdinalIgnoreCase));
+        Assert.NotNull(graphIdCol);
+        BinaryPrimitives.WriteUInt16LittleEndian(datBytes.AsSpan(4 + graphIdCol.Offset, 2), 100);
+        Array.Fill<byte>(datBytes, 0xBB, 4 + psSchema.RowStride, 8);
+        byte[] psgBytes = PassiveSkillGraphCodec.Instance.Write(new PassiveSkillGraphDocument(
+            3, 0, [1, 6, 16], [100u], [new PassiveSkillGraphGroup(0, 0, 0, 0, 0, [new PassiveSkillGraphNode(100u, 0, 0, [])])]));
+        ws.WriteAtomic("data/passiveskills.datc64", datBytes);
+        ws.WriteAtomic("metadata/passiveskillgraph.psg", psgBytes);
+
+        ModPackageResult result = assets.ModPackager.PackageMod(new ModPackageRequest(
+            Id: "qa-client-layout",
+            Name: "QA Client Layout",
+            Version: "1.0.0",
+            Author: "Tester",
+            Description: "Verifies LECE t=0 startup overlay layout.",
+            MinClientVersion: "0.5.2",
+            OutputDirectory: _outputDir,
+            CreateZip: true,
+            ConvertDatToPatchJson: false));
+
+        Assert.True(result.Ok, $"{result.Summary} | {string.Join("; ", result.PreflightErrors.Select(e => e.Message))}");
+        Assert.NotNull(result.ZipFilePath);
+        Assert.NotNull(result.ModJson);
+
+        using JsonDocument doc = JsonDocument.Parse(result.ModJson);
+        JsonElement nc = doc.RootElement.GetProperty("nativeClient");
+        Assert.Equal("client", nc.GetProperty("payloadDir").GetString());
+        string[] replaces = nc.GetProperty("replaces").EnumerateArray().Select(e => e.GetString() ?? string.Empty).ToArray();
+        Assert.Contains("data/passiveskills.datc64", replaces, StringComparer.OrdinalIgnoreCase);
+        Assert.Contains("metadata/passiveskillgraph.psg", replaces, StringComparer.OrdinalIgnoreCase);
+
+        using ZipArchive zip = ZipFile.OpenRead(result.ZipFilePath!);
+        List<string> entryNames = zip.Entries.Select(static e => e.FullName.Replace('\\', '/')).ToList();
+        Assert.Contains(entryNames, e => e.EndsWith("/client/data/passiveskills.datc64", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(entryNames, e => e.EndsWith("/client/metadata/passiveskillgraph.psg", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(entryNames, e => e.Contains("client/overlay", StringComparison.OrdinalIgnoreCase));
+
+        const string nativemodsExe = @"H:\AI\Work\work-area-16\temp\LocalExile-ClientExtender\src\LocalExile.Client.Cli\bin\Release\net10.0\nativemods.exe";
+        if (File.Exists(nativemodsExe))
+        {
+            using var proc = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = nativemodsExe,
+                Arguments = $"validate \"{result.OutputFolderPath}\"",
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+            })!;
+            string stdout = proc.StandardOutput.ReadToEnd();
+            string stderr = proc.StandardError.ReadToEnd();
+            proc.WaitForExit();
+            Assert.True(proc.ExitCode == 0, $"nativemods validate failed (exit {proc.ExitCode}): {stdout} {stderr}");
+            Assert.Contains("0 error(s), 0 warning(s)", stdout, StringComparison.OrdinalIgnoreCase);
+        }
     }
 
     [Fact]

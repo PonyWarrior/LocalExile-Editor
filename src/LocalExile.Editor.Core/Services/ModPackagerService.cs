@@ -215,7 +215,8 @@ public sealed class ModPackagerService
             }
         }
 
-        // 4. Copy remaining overlay assets into client/overlay/<virtualPath>.
+        // 4. Copy remaining overlay assets into client/<virtualPath>.
+        // LECE t=0 startup overlay only pre-indexes client/, files/, and .merged-cache/.
         foreach (WorkspaceFileEntry entry in overrides)
         {
             if (convertedDatPaths.Contains(entry.VirtualPath))
@@ -238,7 +239,6 @@ public sealed class ModPackagerService
             string dstFull = Path.Combine(
                 stagingFolder,
                 "client",
-                "overlay",
                 entry.VirtualPath.Replace('/', Path.DirectorySeparatorChar));
             Directory.CreateDirectory(Path.GetDirectoryName(dstFull)!);
             File.Copy(srcFull, dstFull, overwrite: true);
@@ -267,7 +267,7 @@ public sealed class ModPackagerService
             nativeClient = new
             {
                 required = false,
-                payloadDir = "client/overlay",
+                payloadDir = "client",
                 overlays = packagedAssets,
                 replaces = replacesPaths,
                 patches = datPatchPaths,

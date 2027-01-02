@@ -310,14 +310,22 @@ public sealed class ModConflictService
         Dictionary<string, HashSet<string>> patchModifiedTargets)
     {
         string clientOverlayRoot = Path.Combine(otherRoot, "client", "overlay");
-        string overlayBase = Directory.Exists(clientOverlayRoot) ? clientOverlayRoot : otherRoot;
+        string clientRoot = Path.Combine(otherRoot, "client");
+        bool hasClientOverlay = Directory.Exists(clientOverlayRoot);
+        bool hasClientRoot = !hasClientOverlay && Directory.Exists(clientRoot);
+        string overlayBase = hasClientOverlay
+            ? clientOverlayRoot
+            : hasClientRoot
+                ? clientRoot
+                : otherRoot;
 
         foreach (string file in Directory.EnumerateFiles(overlayBase, "*", SearchOption.AllDirectories))
         {
             string rel = Path.GetRelativePath(overlayBase, file).Replace('\\', '/');
             if (ModPackagerService.IsExcludedFromPackage(rel)
                 || rel.Equals("mod.json", StringComparison.OrdinalIgnoreCase)
-                || rel.StartsWith("client/patches/", StringComparison.OrdinalIgnoreCase))
+                || rel.StartsWith("client/patches/", StringComparison.OrdinalIgnoreCase)
+                || (hasClientRoot && rel.StartsWith("patches/", StringComparison.OrdinalIgnoreCase)))
             {
                 continue;
             }
